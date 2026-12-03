@@ -1,0 +1,1798 @@
+//! M1: tree-walking интерпретатор ядра PL.
+//!
+//! Поддерживает литералы, пайплайны, функции, `let`/`:=`, `if`, `match`,
+//! списки, записи, лямбды, секции, интерполяцию строк и базовый stdlib.
+//! Типы, линейность, логика, async и кодогенерация — следующие milestone'ы.
+
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::fmt;
+use std::rc::Rc;
+
+use pl_ast::{BinOp, Block, Expr, Item, Literal, MatchArm, Pattern, Program, Stmt, UnOp};
+
+const MAX_CALL_DEPTH: usize = 512;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeError {
+    pub message: String,
+}
+
+impl RuntimeError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+
+/// Удобная точка входа: выполнить программу и вернуть накопленный stdout.
+pub fn run(program: &Program, args: &[String]) -> Result<String, RuntimeError> {
+    let mut interpreter = Interpreter::new();
+    interpreter.run_program(program, args)?;
+    Ok(interpreter.output)
+}
+
+pub struct Interpreter {
+    pub output: String,
+    global: Env,
+    call_depth: usize,
+}
+
+impl Default for Interpreter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Interpreter {
+    pub fn new() -> Self {
+        let global = Env::new();
+        for (name, builtin) in BUILTINS {
+            global.define(*name, Value::Builtin(*builtin));
+        }
+        Self {
+            output: String::new(),
+            global,
+            call_depth: 0,
+        }
+    }
+
+    pub fn run_program(&mut self, program: &Program, args: &[String]) -> Result<(), RuntimeError> {
+        define_functions(&program.items, &self.global);
+
+        let main = self
+            .global
+            .get("main")
+            .ok_or_else(|| RuntimeError::new("не найдена функция `main`"))?;
+
+        let main_fn = match &main {
+            Value::Function(function) => function.clone(),
+            _ => return Err(RuntimeError::new("`main` должна быть функцией")),
+        };
+
+        let call_args = match main_fn.params.len() {
+            0 => Vec::new(),
+            1 => vec![Value::List(
+                args.iter().map(|arg| Value::Str(arg.clone())).collect(),
+            )],
+            count => {
+                return Err(RuntimeError::new(format!(
+                    "`main` ожидает 0 или 1 аргумент, объявлено {count}"
+                )));
+            }
+        };
+
+        self.call_value(main, call_args)?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Выражения
+    // ------------------------------------------------------------------
+
+    fn eval_expr(&mut self, expr: &Expr, env: &Env) -> Eval {
+        match expr {
+            Expr::Int { value, .. } => Ok(Flow::Value(Value::Int(*value))),
+            Expr::Float { value, .. } => Ok(Flow::Value(Value::Float(*value))),
+            Expr::Bool { value, .. } => Ok(Flow::Value(Value::Bool(*value))),
+            Expr::Char { value, .. } => Ok(Flow::Value(Value::Char(*value))),
+            Expr::Bytes { value, .. } => Ok(Flow::Value(Value::Bytes(value.clone()))),
+            Expr::Str { value, .. } => {
+                let text = self.interpolate(value, env)?;
+                Ok(Flow::Value(Value::Str(text)))
+            }
+            Expr::Unit { .. } => Ok(Flow::Value(Value::Unit)),
+            Expr::Ident(ident) => env
+                .get(&ident.name)
+                .map(Flow::Value)
+                .ok_or_else(|| RuntimeError::new(format!("неизвестное имя `{}`", ident.name))),
+            Expr::Path { segments, .. } => {
+                let full = segments
+                    .iter()
+                    .map(|segment| segment.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                if let Some(value) = env.get(&full) {
+                    return Ok(Flow::Value(value));
+                }
+                let last = segments.last().unwrap();
+                env.get(&last.name)
+                    .map(Flow::Value)
+                    .ok_or_else(|| RuntimeError::new(format!("неизвестный путь `{full}`")))
+            }
+            Expr::List { items, .. } => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval_value(item, env)?);
+                }
+                Ok(Flow::Value(Value::List(values)))
+            }
+            Expr::Tuple { items, .. } => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval_value(item, env)?);
+                }
+                Ok(Flow::Value(Value::Tuple(values)))
+            }
+            Expr::Record { fields, .. } => {
+                let mut values = Vec::with_capacity(fields.len());
+                for (name, value) in fields {
+                    values.push((name.name.clone(), self.eval_value(value, env)?));
+                }
+                Ok(Flow::Value(Value::Record(values)))
+            }
+            Expr::Unary { op, expr, .. } => {
+                let value = self.eval_value(expr, env)?;
+                self.eval_unary(*op, value).map(Flow::Value)
+            }
+            Expr::Binary { op, lhs, rhs, .. } => {
+                self.eval_binary_expr(*op, lhs, rhs, env).map(Flow::Value)
+            }
+            Expr::Pipeline { stages, .. } => self.eval_pipeline(stages, env).map(Flow::Value),
+            Expr::Call { callee, args, .. } => {
+                let callee = self.eval_value(callee, env)?;
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval_value(arg, env)?);
+                }
+                self.call_value(callee, values).map(Flow::Value)
+            }
+            Expr::Field { base, field, .. } => {
+                let base = self.eval_value(base, env)?;
+                match base {
+                    Value::Record(fields) => fields
+                        .into_iter()
+                        .find(|(name, _)| name == &field.name)
+                        .map(|(_, value)| Flow::Value(value))
+                        .ok_or_else(|| {
+                            RuntimeError::new(format!("в записи нет поля `{}`", field.name))
+                        }),
+                    other => Err(RuntimeError::new(format!(
+                        "нельзя взять поле `{}` у значения {other}",
+                        field.name
+                    ))),
+                }
+            }
+            Expr::Index { base, index, .. } => {
+                let base = self.eval_value(base, env)?;
+                let index = self.eval_value(index, env)?;
+                self.eval_index(base, index).map(Flow::Value)
+            }
+            Expr::Lambda { params, body, .. } => {
+                let function = UserFunction {
+                    name: "<lambda>".into(),
+                    params: params.iter().map(|param| param.name.clone()).collect(),
+                    body: FnBody::Expr((**body).clone()),
+                    env: env.clone(),
+                };
+                Ok(Flow::Value(Value::Function(Rc::new(function))))
+            }
+            Expr::Question { .. } => Err(RuntimeError::new(
+                "оператор `?` появится вместе с `Result` (M2/M3)",
+            )),
+            Expr::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                let condition = self.eval_value(cond, env)?;
+                match condition {
+                    Value::Bool(true) => self.eval_block(then_block, env),
+                    Value::Bool(false) => match else_branch {
+                        Some(branch) => self.eval_expr(branch, env),
+                        None => Ok(Flow::Value(Value::Unit)),
+                    },
+                    other => Err(RuntimeError::new(format!(
+                        "условие `if` должно быть Bool, получено {other}"
+                    ))),
+                }
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => self.eval_match(scrutinee, arms, env),
+            Expr::Block(block) => self.eval_block(block, env),
+            Expr::SectionLeft { op, lhs, .. } => {
+                let lhs = self.eval_value(lhs, env)?;
+                Ok(Flow::Value(Value::Section(Rc::new(SectionValue {
+                    op: *op,
+                    left: Some(lhs),
+                    right: None,
+                }))))
+            }
+            Expr::SectionRight { op, rhs, .. } => {
+                let rhs = self.eval_value(rhs, env)?;
+                Ok(Flow::Value(Value::Section(Rc::new(SectionValue {
+                    op: *op,
+                    left: None,
+                    right: Some(rhs),
+                }))))
+            }
+            Expr::Quote { name, .. } => env
+                .get(&name.name)
+                .map(Flow::Value)
+                .ok_or_else(|| RuntimeError::new(format!("неизвестное слово `{}`", name.name))),
+            Expr::Await { .. } => Err(RuntimeError::new(
+                "`await` появится вместе с async-рантаймом (M6)",
+            )),
+            Expr::Spawn { .. } => Err(RuntimeError::new(
+                "`spawn` появится вместе с async-рантаймом (M6)",
+            )),
+        }
+    }
+
+    fn eval_value(&mut self, expr: &Expr, env: &Env) -> Result<Value, RuntimeError> {
+        match self.eval_expr(expr, env)? {
+            Flow::Value(value) => Ok(value),
+            Flow::Return(_) => Err(RuntimeError::new("`return` допустим только в теле функции")),
+            Flow::Break => Err(RuntimeError::new("`break` вне цикла")),
+            Flow::Continue => Err(RuntimeError::new("`continue` вне цикла")),
+        }
+    }
+
+    fn eval_binary_expr(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        env: &Env,
+    ) -> Result<Value, RuntimeError> {
+        // Короткое замыкание для `and`/`or`.
+        if matches!(op, BinOp::And) {
+            let left = self.eval_value(lhs, env)?;
+            return match left {
+                Value::Bool(false) => Ok(Value::Bool(false)),
+                Value::Bool(true) => match self.eval_value(rhs, env)? {
+                    Value::Bool(value) => Ok(Value::Bool(value)),
+                    other => Err(RuntimeError::new(format!(
+                        "`and` ожидает Bool, получено {other}"
+                    ))),
+                },
+                other => Err(RuntimeError::new(format!(
+                    "`and` ожидает Bool, получено {other}"
+                ))),
+            };
+        }
+        if matches!(op, BinOp::Or) {
+            let left = self.eval_value(lhs, env)?;
+            return match left {
+                Value::Bool(true) => Ok(Value::Bool(true)),
+                Value::Bool(false) => match self.eval_value(rhs, env)? {
+                    Value::Bool(value) => Ok(Value::Bool(value)),
+                    other => Err(RuntimeError::new(format!(
+                        "`or` ожидает Bool, получено {other}"
+                    ))),
+                },
+                other => Err(RuntimeError::new(format!(
+                    "`or` ожидает Bool, получено {other}"
+                ))),
+            };
+        }
+
+        let left = self.eval_value(lhs, env)?;
+        let right = self.eval_value(rhs, env)?;
+        self.eval_binary_value(op, left, right)
+    }
+
+    fn eval_unary(&mut self, op: UnOp, value: Value) -> Result<Value, RuntimeError> {
+        match (op, value) {
+            (UnOp::Neg, Value::Int(value)) => value
+                .checked_neg()
+                .map(Value::Int)
+                .ok_or_else(|| RuntimeError::new("переполнение при отрицании")),
+            (UnOp::Neg, Value::Float(value)) => Ok(Value::Float(-value)),
+            (UnOp::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
+            (op, value) => Err(RuntimeError::new(format!(
+                "оператор `{}` не применим к {value}",
+                op.as_str()
+            ))),
+        }
+    }
+
+    fn eval_pipeline(&mut self, stages: &[Expr], env: &Env) -> Result<Value, RuntimeError> {
+        let first = stages
+            .first()
+            .ok_or_else(|| RuntimeError::new("пустой пайплайн"))?;
+        let mut value = self.eval_value(first, env)?;
+
+        for stage in &stages[1..] {
+            value = self.apply_stage(stage, value, env)?;
+        }
+        Ok(value)
+    }
+
+    fn apply_stage(
+        &mut self,
+        stage: &Expr,
+        subject: Value,
+        env: &Env,
+    ) -> Result<Value, RuntimeError> {
+        match stage {
+            Expr::Call { callee, args, .. } => {
+                let callee = self.eval_value(callee, env)?;
+                let mut values = Vec::with_capacity(args.len() + 1);
+                values.push(subject);
+                for arg in args {
+                    values.push(self.eval_value(arg, env)?);
+                }
+                self.call_value(callee, values)
+            }
+            _ => {
+                let callee = self.eval_value(stage, env)?;
+                self.call_value(callee, vec![subject])
+            }
+        }
+    }
+
+    fn eval_index(&mut self, base: Value, index: Value) -> Result<Value, RuntimeError> {
+        let index = match index {
+            Value::Int(index) => index,
+            other => {
+                return Err(RuntimeError::new(format!(
+                    "индекс должен быть Int, получено {other}"
+                )));
+            }
+        };
+        if index < 0 {
+            return Err(RuntimeError::new("отрицательный индекс"));
+        }
+        let index = index as usize;
+
+        match base {
+            Value::List(items) => items
+                .into_iter()
+                .nth(index)
+                .ok_or_else(|| RuntimeError::new("индекс за границей списка")),
+            Value::Tuple(items) => items
+                .into_iter()
+                .nth(index)
+                .ok_or_else(|| RuntimeError::new("индекс за границей кортежа")),
+            Value::Bytes(bytes) => bytes
+                .get(index)
+                .map(|byte| Value::Int(*byte as i64))
+                .ok_or_else(|| RuntimeError::new("индекс за границей Bytes")),
+            Value::Str(text) => {
+                if index >= text.len() {
+                    return Err(RuntimeError::new("индекс за границей строки"));
+                }
+                if !text.is_char_boundary(index) {
+                    return Err(RuntimeError::new("индекс строки не лежит на границе UTF-8"));
+                }
+                text[index..]
+                    .chars()
+                    .next()
+                    .map(Value::Char)
+                    .ok_or_else(|| RuntimeError::new("пустой срез строки"))
+            }
+            other => Err(RuntimeError::new(format!(
+                "индексация не применима к {other}"
+            ))),
+        }
+    }
+
+    fn eval_match(&mut self, scrutinee: &Expr, arms: &[MatchArm], env: &Env) -> Eval {
+        let value = self.eval_value(scrutinee, env)?;
+
+        for arm in arms {
+            let mut bindings = Vec::new();
+            if self.match_pattern(&arm.pattern, &value, &mut bindings)? {
+                let arm_env = env.child();
+                for (name, value) in bindings {
+                    arm_env.define(name, value);
+                }
+
+                if let Some(guard) = &arm.guard {
+                    match self.eval_value(guard, &arm_env)? {
+                        Value::Bool(true) => {}
+                        Value::Bool(false) => continue,
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "guard в `match` должен быть Bool, получено {other}"
+                            )));
+                        }
+                    }
+                }
+
+                return self.eval_expr(&arm.body, &arm_env);
+            }
+        }
+
+        Err(RuntimeError::new(format!(
+            "`match`: нет ветки для значения {value}"
+        )))
+    }
+
+    fn match_pattern(
+        &self,
+        pattern: &Pattern,
+        value: &Value,
+        bindings: &mut Vec<(String, Value)>,
+    ) -> Result<bool, RuntimeError> {
+        match pattern {
+            Pattern::Wildcard { .. } => Ok(true),
+            Pattern::Ident(ident) => {
+                bindings.push((ident.name.clone(), value.clone()));
+                Ok(true)
+            }
+            Pattern::Literal { value: literal, .. } => {
+                Ok(values_equal(&literal_value(literal), value))
+            }
+            Pattern::List { items, rest, .. } => {
+                let Value::List(list) = value else {
+                    return Ok(false);
+                };
+                if items.len() > list.len() {
+                    return Ok(false);
+                }
+                for (pattern, value) in items.iter().zip(list.iter()) {
+                    if !self.match_pattern(pattern, value, bindings)? {
+                        return Ok(false);
+                    }
+                }
+
+                let remaining = &list[items.len()..];
+                match rest {
+                    None => Ok(remaining.is_empty()),
+                    Some(rest) => match rest.as_ref() {
+                        Pattern::Wildcard { .. } => Ok(true),
+                        Pattern::Ident(ident) => {
+                            bindings.push((ident.name.clone(), Value::List(remaining.to_vec())));
+                            Ok(true)
+                        }
+                        other => {
+                            self.match_pattern(other, &Value::List(remaining.to_vec()), bindings)
+                        }
+                    },
+                }
+            }
+            Pattern::Tuple { items, .. } => {
+                let Value::Tuple(tuple) = value else {
+                    return Ok(false);
+                };
+                if items.len() != tuple.len() {
+                    return Ok(false);
+                }
+                for (pattern, value) in items.iter().zip(tuple.iter()) {
+                    if !self.match_pattern(pattern, value, bindings)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::Record { fields, .. } => {
+                let Value::Record(record) = value else {
+                    return Ok(false);
+                };
+                for (name, pattern) in fields {
+                    let Some((_, field_value)) =
+                        record.iter().find(|(field, _)| field == &name.name)
+                    else {
+                        return Ok(false);
+                    };
+                    match pattern {
+                        Some(pattern) => {
+                            if !self.match_pattern(pattern, field_value, bindings)? {
+                                return Ok(false);
+                            }
+                        }
+                        None => bindings.push((name.name.clone(), field_value.clone())),
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::Constructor { path, args, .. } => {
+                let Value::Variant(name, values) = value else {
+                    return Ok(false);
+                };
+                let full = path
+                    .iter()
+                    .map(|segment| segment.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                if &full != name || args.len() != values.len() {
+                    return Ok(false);
+                }
+                for (pattern, value) in args.iter().zip(values.iter()) {
+                    if !self.match_pattern(pattern, value, bindings)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Pattern::Or { left, right, .. } => {
+                let checkpoint = bindings.len();
+                if self.match_pattern(left, value, bindings)? {
+                    return Ok(true);
+                }
+                bindings.truncate(checkpoint);
+                self.match_pattern(right, value, bindings)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Блоки и инструкции
+    // ------------------------------------------------------------------
+
+    fn eval_block(&mut self, block: &Block, env: &Env) -> Eval {
+        let mut last = Value::Unit;
+        for stmt in &block.stmts {
+            match self.eval_stmt(stmt, env)? {
+                Flow::Value(value) => last = value,
+                other => return Ok(other),
+            }
+        }
+        Ok(Flow::Value(last))
+    }
+
+    fn eval_stmt(&mut self, stmt: &Stmt, env: &Env) -> Eval {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                let flow = self.eval_expr(value, env)?;
+                match flow {
+                    Flow::Value(value) => {
+                        env.define(name.name.clone(), value);
+                        Ok(Flow::Value(Value::Unit))
+                    }
+                    other => Ok(other),
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                let flow = self.eval_expr(value, env)?;
+                let value = match flow {
+                    Flow::Value(value) => value,
+                    other => return Ok(other),
+                };
+                match target {
+                    Expr::Ident(ident) => {
+                        if env.assign(&ident.name, value) {
+                            Ok(Flow::Value(Value::Unit))
+                        } else {
+                            Err(RuntimeError::new(format!(
+                                "неизвестная переменная `{}`",
+                                ident.name
+                            )))
+                        }
+                    }
+                    other => Err(RuntimeError::new(format!(
+                        "присваивание в {} пока не поддерживается",
+                        expr_kind(other)
+                    ))),
+                }
+            }
+            Stmt::Expr(expr) => self.eval_expr(expr, env),
+            Stmt::Return { value, .. } => {
+                let value = match value {
+                    Some(expr) => self.eval_value(expr, env)?,
+                    None => Value::Unit,
+                };
+                Ok(Flow::Return(value))
+            }
+            Stmt::Break { .. } => Ok(Flow::Break),
+            Stmt::Continue { .. } => Ok(Flow::Continue),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Вызовы
+    // ------------------------------------------------------------------
+
+    fn call_value(&mut self, callee: Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
+        match callee {
+            Value::Function(function) => self.call_user(function, args),
+            Value::Builtin(builtin) => self.call_builtin(builtin, args),
+            Value::Section(section) => self.call_section(section, args),
+            other => Err(RuntimeError::new(format!(
+                "значение {other} не является функцией"
+            ))),
+        }
+    }
+
+    fn call_user(
+        &mut self,
+        function: Rc<UserFunction>,
+        args: Vec<Value>,
+    ) -> Result<Value, RuntimeError> {
+        if args.len() != function.params.len() {
+            return Err(RuntimeError::new(format!(
+                "функция `{}` ожидает {} аргументов, получено {}",
+                function.name,
+                function.params.len(),
+                args.len()
+            )));
+        }
+        if self.call_depth >= MAX_CALL_DEPTH {
+            return Err(RuntimeError::new("переполнение стека вызовов"));
+        }
+
+        self.call_depth += 1;
+        let result = self.call_user_inner(&function, args);
+        self.call_depth -= 1;
+        result
+    }
+
+    fn call_user_inner(
+        &mut self,
+        function: &Rc<UserFunction>,
+        args: Vec<Value>,
+    ) -> Result<Value, RuntimeError> {
+        let env = function.env.child();
+        for (name, value) in function.params.iter().zip(args) {
+            env.define(name.clone(), value);
+        }
+
+        let flow = match &function.body {
+            FnBody::Expr(expr) => self.eval_expr(expr, &env)?,
+            FnBody::Block(block) => self.eval_block(block, &env)?,
+        };
+
+        match flow {
+            Flow::Value(value) | Flow::Return(value) => Ok(value),
+            Flow::Break => Err(RuntimeError::new("`break` вне цикла")),
+            Flow::Continue => Err(RuntimeError::new("`continue` вне цикла")),
+        }
+    }
+
+    fn call_section(
+        &mut self,
+        section: Rc<SectionValue>,
+        mut args: Vec<Value>,
+    ) -> Result<Value, RuntimeError> {
+        if args.len() != 1 {
+            return Err(RuntimeError::new(format!(
+                "секция ожидает 1 аргумент, получено {}",
+                args.len()
+            )));
+        }
+        let arg = args.remove(0);
+
+        match (section.left.clone(), section.right.clone()) {
+            (Some(left), None) => self.eval_binary_value(section.op, left, arg),
+            (None, Some(right)) => self.eval_binary_value(section.op, arg, right),
+            _ => Err(RuntimeError::new("некорректная секция")),
+        }
+    }
+
+    fn call_builtin(
+        &mut self,
+        builtin: Builtin,
+        mut args: Vec<Value>,
+    ) -> Result<Value, RuntimeError> {
+        let name = builtin.name();
+        match builtin {
+            Builtin::Println => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                self.output.push_str(&value.to_string());
+                self.output.push('\n');
+                Ok(Value::Unit)
+            }
+            Builtin::Print => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                self.output.push_str(&value.to_string());
+                Ok(Value::Unit)
+            }
+            Builtin::Len => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let len = match value {
+                    Value::List(items) => items.len(),
+                    Value::Tuple(items) => items.len(),
+                    Value::Record(fields) => fields.len(),
+                    Value::Str(text) => text.len(),
+                    Value::Bytes(bytes) => bytes.len(),
+                    other => {
+                        return Err(RuntimeError::new(format!("`len` не применим к {other}")));
+                    }
+                };
+                Ok(Value::Int(len as i64))
+            }
+            Builtin::Map => {
+                expect_arity(name, &args, 2)?;
+                let list = args.remove(0);
+                let function = args.remove(0);
+                let items = as_list(list, name)?;
+                let mut result = Vec::with_capacity(items.len());
+                for item in items {
+                    result.push(self.call_value(function.clone(), vec![item])?);
+                }
+                Ok(Value::List(result))
+            }
+            Builtin::Where => {
+                expect_arity(name, &args, 2)?;
+                let list = args.remove(0);
+                let function = args.remove(0);
+                let items = as_list(list, name)?;
+                let mut result = Vec::new();
+                for item in items {
+                    match self.call_value(function.clone(), vec![item.clone()])? {
+                        Value::Bool(true) => result.push(item),
+                        Value::Bool(false) => {}
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "предикат `where` должен возвращать Bool, получено {other}"
+                            )));
+                        }
+                    }
+                }
+                Ok(Value::List(result))
+            }
+            Builtin::Fold => {
+                expect_arity(name, &args, 3)?;
+                let list = args.remove(0);
+                let mut acc = args.remove(0);
+                let function = args.remove(0);
+                let items = as_list(list, name)?;
+                for item in items {
+                    acc = self.call_value(function.clone(), vec![acc, item])?;
+                }
+                Ok(acc)
+            }
+            Builtin::Sum => {
+                expect_arity(name, &args, 1)?;
+                let list = args.remove(0);
+                let items = as_list(list, name)?;
+                let mut int_sum = 0i64;
+                let mut float_sum = 0.0f64;
+                let mut is_float = false;
+
+                for item in items {
+                    match item {
+                        Value::Int(value) => {
+                            if is_float {
+                                float_sum += value as f64;
+                            } else {
+                                int_sum = int_sum
+                                    .checked_add(value)
+                                    .ok_or_else(|| RuntimeError::new("переполнение при `sum`"))?;
+                            }
+                        }
+                        Value::Float(value) => {
+                            if !is_float {
+                                float_sum = int_sum as f64;
+                                is_float = true;
+                            }
+                            float_sum += value;
+                        }
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "`sum` ожидает числа, получено {other}"
+                            )));
+                        }
+                    }
+                }
+
+                if is_float {
+                    Ok(Value::Float(float_sum))
+                } else {
+                    Ok(Value::Int(int_sum))
+                }
+            }
+            Builtin::Odd | Builtin::Even => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::Int(value) = value else {
+                    return Err(RuntimeError::new(format!(
+                        "`{name}` ожидает Int, получено {value}"
+                    )));
+                };
+                let odd = value % 2 != 0;
+                Ok(Value::Bool(if builtin == Builtin::Odd {
+                    odd
+                } else {
+                    !odd
+                }))
+            }
+            Builtin::Push => {
+                expect_arity(name, &args, 2)?;
+                let list = args.remove(0);
+                let value = args.remove(0);
+                let mut items = as_list(list, name)?;
+                items.push(value);
+                Ok(Value::List(items))
+            }
+            Builtin::Range => {
+                expect_arity(name, &args, 2)?;
+                let end = args.remove(0);
+                let start = args.remove(0);
+                let (Value::Int(start), Value::Int(end)) = (start, end) else {
+                    return Err(RuntimeError::new("`range` ожидает два Int"));
+                };
+                if end <= start {
+                    return Ok(Value::List(Vec::new()));
+                }
+                let mut items = Vec::new();
+                for value in start..end {
+                    items.push(Value::Int(value));
+                }
+                Ok(Value::List(items))
+            }
+            Builtin::Str | Builtin::Show => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                Ok(Value::Str(value.to_string()))
+            }
+            Builtin::Int => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                match value {
+                    Value::Int(value) => Ok(Value::Int(value)),
+                    Value::Str(text) => text.trim().parse::<i64>().map(Value::Int).map_err(|_| {
+                        RuntimeError::new(format!("не удалось разобрать Int: `{text}`"))
+                    }),
+                    other => Err(RuntimeError::new(format!(
+                        "`int` ожидает Int или Str, получено {other}"
+                    ))),
+                }
+            }
+            Builtin::Float => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                match value {
+                    Value::Float(value) => Ok(Value::Float(value)),
+                    Value::Int(value) => Ok(Value::Float(value as f64)),
+                    Value::Str(text) => {
+                        text.trim().parse::<f64>().map(Value::Float).map_err(|_| {
+                            RuntimeError::new(format!("не удалось разобрать Float: `{text}`"))
+                        })
+                    }
+                    other => Err(RuntimeError::new(format!(
+                        "`float` ожидает число или Str, получено {other}"
+                    ))),
+                }
+            }
+            Builtin::Head | Builtin::Last => {
+                expect_arity(name, &args, 1)?;
+                let list = args.remove(0);
+                let items = as_list(list, name)?;
+                let value = if builtin == Builtin::Head {
+                    items.into_iter().next()
+                } else {
+                    items.into_iter().last()
+                };
+                value.ok_or_else(|| RuntimeError::new(format!("`{name}` от пустого списка")))
+            }
+            Builtin::Reverse => {
+                expect_arity(name, &args, 1)?;
+                let list = args.remove(0);
+                let mut items = as_list(list, name)?;
+                items.reverse();
+                Ok(Value::List(items))
+            }
+            Builtin::Take | Builtin::Drop => {
+                expect_arity(name, &args, 2)?;
+                let list = args.remove(0);
+                let count = args.remove(0);
+                let Value::Int(count) = count else {
+                    return Err(RuntimeError::new(format!(
+                        "`{name}` ожидает Int, получено {count}"
+                    )));
+                };
+                let items = as_list(list, name)?;
+                let count = count.max(0) as usize;
+                let result = if builtin == Builtin::Take {
+                    items.into_iter().take(count).collect()
+                } else {
+                    items.into_iter().skip(count).collect()
+                };
+                Ok(Value::List(result))
+            }
+            Builtin::Join => {
+                expect_arity(name, &args, 2)?;
+                let list = args.remove(0);
+                let separator = args.remove(0);
+                let Value::Str(separator) = separator else {
+                    return Err(RuntimeError::new("`join` ожидает разделитель Str"));
+                };
+                let items = as_list(list, name)?;
+                let mut parts = Vec::with_capacity(items.len());
+                for item in items {
+                    match item {
+                        Value::Str(text) => parts.push(text),
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "`join` ожидает список Str, получено {other}"
+                            )));
+                        }
+                    }
+                }
+                Ok(Value::Str(parts.join(&separator)))
+            }
+            Builtin::Chars => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::Str(text) = value else {
+                    return Err(RuntimeError::new(format!(
+                        "`chars` ожидает Str, получено {value}"
+                    )));
+                };
+                Ok(Value::List(text.chars().map(Value::Char).collect()))
+            }
+            Builtin::Assert => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                match value {
+                    Value::Bool(true) => Ok(Value::Unit),
+                    Value::Bool(false) => Err(RuntimeError::new("assertion failed")),
+                    other => Err(RuntimeError::new(format!(
+                        "`assert` ожидает Bool, получено {other}"
+                    ))),
+                }
+            }
+            Builtin::AssertEq => {
+                expect_arity(name, &args, 2)?;
+                let right = args.remove(0);
+                let left = args.remove(0);
+                if values_equal(&left, &right) {
+                    Ok(Value::Unit)
+                } else {
+                    Err(RuntimeError::new(format!(
+                        "assert_eq failed: {left} != {right}"
+                    )))
+                }
+            }
+            Builtin::Min | Builtin::Max => {
+                expect_arity(name, &args, 2)?;
+                let right = args.remove(0);
+                let left = args.remove(0);
+                let ordering = compare_values(&left, &right)
+                    .ok_or_else(|| RuntimeError::new(format!("`{name}`: несравнимые значения")))?;
+                let take_left = if builtin == Builtin::Min {
+                    ordering != Ordering::Greater
+                } else {
+                    ordering != Ordering::Less
+                };
+                Ok(if take_left { left } else { right })
+            }
+            Builtin::Abs => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                match value {
+                    Value::Int(value) => value
+                        .checked_abs()
+                        .map(Value::Int)
+                        .ok_or_else(|| RuntimeError::new("переполнение в `abs`")),
+                    Value::Float(value) => Ok(Value::Float(value.abs())),
+                    other => Err(RuntimeError::new(format!(
+                        "`abs` ожидает число, получено {other}"
+                    ))),
+                }
+            }
+            Builtin::TypeOf => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                Ok(Value::Str(value.type_name().into()))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Операторы
+    // ------------------------------------------------------------------
+
+    fn eval_binary_value(
+        &mut self,
+        op: BinOp,
+        left: Value,
+        right: Value,
+    ) -> Result<Value, RuntimeError> {
+        match op {
+            BinOp::Add => match (left, right) {
+                (Value::Int(a), Value::Int(b)) => a
+                    .checked_add(b)
+                    .map(Value::Int)
+                    .ok_or_else(|| RuntimeError::new("переполнение при `+`")),
+                (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a + b)),
+                (Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 + b)),
+                (Value::Float(a), Value::Int(b)) => Ok(Value::Float(a + b as f64)),
+                (Value::Str(mut a), Value::Str(b)) => {
+                    a.push_str(&b);
+                    Ok(Value::Str(a))
+                }
+                (Value::List(mut a), Value::List(b)) => {
+                    a.extend(b);
+                    Ok(Value::List(a))
+                }
+                (a, b) => Err(binary_type_error(op, &a, &b)),
+            },
+            BinOp::Sub => numeric_binop(left, right, op, i64::checked_sub, |a, b| a - b),
+            BinOp::Mul => numeric_binop(left, right, op, i64::checked_mul, |a, b| a * b),
+            BinOp::Div => match (left, right) {
+                (Value::Int(a), Value::Int(b)) => {
+                    if b == 0 {
+                        Err(RuntimeError::new("деление на ноль"))
+                    } else {
+                        a.checked_div(b)
+                            .map(Value::Int)
+                            .ok_or_else(|| RuntimeError::new("переполнение при `/`"))
+                    }
+                }
+                (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a / b)),
+                (Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 / b)),
+                (Value::Float(a), Value::Int(b)) => Ok(Value::Float(a / b as f64)),
+                (a, b) => Err(binary_type_error(op, &a, &b)),
+            },
+            BinOp::Mod => match (left, right) {
+                (Value::Int(a), Value::Int(b)) => {
+                    if b == 0 {
+                        Err(RuntimeError::new("остаток от деления на ноль"))
+                    } else {
+                        a.checked_rem(b)
+                            .map(Value::Int)
+                            .ok_or_else(|| RuntimeError::new("переполнение при `%`"))
+                    }
+                }
+                (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a % b)),
+                (Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 % b)),
+                (Value::Float(a), Value::Int(b)) => Ok(Value::Float(a % b as f64)),
+                (a, b) => Err(binary_type_error(op, &a, &b)),
+            },
+            BinOp::Eq => Ok(Value::Bool(values_equal(&left, &right))),
+            BinOp::NotEq => Ok(Value::Bool(!values_equal(&left, &right))),
+            BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                let ordering = compare_values(&left, &right)
+                    .ok_or_else(|| binary_type_error(op, &left, &right))?;
+                let value = match op {
+                    BinOp::Lt => ordering == Ordering::Less,
+                    BinOp::Gt => ordering == Ordering::Greater,
+                    BinOp::Le => ordering != Ordering::Greater,
+                    BinOp::Ge => ordering != Ordering::Less,
+                    _ => unreachable!(),
+                };
+                Ok(Value::Bool(value))
+            }
+            BinOp::And | BinOp::Or => {
+                Err(RuntimeError::new(format!("`{}` ожидает Bool", op.as_str())))
+            }
+            BinOp::BitAnd => match (left, right) {
+                (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a & b)),
+                (a, b) => Err(binary_type_error(op, &a, &b)),
+            },
+            BinOp::BitOr => match (left, right) {
+                (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a | b)),
+                (a, b) => Err(binary_type_error(op, &a, &b)),
+            },
+            BinOp::Shl => match (left, right) {
+                (Value::Int(a), Value::Int(b)) => {
+                    if !(0..64).contains(&b) {
+                        return Err(RuntimeError::new("сдвиг вне диапазона 0..64"));
+                    }
+                    a.checked_shl(b as u32)
+                        .map(Value::Int)
+                        .ok_or_else(|| RuntimeError::new("переполнение при `<<`"))
+                }
+                (a, b) => Err(binary_type_error(op, &a, &b)),
+            },
+            BinOp::Shr => match (left, right) {
+                (Value::Int(a), Value::Int(b)) => {
+                    if !(0..64).contains(&b) {
+                        return Err(RuntimeError::new("сдвиг вне диапазона 0..64"));
+                    }
+                    a.checked_shr(b as u32)
+                        .map(Value::Int)
+                        .ok_or_else(|| RuntimeError::new("переполнение при `>>`"))
+                }
+                (a, b) => Err(binary_type_error(op, &a, &b)),
+            },
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Интерполяция строк
+    // ------------------------------------------------------------------
+
+    fn interpolate(&self, text: &str, env: &Env) -> Result<String, RuntimeError> {
+        let mut out = String::new();
+        let mut chars = text.chars().peekable();
+
+        while let Some(ch) = chars.next() {
+            match ch {
+                '{' if chars.peek() == Some(&'{') => {
+                    chars.next();
+                    out.push('{');
+                }
+                '{' => {
+                    let mut inner = String::new();
+                    let mut closed = false;
+                    for ch in chars.by_ref() {
+                        if ch == '}' {
+                            closed = true;
+                            break;
+                        }
+                        inner.push(ch);
+                    }
+                    if !closed {
+                        return Err(RuntimeError::new("незавершённая интерполяция в строке"));
+                    }
+                    out.push_str(&self.interpolate_one(&inner, env)?);
+                }
+                '}' if chars.peek() == Some(&'}') => {
+                    chars.next();
+                    out.push('}');
+                }
+                other => out.push(other),
+            }
+        }
+
+        Ok(out)
+    }
+
+    fn interpolate_one(&self, inner: &str, env: &Env) -> Result<String, RuntimeError> {
+        let (name, spec) = match inner.split_once(':') {
+            Some((name, spec)) => (name.trim(), spec.trim()),
+            None => (inner.trim(), ""),
+        };
+
+        if !is_identifier(name) {
+            return Err(RuntimeError::new(format!(
+                "в интерполяции ожидалось имя переменной, получено `{name}`"
+            )));
+        }
+
+        let value = env.get(name).ok_or_else(|| {
+            RuntimeError::new(format!("неизвестная переменная `{name}` в строке"))
+        })?;
+
+        Ok(format_with_spec(&value, spec))
+    }
+}
+
+// ----------------------------------------------------------------------
+// Окружение
+// ----------------------------------------------------------------------
+
+#[derive(Clone)]
+struct Env(Rc<RefCell<Scope>>);
+
+struct Scope {
+    vars: HashMap<String, Value>,
+    parent: Option<Env>,
+}
+
+impl Env {
+    fn new() -> Self {
+        Self(Rc::new(RefCell::new(Scope {
+            vars: HashMap::new(),
+            parent: None,
+        })))
+    }
+
+    fn child(&self) -> Self {
+        Self(Rc::new(RefCell::new(Scope {
+            vars: HashMap::new(),
+            parent: Some(self.clone()),
+        })))
+    }
+
+    fn define(&self, name: impl Into<String>, value: Value) {
+        self.0.borrow_mut().vars.insert(name.into(), value);
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        let scope = self.0.borrow();
+        if let Some(value) = scope.vars.get(name) {
+            return Some(value.clone());
+        }
+        scope.parent.as_ref().and_then(|parent| parent.get(name))
+    }
+
+    fn assign(&self, name: &str, value: Value) -> bool {
+        let parent = {
+            let mut scope = self.0.borrow_mut();
+            if scope.vars.contains_key(name) {
+                scope.vars.insert(name.to_string(), value);
+                return true;
+            }
+            scope.parent.clone()
+        };
+        parent.is_some_and(|parent| parent.assign(name, value))
+    }
+}
+
+// ----------------------------------------------------------------------
+// Значения
+// ----------------------------------------------------------------------
+
+#[derive(Clone)]
+enum Value {
+    Unit,
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Char(char),
+    Bytes(Vec<u8>),
+    List(Vec<Value>),
+    Tuple(Vec<Value>),
+    Record(Vec<(String, Value)>),
+    Function(Rc<UserFunction>),
+    Builtin(Builtin),
+    Section(Rc<SectionValue>),
+    #[allow(dead_code)]
+    Variant(String, Vec<Value>),
+}
+
+impl Value {
+    fn type_name(&self) -> &'static str {
+        match self {
+            Value::Unit => "Unit",
+            Value::Int(_) => "Int",
+            Value::Float(_) => "Float",
+            Value::Bool(_) => "Bool",
+            Value::Str(_) => "Str",
+            Value::Char(_) => "Char",
+            Value::Bytes(_) => "Bytes",
+            Value::List(_) => "List",
+            Value::Tuple(_) => "Tuple",
+            Value::Record(_) => "Record",
+            Value::Function(_) => "Function",
+            Value::Builtin(_) => "Builtin",
+            Value::Section(_) => "Section",
+            Value::Variant(_, _) => "Variant",
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Unit => write!(f, "()"),
+            Value::Int(value) => write!(f, "{value}"),
+            Value::Float(value) => write!(f, "{value}"),
+            Value::Bool(value) => write!(f, "{value}"),
+            Value::Str(value) => write!(f, "{value}"),
+            Value::Char(value) => write!(f, "{value}"),
+            Value::Bytes(bytes) => {
+                write!(f, "b\"")?;
+                for byte in bytes {
+                    match byte {
+                        b'\\' => write!(f, "\\\\")?,
+                        b'"' => write!(f, "\\\"")?,
+                        0x20..=0x7e => write!(f, "{}", *byte as char)?,
+                        _ => write!(f, "\\x{byte:02x}")?,
+                    }
+                }
+                write!(f, "\"")
+            }
+            Value::List(items) => {
+                write!(f, "[")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                write!(f, "]")
+            }
+            Value::Tuple(items) => {
+                write!(f, "(")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                write!(f, ")")
+            }
+            Value::Record(fields) => {
+                write!(f, "%{{")?;
+                for (index, (name, value)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{name}: {value}")?;
+                }
+                write!(f, "}}")
+            }
+            Value::Function(function) => write!(f, "<fn {}>", function.name),
+            Value::Builtin(builtin) => write!(f, "<builtin {}>", builtin.name()),
+            Value::Section(_) => write!(f, "<section>"),
+            Value::Variant(name, values) => {
+                write!(f, "{name}(")?;
+                for (index, value) in values.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{value}")?;
+                }
+                write!(f, ")")
+            }
+        }
+    }
+}
+
+struct UserFunction {
+    name: String,
+    params: Vec<String>,
+    body: FnBody,
+    env: Env,
+}
+
+enum FnBody {
+    Expr(Expr),
+    Block(Block),
+}
+
+#[derive(Clone)]
+struct SectionValue {
+    op: BinOp,
+    left: Option<Value>,
+    right: Option<Value>,
+}
+
+// ----------------------------------------------------------------------
+// Встроенные функции
+// ----------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Builtin {
+    Println,
+    Print,
+    Len,
+    Map,
+    Where,
+    Fold,
+    Sum,
+    Odd,
+    Even,
+    Push,
+    Range,
+    Str,
+    Show,
+    Int,
+    Float,
+    Head,
+    Last,
+    Reverse,
+    Take,
+    Drop,
+    Join,
+    Chars,
+    Assert,
+    AssertEq,
+    Min,
+    Max,
+    Abs,
+    TypeOf,
+}
+
+impl Builtin {
+    fn name(self) -> &'static str {
+        match self {
+            Builtin::Println => "println",
+            Builtin::Print => "print",
+            Builtin::Len => "len",
+            Builtin::Map => "map",
+            Builtin::Where => "where",
+            Builtin::Fold => "fold",
+            Builtin::Sum => "sum",
+            Builtin::Odd => "odd",
+            Builtin::Even => "even",
+            Builtin::Push => "push",
+            Builtin::Range => "range",
+            Builtin::Str => "str",
+            Builtin::Show => "show",
+            Builtin::Int => "int",
+            Builtin::Float => "float",
+            Builtin::Head => "head",
+            Builtin::Last => "last",
+            Builtin::Reverse => "reverse",
+            Builtin::Take => "take",
+            Builtin::Drop => "drop",
+            Builtin::Join => "join",
+            Builtin::Chars => "chars",
+            Builtin::Assert => "assert",
+            Builtin::AssertEq => "assert_eq",
+            Builtin::Min => "min",
+            Builtin::Max => "max",
+            Builtin::Abs => "abs",
+            Builtin::TypeOf => "type_of",
+        }
+    }
+}
+
+const BUILTINS: &[(&str, Builtin)] = &[
+    ("println", Builtin::Println),
+    ("print", Builtin::Print),
+    ("len", Builtin::Len),
+    ("map", Builtin::Map),
+    ("where", Builtin::Where),
+    ("filter", Builtin::Where),
+    ("fold", Builtin::Fold),
+    ("sum", Builtin::Sum),
+    ("odd", Builtin::Odd),
+    ("even", Builtin::Even),
+    ("push", Builtin::Push),
+    ("range", Builtin::Range),
+    ("str", Builtin::Str),
+    ("show", Builtin::Show),
+    ("int", Builtin::Int),
+    ("float", Builtin::Float),
+    ("head", Builtin::Head),
+    ("last", Builtin::Last),
+    ("reverse", Builtin::Reverse),
+    ("take", Builtin::Take),
+    ("drop", Builtin::Drop),
+    ("join", Builtin::Join),
+    ("chars", Builtin::Chars),
+    ("assert", Builtin::Assert),
+    ("assert_eq", Builtin::AssertEq),
+    ("min", Builtin::Min),
+    ("max", Builtin::Max),
+    ("abs", Builtin::Abs),
+    ("type_of", Builtin::TypeOf),
+];
+
+// ----------------------------------------------------------------------
+// Вспомогательное
+// ----------------------------------------------------------------------
+
+enum Flow {
+    Value(Value),
+    Return(Value),
+    Break,
+    Continue,
+}
+
+type Eval = Result<Flow, RuntimeError>;
+
+fn define_functions(items: &[Item], global: &Env) {
+    for item in items {
+        match item {
+            Item::Fn(function) => {
+                let user = UserFunction {
+                    name: function.name.name.clone(),
+                    params: function
+                        .params
+                        .iter()
+                        .map(|param| param.name.name.clone())
+                        .collect(),
+                    body: FnBody::Block(function.body.clone()),
+                    env: global.clone(),
+                };
+                global.define(function.name.name.clone(), Value::Function(Rc::new(user)));
+            }
+            Item::Mod(module) => define_functions(&module.items, global),
+            Item::Type(_) | Item::Use(_) => {}
+        }
+    }
+}
+
+fn literal_value(literal: &Literal) -> Value {
+    match literal {
+        Literal::Int(value) => Value::Int(*value),
+        Literal::Bool(value) => Value::Bool(*value),
+        Literal::Str(value) => Value::Str(value.clone()),
+        Literal::Char(value) => Value::Char(*value),
+    }
+}
+
+fn expect_arity(name: &str, args: &[Value], expected: usize) -> Result<(), RuntimeError> {
+    if args.len() == expected {
+        Ok(())
+    } else {
+        Err(RuntimeError::new(format!(
+            "`{name}` ожидает {expected} аргументов, получено {}",
+            args.len()
+        )))
+    }
+}
+
+fn as_list(value: Value, name: &str) -> Result<Vec<Value>, RuntimeError> {
+    match value {
+        Value::List(items) => Ok(items),
+        other => Err(RuntimeError::new(format!(
+            "`{name}` ожидает список, получено {other}"
+        ))),
+    }
+}
+
+fn numeric_binop(
+    left: Value,
+    right: Value,
+    op: BinOp,
+    int_op: fn(i64, i64) -> Option<i64>,
+    float_op: fn(f64, f64) -> f64,
+) -> Result<Value, RuntimeError> {
+    match (left, right) {
+        (Value::Int(a), Value::Int(b)) => int_op(a, b)
+            .map(Value::Int)
+            .ok_or_else(|| RuntimeError::new(format!("переполнение при `{}`", op.as_str()))),
+        (Value::Float(a), Value::Float(b)) => Ok(Value::Float(float_op(a, b))),
+        (Value::Int(a), Value::Float(b)) => Ok(Value::Float(float_op(a as f64, b))),
+        (Value::Float(a), Value::Int(b)) => Ok(Value::Float(float_op(a, b as f64))),
+        (a, b) => Err(binary_type_error(op, &a, &b)),
+    }
+}
+
+fn binary_type_error(op: BinOp, left: &Value, right: &Value) -> RuntimeError {
+    RuntimeError::new(format!(
+        "оператор `{}` не применим к {} и {}",
+        op.as_str(),
+        left,
+        right
+    ))
+}
+
+fn values_equal(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Unit, Value::Unit) => true,
+        (Value::Int(a), Value::Int(b)) => a == b,
+        (Value::Float(a), Value::Float(b)) => a == b,
+        (Value::Int(a), Value::Float(b)) => (*a as f64) == *b,
+        (Value::Float(a), Value::Int(b)) => *a == (*b as f64),
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Str(a), Value::Str(b)) => a == b,
+        (Value::Char(a), Value::Char(b)) => a == b,
+        (Value::Bytes(a), Value::Bytes(b)) => a == b,
+        (Value::List(a), Value::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| values_equal(a, b))
+        }
+        (Value::Tuple(a), Value::Tuple(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| values_equal(a, b))
+        }
+        (Value::Record(a), Value::Record(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(name, value)| {
+                    b.iter()
+                        .find(|(other, _)| other == name)
+                        .is_some_and(|(_, other)| values_equal(value, other))
+                })
+        }
+        (Value::Function(a), Value::Function(b)) => Rc::ptr_eq(a, b),
+        (Value::Builtin(a), Value::Builtin(b)) => a == b,
+        (Value::Variant(name_a, args_a), Value::Variant(name_b, args_b)) => {
+            name_a == name_b
+                && args_a.len() == args_b.len()
+                && args_a
+                    .iter()
+                    .zip(args_b.iter())
+                    .all(|(a, b)| values_equal(a, b))
+        }
+        _ => false,
+    }
+}
+
+fn compare_values(left: &Value, right: &Value) -> Option<Ordering> {
+    match (left, right) {
+        (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
+        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b),
+        (Value::Int(a), Value::Float(b)) => (*a as f64).partial_cmp(b),
+        (Value::Float(a), Value::Int(b)) => a.partial_cmp(&(*b as f64)),
+        (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
+        (Value::Char(a), Value::Char(b)) => Some(a.cmp(b)),
+        _ => None,
+    }
+}
+
+fn is_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(ch) if ch.is_ascii_alphabetic() || ch == '_' => {}
+        _ => return false,
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn format_with_spec(value: &Value, spec: &str) -> String {
+    if spec.is_empty() {
+        return value.to_string();
+    }
+
+    let mut digits = String::new();
+    let mut format = None;
+    for ch in spec.chars() {
+        if ch.is_ascii_digit() && format.is_none() {
+            digits.push(ch);
+        } else {
+            format = Some(ch);
+            break;
+        }
+    }
+
+    let width = if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<usize>().ok()
+    };
+
+    match (value, format) {
+        (Value::Int(number), Some('x')) => match width {
+            Some(width) => format!("{number:0width$x}"),
+            None => format!("{number:x}"),
+        },
+        (Value::Int(number), Some('X')) => match width {
+            Some(width) => format!("{number:0width$X}"),
+            None => format!("{number:X}"),
+        },
+        (Value::Int(number), Some('b')) => match width {
+            Some(width) => format!("{number:0width$b}"),
+            None => format!("{number:b}"),
+        },
+        (Value::Int(number), Some('o')) => match width {
+            Some(width) => format!("{number:0width$o}"),
+            None => format!("{number:o}"),
+        },
+        (Value::Int(_), None) if width.is_some() => {
+            let width = width.unwrap();
+            format!("{value:0width$}")
+        }
+        _ => value.to_string(),
+    }
+}
+
+fn expr_kind(expr: &Expr) -> &'static str {
+    match expr {
+        Expr::Ident(_) => "имя",
+        Expr::Field { .. } => "поле",
+        Expr::Index { .. } => "индекс",
+        _ => "выражение",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pl_parser::parse_source;
+
+    fn run_src(source: &str) -> Result<String, RuntimeError> {
+        let program = parse_source(source).expect("parse");
+        run(&program, &[])
+    }
+
+    #[test]
+    fn runs_hello() {
+        let output = run_src("fn main() {\n  println(\"hello, pl\")\n}").unwrap();
+        assert_eq!(output, "hello, pl\n");
+    }
+
+    #[test]
+    fn runs_pipeline() {
+        let output = run_src(
+            "fn total(xs: [Int]) -> Int {\n\
+             \x20 xs | where \\odd | map (2 *) | sum\n\
+             }\n\
+             fn main() {\n\
+             \x20 let xs = [1, 2, 3, 4, 5]\n\
+             \x20 let result = xs | total\n\
+             \x20 println(\"result = {result}\")\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "result = 18\n");
+    }
+
+    #[test]
+    fn runs_recursion_and_if() {
+        let output = run_src(
+            "fn factorial(n: Int) -> Int {\n\
+             \x20 if n == 0 { 1 } else { n * factorial(n - 1) }\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(factorial(5))\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "120\n");
+    }
+
+    #[test]
+    fn runs_match_and_guards() {
+        let output = run_src(
+            "fn classify(n: Int) -> Str {\n\
+             \x20 match n {\n\
+             \x20   0 => \"zero\"\n\
+             \x20   x if x < 0 => \"negative\"\n\
+             \x20   _ => \"positive\"\n\
+             \x20 }\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(classify(0))\n\
+             \x20 println(classify(-2))\n\
+             \x20 println(classify(3))\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "zero\nnegative\npositive\n");
+    }
+
+    #[test]
+    fn interpolates_hex() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let value = 255\n\
+             \x20 println(\"value = {value:02x}\")\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "value = ff\n");
+    }
+
+    #[test]
+    fn reads_records_and_fields() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let person = %{name: \"Ada\", age: 36}\n\
+             \x20 println(person.name)\n\
+             \x20 println(person.age)\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "Ada\n36\n");
+    }
+
+    #[test]
+    fn mutates_locals() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let mut total = 0\n\
+             \x20 total := total + 2\n\
+             \x20 total := total + 3\n\
+             \x20 println(total)\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "5\n");
+    }
+
+    #[test]
+    fn passes_args() {
+        let program = parse_source(
+            "fn main(args: [Str]) {\n\
+             \x20 println(args | len)\n\
+             }",
+        )
+        .unwrap();
+        let output = run(&program, &["a".into(), "b".into()]).unwrap();
+        assert_eq!(output, "2\n");
+    }
+
+    #[test]
+    fn list_pattern_rest() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let xs = [1, 2, 3]\n\
+             \x20 match xs {\n\
+             \x20   [h, ..t] => {\n\
+             \x20     let rest_sum = t | sum\n\
+             \x20     println(\"{h} + {rest_sum}\")\n\
+             \x20   }\n\
+             \x20   _ => println(\"empty\")\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "1 + 5\n");
+    }
+}

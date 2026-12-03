@@ -17,7 +17,7 @@ fn main() -> ExitCode {
             None => usage("parse требует путь к файлу"),
         },
         Some("run") => match args.get(2) {
-            Some(path) => run_run(path),
+            Some(path) => run_run(path, &args[3..]),
             None => usage("run требует путь к файлу"),
         },
         Some("help") | Some("--help") | Some("-h") | None => {
@@ -75,7 +75,7 @@ fn run_parse(path: &str) -> ExitCode {
     }
 }
 
-fn run_run(path: &str) -> ExitCode {
+fn run_run(path: &str, args: &[String]) -> ExitCode {
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
         Err(error) => {
@@ -84,13 +84,21 @@ fn run_run(path: &str) -> ExitCode {
         }
     };
 
-    match pl_parser::parse_source(&src) {
-        Ok(_) => {
-            eprintln!("error: интерпретатор ещё не реализован (M1)");
-            ExitCode::from(2)
-        }
+    let program = match pl_parser::parse_source(&src) {
+        Ok(program) => program,
         Err(error) => {
             print_diagnostic(path, &src, &error.message, error.span);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match pl_interp::run(&program, args) {
+        Ok(output) => {
+            print!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("runtime error: {error}");
             ExitCode::FAILURE
         }
     }
@@ -107,9 +115,9 @@ fn print_usage() {
     eprintln!("PL — скелет компилятора");
     eprintln!();
     eprintln!("usage:");
-    eprintln!("  pl lex <file.pl>    показать токены");
-    eprintln!("  pl parse <file.pl>  показать AST");
-    eprintln!("  pl run <file.pl>    выполнить (пока не реализовано)");
+    eprintln!("  pl lex <file.pl>                 показать токены");
+    eprintln!("  pl parse <file.pl>               показать AST");
+    eprintln!("  pl run <file.pl> [args...]       выполнить в M1-интерпретаторе");
 }
 
 fn print_diagnostic(path: &str, src: &str, message: &str, span: Span) {

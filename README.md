@@ -4,9 +4,10 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** ранний скелет. Работает лексер, AST и парсер ядра языка,
-18 тестов; `clippy -D warnings` чист. Интерпретатор, типы, кодогенерация
-и линкер — в следующих milestone'ах.
+**Статус:** M1. Работает лексер, AST, парсер и tree-walking интерпретатор
+ядра: пайплайны, функции, `let`/`:=`, `if`, `match`, списки, записи,
+лямбды и секции. 27 тестов; `clippy -D warnings` чист. Типы, линейность,
+логика, кодогенерация и линкер — в следующих milestone'ах.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -30,9 +31,12 @@ cargo test
 ```sh
 cargo run -p pl-cli -- lex examples/hello.pl
 cargo run -p pl-cli -- parse examples/hello.pl
+cargo run -p pl-cli -- run examples/hello.pl
+cargo run -p pl-cli -- run examples/pipeline.pl
 ```
 
-`pl run` пока заглушка: интерпретатор появится в M1.
+`pl run` выполняет программу в M1-интерпретаторе. Аргументы после пути
+попадают в `main(args: [Str])`.
 
 ## Структура
 
@@ -41,6 +45,7 @@ crates/
   pl-lexer/    # токены, spans, лексер
   pl-ast/      # AST
   pl-parser/   # рекурсивный спуск, диагностики
+  pl-interp/   # M1 tree-walking интерпретатор
   pl-cli/      # CLI: lex / parse / run
 docs/
   design.md    # дизайн языка и архитектура
@@ -53,9 +58,9 @@ crates/pl-parser/tests/
 
 ## Ближайшие шаги
 
-1. Tree-walking интерпретатор (M1): `hello.pl`, пайплайны, `match`.
-2. Golden-тесты парсера и диагностик.
-3. Вывод стек-эффектов и HM-типов (M2).
-4. Линейность и заимствование (M3).
-5. Cranelift + собственный ELF-линкер (M4).
-6. Async + multicore work-stealing (M6).
+- [x] M1: tree-walking интерпретатор, `hello.pl`, пайплайны, `match`.
+- [ ] M2: числовые суффиксы, вывод стек-эффектов и HM-типов.
+- [ ] M3: линейность и заимствование.
+- [ ] M4: Cranelift + собственный ELF-линкер.
+- [ ] M5: логика с cut и табилизацией.
+- [ ] M6: async + multicore work-stealing.

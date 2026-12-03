@@ -13,7 +13,16 @@ dependencies = [
 name = "pl-cli"
 version = "0.1.0"
 dependencies = [
+ "pl-interp",
  "pl-lexer",
+ "pl-parser",
+]
+
+[[package]]
+name = "pl-interp"
+version = "0.1.0"
+dependencies = [
+ "pl-ast",
  "pl-parser",
 ]
 
