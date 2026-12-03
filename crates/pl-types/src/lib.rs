@@ -1472,8 +1472,8 @@ impl Checker {
                 }
             }
             (Some(var), None) => {
-                if !extra_a.is_empty() {
-                    return Err("открытая запись не содержит поля закрытой".into());
+                if let Some((name, _)) = extra_a.first() {
+                    return Err(format!("в записи не хватает поля `{name}`"));
                 }
                 self.unify(
                     &Type::Var(var),
@@ -1484,8 +1484,8 @@ impl Checker {
                 )
             }
             (None, Some(var)) => {
-                if !extra_b.is_empty() {
-                    return Err("открытая запись не содержит поля закрытой".into());
+                if let Some((name, _)) = extra_b.first() {
+                    return Err(format!("в записи не хватает поля `{name}`"));
                 }
                 self.unify(
                     &Type::Var(var),
