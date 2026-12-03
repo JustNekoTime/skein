@@ -843,6 +843,29 @@ impl Parser {
     fn parse_unary(&mut self) -> Result<Expr, ParseError> {
         let start = self.peek_span().start;
 
+        if self.eat(&TokenKind::Amp).is_some() {
+            let mutable = self.eat(&TokenKind::Mut).is_some();
+            self.skip_newlines();
+            let expr = self.parse_unary()?;
+            let end = expr.span().end;
+            return Ok(Expr::Ref {
+                mutable,
+                expr: Box::new(expr),
+                span: Span::new(start, end),
+            });
+        }
+
+        if self.eat(&TokenKind::Star).is_some() {
+            self.skip_newlines();
+            let expr = self.parse_unary()?;
+            let end = expr.span().end;
+            return Ok(Expr::Unary {
+                op: UnOp::Deref,
+                expr: Box::new(expr),
+                span: Span::new(start, end),
+            });
+        }
+
         if self.eat(&TokenKind::Minus).is_some() {
             self.skip_newlines();
             let expr = self.parse_unary()?;
@@ -1952,6 +1975,19 @@ mod tests {
             &stages[2],
             Expr::Call { args, .. } if matches!(&args[0], Expr::SectionLeft { op: BinOp::Mul, .. })
         ));
+    }
+
+    #[test]
+    fn parses_borrows_and_deref() {
+        parse_src(
+            "fn main() {\n\
+             \x20 let x = 1\n\
+             \x20 let shared = &x\n\
+             \x20 let exclusive = &mut x\n\
+             \x20 println(*shared)\n\
+             \x20 println(*exclusive)\n\
+             }",
+        );
     }
 
     #[test]

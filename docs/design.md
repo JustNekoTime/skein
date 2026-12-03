@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.9 (черновик)
+**Версия:** 0.10 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -265,6 +265,8 @@ fn main() {
 - Паттерны: литералы, `_`, `[]`, `[h, ..t]`, `%{name, age}`, `Type(x)`,
   `A | B`, guard `pattern if cond`.
 - `expr?` — распространение `Result`/`Option`.
+- `&expr` / `&mut expr` — заимствование; `*expr` — разыменование.
+- `linear type` — значение обязано быть потреблено ровно один раз.
 
 ```text
 fn classify(n: Int) -> Str {
@@ -470,7 +472,8 @@ return_stmt = "return" expr?
 expr        = pipeline
 pipeline    = infix ("|" infix)*
 infix       = unary (binop unary)*
-unary       = ("-" | "not" | "await") unary | "spawn" block | postfix
+unary       = ("-" | "not" | "await" | "*") unary
+            | "&" "mut"? unary | "spawn" block | postfix
 postfix     = primary ("?" | "." ident | "(" args? ")" | "[" expr "]")*
 primary     = literal | ident | "\\" ident | "(" expr ")"
             | "[" list "]" | "%{" record "}" | "{" block "}"
@@ -560,6 +563,14 @@ type        = ident ("[" type_args "]")?
 - Нет NLL в полном объёме: лексические области + базовый вывод.
 - Нет borrow splitting по полям структур (можно добавить позже).
 - Нет `Pin`; async-задачи владеют состоянием.
+
+**M3a реализовано:** move-семантика для non-Copy, use-after-move,
+shared/mut-заимствования с лексическим освобождением, запрет
+конфликтующих заимствований, `&T`/`&mut T`/`*`, linear ADT с проверкой
+ровно одного потребления, запрет возврата ссылок.
+
+**M3b:** лайфтаймы, возврат ссылок, мерж move-состояния по веткам,
+borrow splitting, linear-записи/алиасы, запись через `&mut`.
 
 ### 5.4 Логика
 
@@ -697,7 +708,7 @@ pl/
     pl-lexer/    # готово: токены, spans, лексер
     pl-ast/      # готово: общие узлы AST
     pl-parser/   # готово: рекурсивный спуск, диагностики
-    pl-types/    # M2a–M2d: HM, ADT, generics, traits, records, exhaustion
+    pl-types/    # M2–M3a: HM, ADT, traits, records, move/linear/borrow
     pl-cli/      # готово: lex / parse / check / run
     # планируется:
     pl-hir/      # desugar, resolution
@@ -801,7 +812,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.9 (`@send`/`@sync`, M1, M1.5, M2a–M2d).
+- [x] Дизайн-док v0.10 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -868,11 +879,21 @@ pl repl
 - Модульная видимость типов.
 - Acceptance: ошибки стек-эффектов понятны; generic-код типизируется.
 
-### M3 — Линейность и заимствование
+### M3a — Move + linear + borrow (готово)
 
-- Проверка линейных типов, заимствований, drop elaboration.
-- Acceptance: double-close/use-after-close/return-local-borrow отклоняются;
-  безопасный файловый API проходит.
+- Move-семантика для non-Copy, use-after-move.
+- `&T`/`&mut T`, `*`, лексические заимствования, конфликты `&`/`&mut`.
+- `linear type` для ADT: ровно одно потребление, ошибка при утечке.
+- Запрет возврата ссылок и перемещения из-под ссылки.
+- 89 тестов; примеры `borrow.pl`, `linear.pl`.
+
+### M3b — Полный borrow checker
+
+- Лайфтаймы и возврат ссылок.
+- Мерж move-состояния по `if`/`match`/циклам.
+- Borrow splitting по полям, linear-записи/алиасы.
+- Запись через `&mut`, drop elaboration, безопасный файловый API.
+- Acceptance: double-close/use-after-close/return-local-borrow отклоняются.
 
 ### M4 — Нативный код
 
@@ -1057,6 +1078,8 @@ fn main() -> Result[(), Error] {
 - [x] **M2c:** открытые записи с row-переменными, исчерпывающность `match`.
 - [x] **M2d:** пользовательские `trait`/`impl`, trait-границы, диспетчеризация.
 - [ ] **M2e:** row-полиморфные стек-эффекты, generic `impl`, default-методы.
+- [x] **M3a:** move, `&`/`&mut`/`*`, linear ADT, базовый borrow checker.
+- [ ] **M3b:** лайфтаймы, возврат ссылок, мерж веток, linear-записи.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация до реализации M6.

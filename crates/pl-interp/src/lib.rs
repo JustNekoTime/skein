@@ -239,6 +239,10 @@ impl Interpreter {
                 };
                 Ok(Flow::Value(Value::Function(Rc::new(function))))
             }
+            Expr::Ref { mutable, expr, .. } => {
+                let value = self.eval_value(expr, env)?;
+                Ok(Flow::Value(Value::Ref(Rc::new(value), *mutable)))
+            }
             Expr::Question { expr, .. } => self.eval_question(expr, env),
             Expr::If {
                 cond,
@@ -352,6 +356,7 @@ impl Interpreter {
                 .ok_or_else(|| RuntimeError::new("переполнение при отрицании")),
             (UnOp::Neg, Value::Float(value)) => Ok(Value::Float(-value)),
             (UnOp::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
+            (UnOp::Deref, Value::Ref(value, _)) => Ok((*value).clone()),
             (op, value) => Err(RuntimeError::new(format!(
                 "оператор `{}` не применим к {value}",
                 op.as_str()
@@ -1462,6 +1467,7 @@ enum Value {
     Section(Rc<SectionValue>),
     Constructor(Rc<Constructor>),
     TraitDispatch(Rc<TraitDispatch>),
+    Ref(Rc<Value>, bool),
     Variant(String, Vec<Value>),
 }
 
@@ -1483,6 +1489,7 @@ impl Value {
             Value::Section(_) => "Section",
             Value::Constructor(_) => "Constructor",
             Value::TraitDispatch(_) => "TraitMethod",
+            Value::Ref(_, _) => "Ref",
             Value::Variant(_, _) => "Variant",
         }
     }
@@ -1555,6 +1562,9 @@ impl fmt::Display for Value {
                     "<trait method {}::{}>",
                     dispatch.trait_name, dispatch.method
                 )
+            }
+            Value::Ref(_, mutable) => {
+                write!(f, "<{}ref>", if *mutable { "mut " } else { "" })
             }
             Value::Variant(name, values) => {
                 write!(f, "{name}(")?;
@@ -1744,8 +1754,10 @@ fn define_constructors(items: &[Item], global: &Env, variant_to_adt: &mut HashMa
     for item in items {
         match item {
             Item::Type(decl) => {
-                let TypeExpr::Sum { variants, .. } = &decl.value else {
-                    continue;
+                let variants: Vec<&TypeExpr> = match &decl.value {
+                    TypeExpr::Sum { variants, .. } => variants.iter().collect(),
+                    TypeExpr::Named { .. } => vec![&decl.value],
+                    _ => continue,
                 };
                 for variant in variants {
                     let TypeExpr::Named { path, args, .. } = variant else {
@@ -1854,6 +1866,7 @@ fn runtime_type_key(value: &Value, variant_to_adt: &HashMap<String, String>) -> 
         Value::Section(_) => "Section".into(),
         Value::Constructor(_) => "Constructor".into(),
         Value::TraitDispatch(_) => "TraitMethod".into(),
+        Value::Ref(_, _) => "Ref".into(),
         Value::Variant(name, _) => variant_to_adt
             .get(name)
             .cloned()
@@ -1972,6 +1985,7 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::TraitDispatch(a), Value::TraitDispatch(b)) => {
             a.trait_name == b.trait_name && a.method == b.method
         }
+        (Value::Ref(a, a_mut), Value::Ref(b, b_mut)) => a_mut == b_mut && values_equal(a, b),
         (Value::Variant(name_a, args_a), Value::Variant(name_b, args_b)) => {
             name_a == name_b
                 && args_a.len() == args_b.len()
@@ -2321,6 +2335,34 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("bad"), "{error:?}");
+    }
+
+    #[test]
+    fn runs_borrow_example() {
+        let output = run_src(
+            "fn add_one(x: &Int) -> Int { *x + 1 }\n\
+             fn main() {\n\
+             \x20 let x = 41\n\
+             \x20 let r = &x\n\
+             \x20 println(add_one(r))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "42\n");
+    }
+
+    #[test]
+    fn runs_linear_example() {
+        let output = run_src(
+            "linear type Token = Token(u64)\n\
+             fn consume(token: Token) -> u64 { match token { Token(id) => id } }\n\
+             fn main() {\n\
+             \x20 let token = Token(7u64)\n\
+             \x20 println(consume(token))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "7\n");
     }
 
     #[test]

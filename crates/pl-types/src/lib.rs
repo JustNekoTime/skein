@@ -79,6 +79,10 @@ pub enum Type {
         /// `Some(var)` — открытая запись с row-переменной.
         tail: Option<TypeVar>,
     },
+    Ref {
+        mutable: bool,
+        inner: Box<Type>,
+    },
     Function(Vec<Type>, Box<Type>),
     Adt(String, Vec<Type>),
 }
@@ -103,6 +107,7 @@ impl Type {
                     out.insert(*var);
                 }
             }
+            Type::Ref { inner, .. } => inner.free_vars(out),
             Type::Function(args, result) => {
                 for arg in args {
                     arg.free_vars(out);
@@ -157,6 +162,13 @@ impl fmt::Display for Type {
                     write!(f, "..t{}", tail.0)?;
                 }
                 write!(f, "}}")
+            }
+            Type::Ref { mutable, inner } => {
+                write!(f, "&")?;
+                if *mutable {
+                    write!(f, "mut ")?;
+                }
+                write!(f, "{inner}")
             }
             Type::Function(args, result) => {
                 write!(f, "(")?;
@@ -296,6 +308,28 @@ struct ImplDef {
     ty: Type,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnerState {
+    Available,
+    Moved,
+    Shared(usize),
+    MutBorrowed,
+}
+
+#[derive(Clone)]
+struct OwnedVar {
+    ty: Type,
+    state: OwnerState,
+    linear: bool,
+    span: Span,
+}
+
+#[derive(Clone)]
+struct BorrowRecord {
+    target: String,
+    mutable: bool,
+}
+
 #[derive(Default)]
 struct Coverage {
     wildcard: bool,
@@ -335,6 +369,9 @@ struct Checker {
     traits: HashMap<String, TraitDef>,
     trait_method_names: HashSet<String>,
     impls: Vec<ImplDef>,
+    linear_types: HashSet<String>,
+    owners: Vec<HashMap<String, OwnedVar>>,
+    borrows: Vec<Vec<BorrowRecord>>,
 }
 
 impl Checker {
@@ -356,6 +393,9 @@ impl Checker {
             traits: HashMap::new(),
             trait_method_names: HashSet::new(),
             impls: Vec::new(),
+            linear_types: HashSet::new(),
+            owners: Vec::new(),
+            borrows: Vec::new(),
         }
     }
 
@@ -463,6 +503,11 @@ impl Checker {
                 }
                 format!("%{{{}}}", parts.join(", "))
             }
+            Type::Ref { mutable, inner } => format!(
+                "&{}{}",
+                if *mutable { "mut " } else { "" },
+                self.display_type(inner, names)
+            ),
             Type::Function(args, result) => format!(
                 "({}) -> {}",
                 args.iter()
@@ -513,9 +558,26 @@ impl Checker {
 
             let kind = match &decl.value {
                 TypeExpr::Sum { .. } => TypeKind::Adt,
+                TypeExpr::Named { path, .. }
+                    if path
+                        .last()
+                        .is_some_and(|segment| segment.name == decl.name.name) =>
+                {
+                    TypeKind::Adt
+                }
                 TypeExpr::Record { .. } => TypeKind::Record,
                 _ => TypeKind::Alias,
             };
+
+            if decl.is_linear {
+                if kind != TypeKind::Adt {
+                    return Err(TypeError::new(
+                        "linear type пока поддерживает только ADT (sum types)",
+                        decl.name.span,
+                    ));
+                }
+                self.linear_types.insert(name.clone());
+            }
 
             self.type_defs.insert(
                 name.clone(),
@@ -591,15 +653,19 @@ impl Checker {
 
         let result = match kind {
             TypeKind::Adt => {
-                let TypeExpr::Sum { variants, .. } = &expr else {
-                    self.resolving_types.remove(name);
-                    return Err(TypeError::new(
-                        "ADT должен быть суммой вариантов",
-                        expr.span(),
-                    ));
+                let variants: Vec<TypeExpr> = match &expr {
+                    TypeExpr::Sum { variants, .. } => variants.clone(),
+                    TypeExpr::Named { .. } => vec![expr.clone()],
+                    _ => {
+                        self.resolving_types.remove(name);
+                        return Err(TypeError::new(
+                            "ADT должен быть суммой вариантов",
+                            expr.span(),
+                        ));
+                    }
                 };
                 let mut defs = Vec::new();
-                for variant in variants {
+                for variant in &variants {
                     let TypeExpr::Named { path, args, .. } = variant else {
                         self.resolving_types.remove(name);
                         return Err(TypeError::new(
@@ -793,10 +859,10 @@ impl Checker {
                 "сумма типов допустима только в объявлении `type`",
                 *span,
             )),
-            TypeExpr::Ref { span, .. } => Err(TypeError::new(
-                "ссылочные типы появятся вместе с заимствованием (M3)",
-                *span,
-            )),
+            TypeExpr::Ref { mutable, inner, .. } => Ok(Type::Ref {
+                mutable: *mutable,
+                inner: Box::new(self.resolve_type_expr(inner, params)?),
+            }),
         }
     }
 
@@ -1282,6 +1348,12 @@ impl Checker {
                     Some(ty) => self.resolve_type_expr(ty, &HashMap::new())?,
                     None => self.fresh(),
                 };
+                if contains_ref(&actual_ret) {
+                    return Err(TypeError::new(
+                        "возврат ссылок из метода пока не поддерживается (M3)",
+                        function.span,
+                    ));
+                }
                 self.unify_or(&actual_ret, &expected_ret, function.span)?;
 
                 self.push_scope();
@@ -1295,8 +1367,15 @@ impl Checker {
                     Err(error) => Err(error),
                 };
                 self.current_return.pop();
-                self.pop_scope();
+                let exit = self.pop_scope();
                 result?;
+                if contains_ref(&self.resolve(&actual_ret)) {
+                    return Err(TypeError::new(
+                        "возврат ссылок из метода пока не поддерживается (M3)",
+                        function.span,
+                    ));
+                }
+                exit?;
             }
 
             for function in &decl.methods {
@@ -1373,6 +1452,12 @@ impl Checker {
                 Some(ty) => self.resolve_type_expr(ty, &type_map)?,
                 None => self.fresh(),
             };
+            if contains_ref(&ret) {
+                return Err(TypeError::new(
+                    "возврат ссылок из функции пока не поддерживается (M3)",
+                    decl.span,
+                ));
+            }
 
             if decl.is_async {
                 return Err(TypeError::new(
@@ -1450,11 +1535,18 @@ impl Checker {
             };
 
             self.current_return.pop();
-            self.pop_scope();
+            let exit = self.pop_scope();
             for var in &function.type_vars {
                 self.rigid.remove(var);
             }
             result?;
+            if contains_ref(&self.resolve(&function.ret)) {
+                return Err(TypeError::new(
+                    "возврат ссылок из функции пока не поддерживается (M3)",
+                    function.span,
+                ));
+            }
+            exit?;
         }
         Ok(())
     }
@@ -1465,15 +1557,258 @@ impl Checker {
 
     fn push_scope(&mut self) {
         self.locals.push(HashMap::new());
+        self.owners.push(HashMap::new());
+        self.borrows.push(Vec::new());
     }
 
-    fn pop_scope(&mut self) {
+    fn pop_scope(&mut self) -> Result<(), TypeError> {
+        let borrows = self.borrows.pop().unwrap_or_default();
+        for borrow in borrows {
+            self.release_borrow(&borrow);
+        }
+
+        let owners = self.owners.pop().unwrap_or_default();
         self.locals.pop();
+
+        for (name, owner) in owners {
+            if owner.linear && owner.state != OwnerState::Moved {
+                return Err(TypeError::new(
+                    format!("linear-значение `{name}` не потреблено"),
+                    owner.span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn release_borrow(&mut self, borrow: &BorrowRecord) {
+        for scope in self.owners.iter_mut().rev() {
+            if let Some(owner) = scope.get_mut(&borrow.target) {
+                match (borrow.mutable, owner.state) {
+                    (true, OwnerState::MutBorrowed) => owner.state = OwnerState::Available,
+                    (false, OwnerState::Shared(1)) => owner.state = OwnerState::Available,
+                    (false, OwnerState::Shared(count)) => {
+                        owner.state = OwnerState::Shared(count - 1)
+                    }
+                    _ => {}
+                }
+                return;
+            }
+        }
     }
 
     fn insert_local(&mut self, name: String, scheme: Scheme) {
+        let ty = self.resolve(&scheme.ty);
+        let linear = self.is_linear_type(&ty);
+        if let Some(owners) = self.owners.last_mut() {
+            owners.insert(
+                name.clone(),
+                OwnedVar {
+                    ty,
+                    state: OwnerState::Available,
+                    linear,
+                    span: Span::default(),
+                },
+            );
+        }
         if let Some(scope) = self.locals.last_mut() {
             scope.insert(name, scheme);
+        }
+    }
+
+    fn is_linear_type(&self, ty: &Type) -> bool {
+        match self.resolve(ty) {
+            Type::Adt(name, _) => self.linear_types.contains(&name),
+            _ => false,
+        }
+    }
+
+    fn is_copy_type(ty: &Type) -> bool {
+        matches!(
+            ty,
+            Type::Int(_)
+                | Type::Float
+                | Type::Bool
+                | Type::Char
+                | Type::Unit
+                | Type::Never
+                | Type::Ref { .. }
+                // Для generic-кода M3 предполагает Copy-поведение неизвестного T.
+                | Type::Var(_)
+        )
+    }
+
+    fn find_owner(&self, name: &str) -> Option<&OwnedVar> {
+        self.owners.iter().rev().find_map(|scope| scope.get(name))
+    }
+
+    fn find_owner_mut(&mut self, name: &str) -> Option<&mut OwnedVar> {
+        self.owners
+            .iter_mut()
+            .rev()
+            .find_map(|scope| scope.get_mut(name))
+    }
+
+    fn use_owner(&mut self, name: &str, span: Span) -> Result<(), TypeError> {
+        let Some(owner) = self.find_owner_mut(name) else {
+            return Ok(());
+        };
+        match owner.state {
+            OwnerState::Moved => Err(TypeError::new(
+                format!("значение `{name}` уже перемещено"),
+                span,
+            )),
+            OwnerState::MutBorrowed => Err(TypeError::new(
+                format!("`{name}` заимствовано как `&mut`"),
+                span,
+            )),
+            OwnerState::Shared(_) if !Self::is_copy_type(&owner.ty) => Err(TypeError::new(
+                format!("нельзя переместить `{name}`: оно заимствовано"),
+                span,
+            )),
+            _ => {
+                if !Self::is_copy_type(&owner.ty) {
+                    owner.state = OwnerState::Moved;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn infer_ref(&mut self, mutable: bool, expr: &Expr, span: Span) -> Result<Type, TypeError> {
+        let Expr::Ident(ident) = expr else {
+            return Err(TypeError::new(
+                "в M3 можно брать заимствование только у переменной",
+                span,
+            ));
+        };
+        let Some(owner) = self.find_owner_mut(&ident.name) else {
+            return Err(TypeError::new(
+                format!("нельзя взять заимствование у `{}`", ident.name),
+                span,
+            ));
+        };
+
+        if mutable {
+            if owner.state != OwnerState::Available {
+                return Err(TypeError::new(
+                    format!("нельзя взять `&mut {}`", ident.name),
+                    span,
+                ));
+            }
+            owner.state = OwnerState::MutBorrowed;
+        } else {
+            match owner.state {
+                OwnerState::Available => owner.state = OwnerState::Shared(1),
+                OwnerState::Shared(count) => owner.state = OwnerState::Shared(count + 1),
+                OwnerState::Moved => {
+                    return Err(TypeError::new(
+                        format!("значение `{}` уже перемещено", ident.name),
+                        span,
+                    ));
+                }
+                OwnerState::MutBorrowed => {
+                    return Err(TypeError::new(
+                        format!("нельзя взять `&{}`: уже есть `&mut`", ident.name),
+                        span,
+                    ));
+                }
+            }
+        }
+
+        let inner = owner.ty.clone();
+        if let Some(borrows) = self.borrows.last_mut() {
+            borrows.push(BorrowRecord {
+                target: ident.name.clone(),
+                mutable,
+            });
+        }
+        Ok(Type::Ref {
+            mutable,
+            inner: Box::new(inner),
+        })
+    }
+
+    fn infer_place_type(&mut self, expr: &Expr) -> Result<Type, TypeError> {
+        match expr {
+            Expr::Ident(ident) => {
+                if let Some(owner) = self.find_owner(&ident.name) {
+                    match owner.state {
+                        OwnerState::Moved => Err(TypeError::new(
+                            format!("значение `{}` уже перемещено", ident.name),
+                            ident.span,
+                        )),
+                        OwnerState::MutBorrowed => Err(TypeError::new(
+                            format!("`{}` заимствовано как `&mut`", ident.name),
+                            ident.span,
+                        )),
+                        _ => Ok(owner.ty.clone()),
+                    }
+                } else {
+                    self.infer_expr(expr)
+                }
+            }
+            Expr::Field { base, field, span } => {
+                let base_ty = self.infer_place_type(base)?;
+                self.field_type(&base_ty, field, *span)
+            }
+            Expr::Index { base, index, span } => {
+                let base_ty = self.infer_place_type(base)?;
+                self.index_type(&base_ty, index, *span)
+            }
+            _ => self.infer_expr(expr),
+        }
+    }
+
+    fn field_type(
+        &self,
+        base_ty: &Type,
+        field: &pl_ast::Ident,
+        span: Span,
+    ) -> Result<Type, TypeError> {
+        match self.resolve(base_ty) {
+            Type::Record { fields, .. } => fields
+                .into_iter()
+                .find(|(name, _)| name == &field.name)
+                .map(|(_, ty)| ty)
+                .ok_or_else(|| TypeError::new(format!("в записи нет поля `{}`", field.name), span)),
+            Type::Var(_) => Err(TypeError::new(
+                "тип записи неизвестен; добавь аннотацию",
+                span,
+            )),
+            other => Err(TypeError::new(format!("нельзя взять поле у {other}"), span)),
+        }
+    }
+
+    fn index_type(&mut self, base_ty: &Type, index: &Expr, span: Span) -> Result<Type, TypeError> {
+        let index_ty = self.infer_expr(index)?;
+        self.unify_or(&index_ty, &Type::Int(IntWidth::I64), index.span())?;
+        let resolved = self.resolve(base_ty);
+        match resolved {
+            Type::List(inner) => Ok(*inner),
+            Type::Bytes => Ok(Type::Int(IntWidth::I64)),
+            Type::Str => Ok(Type::Char),
+            Type::Tuple(items) => {
+                if let Expr::Int { value, .. } = index {
+                    let index = *value;
+                    if index >= 0 && (index as usize) < items.len() {
+                        Ok(items[index as usize].clone())
+                    } else {
+                        Err(TypeError::new("индекс кортежа вне диапазона", span))
+                    }
+                } else {
+                    Err(TypeError::new("индекс кортежа должен быть литералом", span))
+                }
+            }
+            Type::Var(_) => {
+                let inner = self.fresh();
+                self.unify_or(base_ty, &Type::List(Box::new(inner.clone())), span)?;
+                Ok(inner)
+            }
+            other => Err(TypeError::new(
+                format!("индексация не применима к {other}"),
+                span,
+            )),
         }
     }
 
@@ -1559,6 +1894,10 @@ impl Checker {
                     tail,
                 }
             }
+            Type::Ref { mutable, inner } => Type::Ref {
+                mutable: *mutable,
+                inner: Box::new(self.resolve(inner)),
+            },
             Type::Function(args, result) => Type::Function(
                 args.iter().map(|arg| self.resolve(arg)).collect(),
                 Box::new(self.resolve(result)),
@@ -1579,6 +1918,7 @@ impl Checker {
             Type::Record { fields, tail } => {
                 tail == Some(var) || fields.iter().any(|(_, ty)| self.occurs(var, ty))
             }
+            Type::Ref { inner, .. } => self.occurs(var, &inner),
             Type::Function(args, result) => {
                 args.iter().any(|arg| self.occurs(var, arg)) || self.occurs(var, &result)
             }
@@ -1668,6 +2008,21 @@ impl Checker {
                     tail: b_tail,
                 },
             ) => self.unify_records(a_fields, *a_tail, b_fields, *b_tail),
+            (
+                Type::Ref {
+                    mutable: a_mutable,
+                    inner: a_inner,
+                },
+                Type::Ref {
+                    mutable: b_mutable,
+                    inner: b_inner,
+                },
+            ) => {
+                if a_mutable != b_mutable {
+                    return Err(format!("разные виды ссылок: {left} и {right}"));
+                }
+                self.unify(a_inner, b_inner)
+            }
             (Type::Function(a_args, a_ret), Type::Function(b_args, b_ret)) => {
                 if a_args.len() != b_args.len() {
                     return Err(format!("разная арность функций: {left} и {right}"));
@@ -1840,10 +2195,11 @@ impl Checker {
             }
         }
 
-        self.pop_scope();
-        match error {
-            Some(error) => Err(error),
-            None => Ok(last),
+        let exit = self.pop_scope();
+        match (error, exit) {
+            (Some(error), _) => Err(error),
+            (None, Err(error)) => Err(error),
+            (None, Ok(())) => Ok(last),
         }
     }
 
@@ -1867,7 +2223,33 @@ impl Checker {
                         })?;
                         let target_ty = self.instantiate(&scheme);
                         self.unify_or(&target_ty, &value_ty, target.span())?;
-                        Ok(Type::Unit)
+
+                        let Some(owner) = self.find_owner_mut(&ident.name) else {
+                            return Err(TypeError::new(
+                                format!("неизвестная переменная `{}`", ident.name),
+                                ident.span,
+                            ));
+                        };
+                        match owner.state {
+                            OwnerState::Moved => Err(TypeError::new(
+                                format!("значение `{}` уже перемещено", ident.name),
+                                ident.span,
+                            )),
+                            OwnerState::MutBorrowed | OwnerState::Shared(_) => Err(TypeError::new(
+                                format!("нельзя присвоить `{}`: оно заимствовано", ident.name),
+                                ident.span,
+                            )),
+                            OwnerState::Available => {
+                                if owner.linear {
+                                    Err(TypeError::new(
+                                        "нельзя переприсвоить linear-значение; сначала потреби его",
+                                        ident.span,
+                                    ))
+                                } else {
+                                    Ok(Type::Unit)
+                                }
+                            }
+                        }
                     }
                     other => Err(TypeError::new(
                         "присваивание поддерживается только для переменных",
@@ -1886,6 +2268,12 @@ impl Checker {
                     .last()
                     .cloned()
                     .ok_or_else(|| TypeError::new("`return` вне функции", *span))?;
+                if contains_ref(&value_ty) {
+                    return Err(TypeError::new(
+                        "возврат ссылок из функции пока не поддерживается (M3)",
+                        *span,
+                    ));
+                }
                 self.unify_or(&value_ty, &ret, *span)?;
                 Ok(Type::Never)
             }
@@ -1927,8 +2315,10 @@ impl Checker {
 
                 self.push_scope();
                 self.insert_local(name.name.clone(), Scheme::mono(element));
-                let _ = self.infer_block(body)?;
-                self.pop_scope();
+                let body_result = self.infer_block(body);
+                let exit = self.pop_scope();
+                body_result?;
+                exit?;
                 Ok(Type::Unit)
             }
         }
@@ -1948,6 +2338,7 @@ impl Checker {
             Expr::Bytes { .. } => Ok(Type::Bytes),
             Expr::Unit { .. } => Ok(Type::Unit),
             Expr::Ident(ident) => {
+                self.use_owner(&ident.name, ident.span)?;
                 let scheme = self.lookup(&ident.name).ok_or_else(|| {
                     TypeError::new(format!("неизвестное имя `{}`", ident.name), ident.span)
                 })?;
@@ -2012,60 +2403,12 @@ impl Checker {
                 self.apply_function(callee_ty, arg_types, *span)
             }
             Expr::Field { base, field, span } => {
-                let base_ty = self.infer_expr(base)?;
-                let resolved = self.resolve(&base_ty);
-                match resolved {
-                    Type::Record { fields, .. } => fields
-                        .into_iter()
-                        .find(|(name, _)| name == &field.name)
-                        .map(|(_, ty)| ty)
-                        .ok_or_else(|| {
-                            TypeError::new(format!("в записи нет поля `{}`", field.name), *span)
-                        }),
-                    Type::Var(_) => Err(TypeError::new(
-                        "тип записи неизвестен; добавь аннотацию",
-                        *span,
-                    )),
-                    other => Err(TypeError::new(
-                        format!("нельзя взять поле у {other}"),
-                        *span,
-                    )),
-                }
+                let base_ty = self.infer_place_type(base)?;
+                self.field_type(&base_ty, field, *span)
             }
             Expr::Index { base, index, span } => {
-                let base_ty = self.infer_expr(base)?;
-                let index_ty = self.infer_expr(index)?;
-                self.unify_or(&index_ty, &Type::Int(IntWidth::I64), index.span())?;
-                let resolved = self.resolve(&base_ty);
-                match resolved {
-                    Type::List(inner) => Ok(*inner),
-                    Type::Bytes => Ok(Type::Int(IntWidth::I64)),
-                    Type::Str => Ok(Type::Char),
-                    Type::Tuple(items) => {
-                        if let Expr::Int { value, .. } = index.as_ref() {
-                            let index = *value;
-                            if index >= 0 && (index as usize) < items.len() {
-                                Ok(items[index as usize].clone())
-                            } else {
-                                Err(TypeError::new("индекс кортежа вне диапазона", *span))
-                            }
-                        } else {
-                            Err(TypeError::new(
-                                "индекс кортежа должен быть литералом",
-                                *span,
-                            ))
-                        }
-                    }
-                    Type::Var(_) => {
-                        let inner = self.fresh();
-                        self.unify_or(&base_ty, &Type::List(Box::new(inner.clone())), base.span())?;
-                        Ok(inner)
-                    }
-                    other => Err(TypeError::new(
-                        format!("индексация не применима к {other}"),
-                        *span,
-                    )),
-                }
+                let base_ty = self.infer_place_type(base)?;
+                self.index_type(&base_ty, index, *span)
             }
             Expr::Lambda { params, body, .. } => {
                 self.push_scope();
@@ -2076,9 +2419,16 @@ impl Checker {
                     param_types.push(ty);
                 }
                 let body_ty = self.infer_expr(body);
-                self.pop_scope();
-                Ok(Type::Function(param_types, Box::new(body_ty?)))
+                let exit = self.pop_scope();
+                let body_ty = body_ty?;
+                exit?;
+                Ok(Type::Function(param_types, Box::new(body_ty)))
             }
+            Expr::Ref {
+                mutable,
+                expr,
+                span,
+            } => self.infer_ref(*mutable, expr, *span),
             Expr::Question { expr, span } => {
                 let inner = self.infer_expr(expr)?;
                 self.infer_question(inner, *span)
@@ -2119,7 +2469,7 @@ impl Checker {
                     self.push_scope();
                     let pattern_result = self.infer_pattern(&arm.pattern, &subject_ty);
                     if let Err(error) = pattern_result {
-                        self.pop_scope();
+                        let _ = self.pop_scope();
                         return Err(error);
                     }
 
@@ -2130,9 +2480,10 @@ impl Checker {
                         }
                         self.infer_expr(&arm.body)
                     })();
-                    self.pop_scope();
+                    let exit = self.pop_scope();
 
                     let body_ty = body_result?;
+                    exit?;
                     let resolved = self.resolve(&body_ty);
                     if resolved == Type::Never {
                         continue;
@@ -2612,6 +2963,21 @@ impl Checker {
                 self.unify_or(&ty, &Type::Bool, span)?;
                 Ok(Type::Bool)
             }
+            UnOp::Deref => {
+                let resolved = self.resolve(&ty);
+                match resolved {
+                    Type::Ref { inner, .. } => {
+                        if !Self::is_copy_type(&inner) {
+                            return Err(TypeError::new(
+                                "нельзя переместить значение из-под ссылки",
+                                span,
+                            ));
+                        }
+                        Ok(*inner)
+                    }
+                    other => Err(TypeError::new(format!("`*` не применим к {other}"), span)),
+                }
+            }
         }
     }
 
@@ -2763,6 +3129,18 @@ fn collect_impl_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::ImplDecl>
     }
 }
 
+fn contains_ref(ty: &Type) -> bool {
+    match ty {
+        Type::Ref { .. } => true,
+        Type::List(inner) => contains_ref(inner),
+        Type::Tuple(items) => items.iter().any(contains_ref),
+        Type::Record { fields, .. } => fields.iter().any(|(_, ty)| contains_ref(ty)),
+        Type::Function(args, result) => args.iter().any(contains_ref) || contains_ref(result),
+        Type::Adt(_, args) => args.iter().any(contains_ref),
+        _ => false,
+    }
+}
+
 fn is_concrete_impl_type(ty: &Type) -> bool {
     match ty {
         Type::Int(IntWidth::I64)
@@ -2791,6 +3169,10 @@ fn subst_type(ty: &Type, map: &HashMap<TypeVar, Type>) -> Type {
                 Some(Type::Var(next)) => *next,
                 _ => var,
             }),
+        },
+        Type::Ref { mutable, inner } => Type::Ref {
+            mutable: *mutable,
+            inner: Box::new(subst_type(inner, map)),
         },
         Type::Function(args, result) => Type::Function(
             args.iter().map(|arg| subst_type(arg, map)).collect(),
@@ -2821,7 +3203,8 @@ fn builtin_type_supports_trait(ty: &Type, trait_name: &str) -> bool {
             | Type::Str
             | Type::Char
             | Type::Bytes
-            | Type::Unit => true,
+            | Type::Unit
+            | Type::Ref { .. } => true,
             Type::List(inner) => builtin_type_supports_trait(inner, "Eq"),
             Type::Tuple(items) => items
                 .iter()
@@ -3229,6 +3612,133 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("несовместимые типы"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_borrowing() {
+        let output = expect_ok(
+            "fn add_one(x: &Int) -> Int { *x + 1 }\n\
+             fn main() {\n\
+             \x20 let x = 41\n\
+             \x20 let r = &x\n\
+             \x20 println(add_one(r))\n\
+             \x20 }",
+        );
+        assert_eq!(output.functions[0].1, "(&Int) -> Int");
+    }
+
+    #[test]
+    fn checks_linear_consumption() {
+        expect_ok(
+            "linear type Token = Token(u64)\n\
+             fn consume(token: Token) -> u64 {\n\
+             \x20 match token { Token(id) => id }\n\
+             }\n\
+             fn main() {\n\
+             \x20 let token = Token(7u64)\n\
+             \x20 println(consume(token))\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_use_after_move() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let text = \"hello\"\n\
+             \x20 let moved = text\n\
+             \x20 println(text)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("перемещено"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_move_while_borrowed() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let text = \"hello\"\n\
+             \x20 let reference = &text\n\
+             \x20 let moved = text\n\
+             \x20 println(*reference)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("заимствовано"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_borrow_conflict() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let shared = &x\n\
+             \x20 let exclusive = &mut x\n\
+             \x20 println(*shared)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("&mut"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_use_while_mutably_borrowed() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let reference = &mut x\n\
+             \x20 println(x)\n\
+             \x20 println(*reference)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("&mut"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_returning_reference() {
+        let error = check_src("fn bad(x: Int) -> &Int { &x }").unwrap_err();
+        assert!(error.message.contains("ссылок"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_unconsumed_linear() {
+        let error = check_src(
+            "linear type Token = Token(u64)\n\
+             fn main() {\n\
+             \x20 let token = Token(7u64)\n\
+             \x20 println(1)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не потреблено"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_double_consume_linear() {
+        let error = check_src(
+            "linear type Token = Token(u64)\n\
+             fn consume(token: Token) -> u64 { match token { Token(id) => id } }\n\
+             fn main() {\n\
+             \x20 let token = Token(7u64)\n\
+             \x20 println(consume(token))\n\
+             \x20 println(consume(token))\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("перемещено"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_copy_values_are_reusable() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let x = 41\n\
+             \x20 println(x + 1)\n\
+             \x20 println(x + 2)\n\
+             \x20 }",
+        );
     }
 
     #[test]

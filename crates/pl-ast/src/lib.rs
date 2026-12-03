@@ -313,6 +313,11 @@ pub enum Expr {
         body: Box<Expr>,
         span: Span,
     },
+    Ref {
+        mutable: bool,
+        expr: Box<Expr>,
+        span: Span,
+    },
     Question {
         expr: Box<Expr>,
         span: Span,
@@ -377,6 +382,7 @@ impl Expr {
             | Expr::Field { span, .. }
             | Expr::Index { span, .. }
             | Expr::Lambda { span, .. }
+            | Expr::Ref { span, .. }
             | Expr::Question { span, .. }
             | Expr::If { span, .. }
             | Expr::Match { span, .. }
@@ -506,6 +512,7 @@ impl BinOp {
 pub enum UnOp {
     Neg,
     Not,
+    Deref,
 }
 
 impl UnOp {
@@ -513,6 +520,7 @@ impl UnOp {
         match self {
             UnOp::Neg => "-",
             UnOp::Not => "not",
+            UnOp::Deref => "*",
         }
     }
 }
