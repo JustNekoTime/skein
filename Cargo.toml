@@ -4,6 +4,7 @@ members = [
     "crates/pl-lexer",
     "crates/pl-ast",
     "crates/pl-parser",
+    "crates/pl-types",
     "crates/pl-interp",
     "crates/pl-cli",
 ]
@@ -18,6 +19,7 @@ rust-version = "1.85"
 pl-lexer = { path = "crates/pl-lexer" }
 pl-ast = { path = "crates/pl-ast" }
 pl-parser = { path = "crates/pl-parser" }
+pl-types = { path = "crates/pl-types" }
 pl-interp = { path = "crates/pl-interp" }
 
 [profile.release]

@@ -16,6 +16,10 @@ fn main() -> ExitCode {
             Some(path) => run_parse(path),
             None => usage("parse требует путь к файлу"),
         },
+        Some("check") => match args.get(2) {
+            Some(path) => run_check(path),
+            None => usage("check требует путь к файлу"),
+        },
         Some("run") => match args.get(2) {
             Some(path) => run_run(path, &args[3..]),
             None => usage("run требует путь к файлу"),
@@ -75,6 +79,38 @@ fn run_parse(path: &str) -> ExitCode {
     }
 }
 
+fn run_check(path: &str) -> ExitCode {
+    let src = match fs::read_to_string(path) {
+        Ok(src) => src,
+        Err(error) => {
+            eprintln!("error: не удалось прочитать `{path}`: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let program = match pl_parser::parse_source(&src) {
+        Ok(program) => program,
+        Err(error) => {
+            print_diagnostic(path, &src, &error.message, error.span);
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match pl_types::check(&program) {
+        Ok(output) => {
+            println!("check ok: {} functions", output.functions.len());
+            for (name, signature) in output.functions {
+                println!("  {name}: {signature}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            print_diagnostic(path, &src, &error.message, error.span);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run_run(path: &str, args: &[String]) -> ExitCode {
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
@@ -117,6 +153,7 @@ fn print_usage() {
     eprintln!("usage:");
     eprintln!("  pl lex <file.pl>                 показать токены");
     eprintln!("  pl parse <file.pl>               показать AST");
+    eprintln!("  pl check <file.pl>               проверить типы");
     eprintln!("  pl run <file.pl> [args...]       выполнить в M1-интерпретаторе");
 }
 

@@ -1,7 +1,7 @@
 //! AST PL. Пока это синтаксическое дерево без имён и типов:
 //! ровно то, что восстановил рекурсивный спуск.
 
-use pl_lexer::Span;
+use pl_lexer::{FloatSuffix, IntSuffix, Span};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ident {
@@ -195,10 +195,12 @@ impl Stmt {
 pub enum Expr {
     Int {
         value: i64,
+        suffix: Option<IntSuffix>,
         span: Span,
     },
     Float {
         value: f64,
+        suffix: Option<FloatSuffix>,
         span: Span,
     },
     Bool {

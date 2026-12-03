@@ -1,0 +1,13 @@
+[package]
+name = "pl-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pl-ast.workspace = true
+pl-lexer.workspace = true
+
+[dev-dependencies]
+pl-parser.workspace = true

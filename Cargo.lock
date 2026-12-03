@@ -16,6 +16,7 @@ dependencies = [
  "pl-interp",
  "pl-lexer",
  "pl-parser",
+ "pl-types",
 ]
 
 [[package]]
@@ -36,4 +37,13 @@ version = "0.1.0"
 dependencies = [
  "pl-ast",
  "pl-lexer",
+]
+
+[[package]]
+name = "pl-types"
+version = "0.1.0"
+dependencies = [
+ "pl-ast",
+ "pl-lexer",
+ "pl-parser",
 ]

@@ -1,0 +1,1999 @@
+//! M2: вывод типов для ядра PL.
+//!
+//! Реализован HM-вывод с унификацией, ADT/записями/алиасами, полиморфными
+//! builtin'ами и value-threaded типизацией пайплайнов. Полные row-полиморфные
+//! стек-эффекты — следующий шаг; сейчас пайплайн трактуется как «значение
+//! подаётся первым аргументом следующей ступени», что совпадает с семантикой
+//! интерпретатора.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use pl_ast::{BinOp, Block, Expr, FnDecl, Item, Literal, Pattern, Program, Stmt, TypeExpr, UnOp};
+use pl_lexer::{IntSuffix, Span};
+
+// ----------------------------------------------------------------------
+// Типы
+// ----------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeVar(u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntWidth {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+}
+
+impl IntWidth {
+    fn from_suffix(suffix: IntSuffix) -> Self {
+        match suffix {
+            IntSuffix::I8 => IntWidth::I8,
+            IntSuffix::I16 => IntWidth::I16,
+            IntSuffix::I32 => IntWidth::I32,
+            IntSuffix::I64 => IntWidth::I64,
+            IntSuffix::U8 => IntWidth::U8,
+            IntSuffix::U16 => IntWidth::U16,
+            IntSuffix::U32 => IntWidth::U32,
+            IntSuffix::U64 => IntWidth::U64,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            IntWidth::I8 => "i8",
+            IntWidth::I16 => "i16",
+            IntWidth::I32 => "i32",
+            IntWidth::I64 => "Int",
+            IntWidth::U8 => "u8",
+            IntWidth::U16 => "u16",
+            IntWidth::U32 => "u32",
+            IntWidth::U64 => "u64",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Type {
+    Var(TypeVar),
+    Int(IntWidth),
+    Float,
+    Bool,
+    Str,
+    Char,
+    Bytes,
+    Unit,
+    Never,
+    List(Box<Type>),
+    Tuple(Vec<Type>),
+    Record(Vec<(String, Type)>),
+    Function(Vec<Type>, Box<Type>),
+    Adt(String, Vec<Type>),
+}
+
+impl Type {
+    fn free_vars(&self, out: &mut HashSet<TypeVar>) {
+        match self {
+            Type::Var(var) => {
+                out.insert(*var);
+            }
+            Type::List(inner) => inner.free_vars(out),
+            Type::Tuple(items) => {
+                for item in items {
+                    item.free_vars(out);
+                }
+            }
+            Type::Record(fields) => {
+                for (_, ty) in fields {
+                    ty.free_vars(out);
+                }
+            }
+            Type::Function(args, result) => {
+                for arg in args {
+                    arg.free_vars(out);
+                }
+                result.free_vars(out);
+            }
+            Type::Adt(_, args) => {
+                for arg in args {
+                    arg.free_vars(out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::Var(var) => write!(f, "t{}", var.0),
+            Type::Int(width) => write!(f, "{}", width.name()),
+            Type::Float => write!(f, "Float"),
+            Type::Bool => write!(f, "Bool"),
+            Type::Str => write!(f, "Str"),
+            Type::Char => write!(f, "Char"),
+            Type::Bytes => write!(f, "Bytes"),
+            Type::Unit => write!(f, "()"),
+            Type::Never => write!(f, "Never"),
+            Type::List(inner) => write!(f, "[{inner}]"),
+            Type::Tuple(items) => {
+                write!(f, "(")?;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{item}")?;
+                }
+                write!(f, ")")
+            }
+            Type::Record(fields) => {
+                write!(f, "%{{")?;
+                for (index, (name, ty)) in fields.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{name}: {ty}")?;
+                }
+                write!(f, "}}")
+            }
+            Type::Function(args, result) => {
+                write!(f, "(")?;
+                for (index, arg) in args.iter().enumerate() {
+                    if index > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{arg}")?;
+                }
+                write!(f, ") -> {result}")
+            }
+            Type::Adt(name, args) => {
+                write!(f, "{name}")?;
+                if !args.is_empty() {
+                    write!(f, "[")?;
+                    for (index, arg) in args.iter().enumerate() {
+                        if index > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{arg}")?;
+                    }
+                    write!(f, "]")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Scheme {
+    vars: Vec<TypeVar>,
+    ty: Type,
+}
+
+impl Scheme {
+    fn mono(ty: Type) -> Self {
+        Self {
+            vars: Vec::new(),
+            ty,
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// Ошибки и результат
+// ----------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeError {
+    pub message: String,
+    pub span: Span,
+}
+
+impl TypeError {
+    fn new(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            span,
+        }
+    }
+}
+
+impl fmt::Display for TypeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for TypeError {}
+
+#[derive(Debug, Clone)]
+pub struct CheckOutput {
+    pub functions: Vec<(String, String)>,
+}
+
+pub fn check(program: &Program) -> Result<CheckOutput, TypeError> {
+    Checker::new().check_program(program)
+}
+
+// ----------------------------------------------------------------------
+// Checker
+// ----------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeKind {
+    Adt,
+    Record,
+    Alias,
+}
+
+#[derive(Debug, Clone)]
+enum TypeBody {
+    Pending,
+    Alias(Type),
+    Record(Vec<(String, Type)>),
+    Adt(Vec<VariantDef>),
+}
+
+#[derive(Debug, Clone)]
+struct VariantDef {
+    name: String,
+    fields: Vec<Type>,
+}
+
+#[derive(Debug, Clone)]
+struct TypeDef {
+    params: Vec<TypeVar>,
+    param_names: Vec<String>,
+    kind: TypeKind,
+    body: TypeBody,
+    expr: Option<TypeExpr>,
+}
+
+#[derive(Clone)]
+struct FunctionInfo {
+    name: String,
+    params: Vec<Type>,
+    ret: Type,
+    span: Span,
+    decl: FnDecl,
+}
+
+struct Checker {
+    next_var: u32,
+    subst: HashMap<TypeVar, Type>,
+    type_defs: HashMap<String, TypeDef>,
+    type_order: Vec<String>,
+    globals: HashMap<String, Scheme>,
+    locals: Vec<HashMap<String, Scheme>>,
+    current_return: Vec<Type>,
+    functions: Vec<FunctionInfo>,
+    resolving_types: HashSet<String>,
+}
+
+impl Checker {
+    fn new() -> Self {
+        Self {
+            next_var: 0,
+            subst: HashMap::new(),
+            type_defs: HashMap::new(),
+            type_order: Vec::new(),
+            globals: HashMap::new(),
+            locals: Vec::new(),
+            current_return: Vec::new(),
+            functions: Vec::new(),
+            resolving_types: HashSet::new(),
+        }
+    }
+
+    fn check_program(mut self, program: &Program) -> Result<CheckOutput, TypeError> {
+        self.collect_type_defs(program)?;
+        self.resolve_all_type_defs()?;
+        self.install_builtins();
+        self.install_constructors()?;
+        self.collect_functions(program)?;
+        self.check_functions()?;
+        Ok(self.output())
+    }
+
+    fn output(&self) -> CheckOutput {
+        let functions = self
+            .functions
+            .iter()
+            .map(|function| {
+                let params = function
+                    .params
+                    .iter()
+                    .map(|ty| self.resolve(ty).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ret = self.resolve(&function.ret);
+                (function.name.clone(), format!("({params}) -> {ret}"))
+            })
+            .collect();
+        CheckOutput { functions }
+    }
+
+    // ------------------------------------------------------------------
+    // Типы: сбор и разрешение
+    // ------------------------------------------------------------------
+
+    fn collect_type_defs(&mut self, program: &Program) -> Result<(), TypeError> {
+        let mut decls = Vec::new();
+        collect_type_decls(&program.items, &mut decls);
+
+        for decl in decls {
+            let name = decl.name.name.clone();
+            if self.type_defs.contains_key(&name) {
+                return Err(TypeError::new(
+                    format!("тип `{name}` уже объявлен"),
+                    decl.name.span,
+                ));
+            }
+
+            let params = decl
+                .params
+                .iter()
+                .map(|_| self.fresh_var())
+                .collect::<Vec<_>>();
+            let param_names = decl.params.iter().map(|p| p.name.clone()).collect();
+
+            let kind = match &decl.value {
+                TypeExpr::Sum { .. } => TypeKind::Adt,
+                TypeExpr::Record { .. } => TypeKind::Record,
+                _ => TypeKind::Alias,
+            };
+
+            self.type_defs.insert(
+                name.clone(),
+                TypeDef {
+                    params,
+                    param_names,
+                    kind,
+                    body: TypeBody::Pending,
+                    expr: Some(decl.value.clone()),
+                },
+            );
+            self.type_order.push(name);
+        }
+
+        Ok(())
+    }
+
+    fn resolve_all_type_defs(&mut self) -> Result<(), TypeError> {
+        for name in self.type_order.clone() {
+            self.resolve_type_body(&name)?;
+        }
+        Ok(())
+    }
+
+    fn resolve_type_body(&mut self, name: &str) -> Result<Type, TypeError> {
+        let (kind, expr, params, param_names, cached) = {
+            let def = self.type_defs.get(name).ok_or_else(|| {
+                TypeError::new(format!("неизвестный тип `{name}`"), Span::default())
+            })?;
+            (
+                def.kind,
+                def.expr.clone(),
+                def.params.clone(),
+                def.param_names.clone(),
+                def.body.clone(),
+            )
+        };
+
+        match cached {
+            TypeBody::Pending => {}
+            TypeBody::Alias(ty) => return Ok(ty),
+            TypeBody::Record(fields) => return Ok(Type::Record(fields)),
+            TypeBody::Adt(_) => {
+                return Ok(Type::Adt(
+                    name.to_string(),
+                    params.into_iter().map(Type::Var).collect(),
+                ));
+            }
+        }
+
+        if !self.resolving_types.insert(name.to_string()) {
+            return Err(TypeError::new(
+                format!("циклический тип `{name}`"),
+                Span::default(),
+            ));
+        }
+
+        let Some(expr) = expr else {
+            self.resolving_types.remove(name);
+            return Err(TypeError::new(
+                format!("у типа `{name}` нет тела"),
+                Span::default(),
+            ));
+        };
+
+        let param_map: HashMap<String, TypeVar> = param_names
+            .iter()
+            .cloned()
+            .zip(params.iter().copied())
+            .collect();
+
+        let result = match kind {
+            TypeKind::Adt => {
+                let TypeExpr::Sum { variants, .. } = &expr else {
+                    self.resolving_types.remove(name);
+                    return Err(TypeError::new(
+                        "ADT должен быть суммой вариантов",
+                        expr.span(),
+                    ));
+                };
+                let mut defs = Vec::new();
+                for variant in variants {
+                    let TypeExpr::Named { path, args, .. } = variant else {
+                        self.resolving_types.remove(name);
+                        return Err(TypeError::new(
+                            "вариант ADT должен иметь имя",
+                            variant.span(),
+                        ));
+                    };
+                    let Some(variant_name) = path.last().map(|p| p.name.clone()) else {
+                        self.resolving_types.remove(name);
+                        return Err(TypeError::new("пустое имя варианта", variant.span()));
+                    };
+                    let mut fields = Vec::new();
+                    for arg in args {
+                        fields.push(self.resolve_type_expr(arg, &param_map)?);
+                    }
+                    defs.push(VariantDef {
+                        name: variant_name,
+                        fields,
+                    });
+                }
+                self.type_defs.get_mut(name).unwrap().body = TypeBody::Adt(defs.clone());
+                Type::Adt(
+                    name.to_string(),
+                    params.iter().copied().map(Type::Var).collect(),
+                )
+            }
+            TypeKind::Record => {
+                let TypeExpr::Record { fields, .. } = &expr else {
+                    self.resolving_types.remove(name);
+                    return Err(TypeError::new("ожидалась запись", expr.span()));
+                };
+                let mut resolved = Vec::new();
+                for (field, ty) in fields {
+                    resolved.push((field.name.clone(), self.resolve_type_expr(ty, &param_map)?));
+                }
+                self.type_defs.get_mut(name).unwrap().body = TypeBody::Record(resolved.clone());
+                Type::Record(resolved)
+            }
+            TypeKind::Alias => {
+                let ty = self.resolve_type_expr(&expr, &param_map)?;
+                self.type_defs.get_mut(name).unwrap().body = TypeBody::Alias(ty.clone());
+                ty
+            }
+        };
+
+        self.resolving_types.remove(name);
+        Ok(result)
+    }
+
+    fn resolve_type_expr(
+        &mut self,
+        expr: &TypeExpr,
+        params: &HashMap<String, TypeVar>,
+    ) -> Result<Type, TypeError> {
+        match expr {
+            TypeExpr::Named { path, args, span } => {
+                let Some(name) = path.last().map(|p| p.name.clone()) else {
+                    return Err(TypeError::new("пустое имя типа", *span));
+                };
+
+                if let Some(def) = self.type_defs.get(&name) {
+                    if def.params.len() != args.len() {
+                        return Err(TypeError::new(
+                            format!(
+                                "тип `{name}` ожидает {} параметров, получено {}",
+                                def.params.len(),
+                                args.len()
+                            ),
+                            *span,
+                        ));
+                    }
+                    let kind = def.kind;
+                    let def_params = def.params.clone();
+
+                    let mut resolved_args = Vec::new();
+                    for arg in args {
+                        resolved_args.push(self.resolve_type_expr(arg, params)?);
+                    }
+
+                    if kind == TypeKind::Adt {
+                        return Ok(Type::Adt(name, resolved_args));
+                    }
+
+                    let body = self.resolve_type_body(&name)?;
+                    let map: HashMap<TypeVar, Type> =
+                        def_params.into_iter().zip(resolved_args).collect();
+                    return Ok(subst_type(&body, &map));
+                }
+
+                if !args.is_empty() {
+                    let mut resolved = Vec::new();
+                    for arg in args {
+                        resolved.push(self.resolve_type_expr(arg, params)?);
+                    }
+                    return match name.as_str() {
+                        "List" | "Vec" if resolved.len() == 1 => {
+                            Ok(Type::List(Box::new(resolved.remove(0))))
+                        }
+                        "Option" if resolved.len() == 1 => Ok(Type::Adt("Option".into(), resolved)),
+                        "Result" if resolved.len() == 2 => Ok(Type::Adt("Result".into(), resolved)),
+                        "Task" if resolved.len() == 1 => Ok(Type::Adt("Task".into(), resolved)),
+                        _ => Err(TypeError::new(format!("неизвестный тип `{name}`"), *span)),
+                    };
+                }
+
+                if let Some(var) = params.get(&name) {
+                    return Ok(Type::Var(*var));
+                }
+
+                match name.as_str() {
+                    "Int" => Ok(Type::Int(IntWidth::I64)),
+                    "i8" => Ok(Type::Int(IntWidth::I8)),
+                    "i16" => Ok(Type::Int(IntWidth::I16)),
+                    "i32" => Ok(Type::Int(IntWidth::I32)),
+                    "i64" => Ok(Type::Int(IntWidth::I64)),
+                    "u8" => Ok(Type::Int(IntWidth::U8)),
+                    "u16" => Ok(Type::Int(IntWidth::U16)),
+                    "u32" => Ok(Type::Int(IntWidth::U32)),
+                    "u64" => Ok(Type::Int(IntWidth::U64)),
+                    "Float" | "f64" => Ok(Type::Float),
+                    "Bool" => Ok(Type::Bool),
+                    "Str" => Ok(Type::Str),
+                    "Char" => Ok(Type::Char),
+                    "Bytes" => Ok(Type::Bytes),
+                    "Unit" => Ok(Type::Unit),
+                    "Error" => Ok(Type::Adt("Error".into(), Vec::new())),
+                    "Option" => Ok(Type::Adt("Option".into(), Vec::new())),
+                    "Result" => Ok(Type::Adt("Result".into(), Vec::new())),
+                    _ => Err(TypeError::new(format!("неизвестный тип `{name}`"), *span)),
+                }
+            }
+            TypeExpr::List { inner, .. } => {
+                Ok(Type::List(Box::new(self.resolve_type_expr(inner, params)?)))
+            }
+            TypeExpr::Record { fields, .. } => {
+                let mut resolved = Vec::new();
+                for (name, ty) in fields {
+                    resolved.push((name.name.clone(), self.resolve_type_expr(ty, params)?));
+                }
+                Ok(Type::Record(resolved))
+            }
+            TypeExpr::Tuple { items, .. } => {
+                let mut resolved = Vec::new();
+                for item in items {
+                    resolved.push(self.resolve_type_expr(item, params)?);
+                }
+                Ok(Type::Tuple(resolved))
+            }
+            TypeExpr::Unit { .. } => Ok(Type::Unit),
+            TypeExpr::Sum { span, .. } => Err(TypeError::new(
+                "сумма типов допустима только в объявлении `type`",
+                *span,
+            )),
+            TypeExpr::Ref { span, .. } => Err(TypeError::new(
+                "ссылочные типы появятся вместе с заимствованием (M3)",
+                *span,
+            )),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Constructors, builtins, функции
+    // ------------------------------------------------------------------
+
+    fn install_constructors(&mut self) -> Result<(), TypeError> {
+        // Встроенные Option/Result, если пользователь не переопределил.
+        self.install_builtin_constructor("None", 0, "Option", 1, 0);
+        self.install_builtin_constructor("Some", 1, "Option", 1, 0);
+        self.install_builtin_constructor("Ok", 1, "Result", 2, 0);
+        self.install_builtin_constructor("Err", 1, "Result", 2, 1);
+
+        for name in self.type_order.clone() {
+            let (params, body) = {
+                let def = self.type_defs.get(&name).unwrap();
+                (def.params.clone(), def.body.clone())
+            };
+            let TypeBody::Adt(variants) = body else {
+                continue;
+            };
+
+            let result = Type::Adt(name, params.iter().copied().map(Type::Var).collect());
+            for variant in variants {
+                let ty = if variant.fields.is_empty() {
+                    result.clone()
+                } else {
+                    Type::Function(variant.fields, Box::new(result.clone()))
+                };
+                self.globals.insert(
+                    variant.name,
+                    Scheme {
+                        vars: params.clone(),
+                        ty,
+                    },
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    fn install_builtin_constructor(
+        &mut self,
+        name: &str,
+        arity: usize,
+        adt: &str,
+        adt_arity: usize,
+        arg_index: usize,
+    ) {
+        if self.globals.contains_key(name) {
+            return;
+        }
+        let params = (0..adt_arity).map(|_| self.fresh_var()).collect::<Vec<_>>();
+        let result = Type::Adt(
+            adt.to_string(),
+            params.iter().copied().map(Type::Var).collect(),
+        );
+        let ty = if arity == 0 {
+            result
+        } else {
+            let args = (0..arity)
+                .map(|offset| Type::Var(params[arg_index + offset]))
+                .collect::<Vec<_>>();
+            Type::Function(args, Box::new(result))
+        };
+        self.globals
+            .insert(name.to_string(), Scheme { vars: params, ty });
+    }
+
+    fn install_builtins(&mut self) {
+        self.install_poly("println", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Unit))
+        });
+        self.install_poly("print", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Unit))
+        });
+        self.install_poly("len", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Int(IntWidth::I64)))
+        });
+        self.install_poly("map", 2, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::List(Box::new(Type::Var(vars[0]))),
+                    Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Var(vars[1]))),
+                ],
+                Box::new(Type::List(Box::new(Type::Var(vars[1])))),
+            )
+        });
+        self.install_poly("where", 1, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::List(Box::new(Type::Var(vars[0]))),
+                    Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Bool)),
+                ],
+                Box::new(Type::List(Box::new(Type::Var(vars[0])))),
+            )
+        });
+        // `filter` — алиас `where`; добавим отдельно с тем же типом.
+        if let Some(where_scheme) = self.globals.get("where").cloned() {
+            self.globals.insert("filter".into(), where_scheme);
+        }
+        self.install_poly("fold", 2, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::List(Box::new(Type::Var(vars[0]))),
+                    Type::Var(vars[1]),
+                    Type::Function(
+                        vec![Type::Var(vars[1]), Type::Var(vars[0])],
+                        Box::new(Type::Var(vars[1])),
+                    ),
+                ],
+                Box::new(Type::Var(vars[1])),
+            )
+        });
+        self.install_poly("sum", 0, |_, _| {
+            Type::Function(
+                vec![Type::List(Box::new(Type::Int(IntWidth::I64)))],
+                Box::new(Type::Int(IntWidth::I64)),
+            )
+        });
+        self.install_poly("odd", 0, |_, _| {
+            Type::Function(vec![Type::Int(IntWidth::I64)], Box::new(Type::Bool))
+        });
+        self.install_poly("even", 0, |_, _| {
+            Type::Function(vec![Type::Int(IntWidth::I64)], Box::new(Type::Bool))
+        });
+        self.install_poly("push", 1, |_, vars| {
+            Type::Function(
+                vec![Type::List(Box::new(Type::Var(vars[0]))), Type::Var(vars[0])],
+                Box::new(Type::List(Box::new(Type::Var(vars[0])))),
+            )
+        });
+        self.install_poly("range", 0, |_, _| {
+            Type::Function(
+                vec![Type::Int(IntWidth::I64), Type::Int(IntWidth::I64)],
+                Box::new(Type::List(Box::new(Type::Int(IntWidth::I64)))),
+            )
+        });
+        self.install_poly("str", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Str))
+        });
+        if let Some(str_scheme) = self.globals.get("str").cloned() {
+            self.globals.insert("show".into(), str_scheme);
+        }
+        self.install_poly("int", 0, |_, _| {
+            Type::Function(vec![Type::Str], Box::new(Type::Int(IntWidth::I64)))
+        });
+        self.install_poly("float", 0, |_, _| {
+            Type::Function(vec![Type::Int(IntWidth::I64)], Box::new(Type::Float))
+        });
+        self.install_poly("head", 1, |_, vars| {
+            Type::Function(
+                vec![Type::List(Box::new(Type::Var(vars[0])))],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.install_poly("last", 1, |_, vars| {
+            Type::Function(
+                vec![Type::List(Box::new(Type::Var(vars[0])))],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.install_poly("reverse", 1, |_, vars| {
+            Type::Function(
+                vec![Type::List(Box::new(Type::Var(vars[0])))],
+                Box::new(Type::List(Box::new(Type::Var(vars[0])))),
+            )
+        });
+        self.install_poly("take", 1, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::List(Box::new(Type::Var(vars[0]))),
+                    Type::Int(IntWidth::I64),
+                ],
+                Box::new(Type::List(Box::new(Type::Var(vars[0])))),
+            )
+        });
+        self.install_poly("drop", 1, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::List(Box::new(Type::Var(vars[0]))),
+                    Type::Int(IntWidth::I64),
+                ],
+                Box::new(Type::List(Box::new(Type::Var(vars[0])))),
+            )
+        });
+        self.install_poly("join", 0, |_, _| {
+            Type::Function(
+                vec![Type::List(Box::new(Type::Str)), Type::Str],
+                Box::new(Type::Str),
+            )
+        });
+        self.install_poly("chars", 0, |_, _| {
+            Type::Function(vec![Type::Str], Box::new(Type::List(Box::new(Type::Char))))
+        });
+        self.install_poly("assert", 0, |_, _| {
+            Type::Function(vec![Type::Bool], Box::new(Type::Unit))
+        });
+        self.install_poly("assert_eq", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0]), Type::Var(vars[0])],
+                Box::new(Type::Unit),
+            )
+        });
+        self.install_poly("min", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0]), Type::Var(vars[0])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.install_poly("max", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0]), Type::Var(vars[0])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.install_poly("abs", 0, |_, _| {
+            Type::Function(
+                vec![Type::Int(IntWidth::I64)],
+                Box::new(Type::Int(IntWidth::I64)),
+            )
+        });
+        self.install_poly("type_of", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Str))
+        });
+    }
+
+    fn install_poly(
+        &mut self,
+        name: &str,
+        count: usize,
+        build: impl FnOnce(&mut Self, &[TypeVar]) -> Type,
+    ) {
+        let vars = (0..count).map(|_| self.fresh_var()).collect::<Vec<_>>();
+        let ty = build(self, &vars);
+        self.globals.insert(name.to_string(), Scheme { vars, ty });
+    }
+
+    fn collect_functions(&mut self, program: &Program) -> Result<(), TypeError> {
+        let mut decls = Vec::new();
+        collect_fn_decls(&program.items, &mut decls);
+
+        let empty_params = HashMap::new();
+        for decl in decls {
+            let mut params = Vec::new();
+            for param in &decl.params {
+                params.push(self.resolve_type_expr(&param.ty, &empty_params)?);
+            }
+            let ret = match &decl.ret {
+                Some(ty) => self.resolve_type_expr(ty, &empty_params)?,
+                None => self.fresh(),
+            };
+
+            if decl.is_async {
+                return Err(TypeError::new(
+                    "async-функции появятся вместе с рантаймом (M6)",
+                    decl.span,
+                ));
+            }
+
+            let scheme = Scheme::mono(Type::Function(params.clone(), Box::new(ret.clone())));
+            self.globals.insert(decl.name.name.clone(), scheme);
+            self.functions.push(FunctionInfo {
+                name: decl.name.name.clone(),
+                params,
+                ret,
+                span: decl.span,
+                decl: decl.clone(),
+            });
+        }
+
+        Ok(())
+    }
+
+    fn check_functions(&mut self) -> Result<(), TypeError> {
+        for function in self.functions.clone() {
+            if function.name == "main" {
+                if function.params.len() > 1 {
+                    return Err(TypeError::new(
+                        "`main` может принимать 0 или 1 аргумент",
+                        function.span,
+                    ));
+                }
+                if let Some(param) = function.params.first() {
+                    self.unify_or(param, &Type::List(Box::new(Type::Str)), function.span)?;
+                }
+            }
+
+            self.push_scope();
+            for (param, ty) in function.decl.params.iter().zip(function.params.iter()) {
+                self.insert_local(param.name.name.clone(), Scheme::mono(ty.clone()));
+            }
+            self.current_return.push(function.ret.clone());
+
+            let body_ty = self.infer_block(&function.decl.body);
+            let result = match body_ty {
+                Ok(ty) => self.unify_or(&ty, &function.ret, function.decl.body.span),
+                Err(error) => Err(error),
+            };
+
+            self.current_return.pop();
+            self.pop_scope();
+            result?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Окружение
+    // ------------------------------------------------------------------
+
+    fn push_scope(&mut self) {
+        self.locals.push(HashMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.locals.pop();
+    }
+
+    fn insert_local(&mut self, name: String, scheme: Scheme) {
+        if let Some(scope) = self.locals.last_mut() {
+            scope.insert(name, scheme);
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<Scheme> {
+        for scope in self.locals.iter().rev() {
+            if let Some(scheme) = scope.get(name) {
+                return Some(scheme.clone());
+            }
+        }
+        self.globals.get(name).cloned()
+    }
+
+    // ------------------------------------------------------------------
+    // Унификация и подстановка
+    // ------------------------------------------------------------------
+
+    fn fresh_var(&mut self) -> TypeVar {
+        let var = TypeVar(self.next_var);
+        self.next_var += 1;
+        var
+    }
+
+    fn fresh(&mut self) -> Type {
+        Type::Var(self.fresh_var())
+    }
+
+    fn resolve(&self, ty: &Type) -> Type {
+        match ty {
+            Type::Var(var) => match self.subst.get(var) {
+                Some(ty) => self.resolve(ty),
+                None => Type::Var(*var),
+            },
+            Type::List(inner) => Type::List(Box::new(self.resolve(inner))),
+            Type::Tuple(items) => {
+                Type::Tuple(items.iter().map(|item| self.resolve(item)).collect())
+            }
+            Type::Record(fields) => Type::Record(
+                fields
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), self.resolve(ty)))
+                    .collect(),
+            ),
+            Type::Function(args, result) => Type::Function(
+                args.iter().map(|arg| self.resolve(arg)).collect(),
+                Box::new(self.resolve(result)),
+            ),
+            Type::Adt(name, args) => Type::Adt(
+                name.clone(),
+                args.iter().map(|arg| self.resolve(arg)).collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn occurs(&self, var: TypeVar, ty: &Type) -> bool {
+        match self.resolve(ty) {
+            Type::Var(other) => var == other,
+            Type::List(inner) => self.occurs(var, &inner),
+            Type::Tuple(items) => items.iter().any(|item| self.occurs(var, item)),
+            Type::Record(fields) => fields.iter().any(|(_, ty)| self.occurs(var, ty)),
+            Type::Function(args, result) => {
+                args.iter().any(|arg| self.occurs(var, arg)) || self.occurs(var, &result)
+            }
+            Type::Adt(_, args) => args.iter().any(|arg| self.occurs(var, arg)),
+            _ => false,
+        }
+    }
+
+    fn unify(&mut self, left: &Type, right: &Type) -> Result<(), String> {
+        let left = self.resolve(left);
+        let right = self.resolve(right);
+
+        if left == right {
+            return Ok(());
+        }
+
+        match (&left, &right) {
+            (Type::Never, _) | (_, Type::Never) => Ok(()),
+            (Type::Var(var), ty) | (ty, Type::Var(var)) => {
+                if self.occurs(*var, ty) {
+                    return Err(format!("рекурсивный тип: t{} = {ty}", var.0));
+                }
+                self.subst.insert(*var, ty.clone());
+                Ok(())
+            }
+            (Type::Int(a), Type::Int(b)) if a == b => Ok(()),
+            (Type::Float, Type::Float)
+            | (Type::Bool, Type::Bool)
+            | (Type::Str, Type::Str)
+            | (Type::Char, Type::Char)
+            | (Type::Bytes, Type::Bytes)
+            | (Type::Unit, Type::Unit) => Ok(()),
+            (Type::List(a), Type::List(b)) => self.unify(a, b),
+            (Type::Tuple(a), Type::Tuple(b)) => {
+                if a.len() != b.len() {
+                    return Err(format!("разная длина кортежей: {left} и {right}"));
+                }
+                for (a, b) in a.iter().zip(b.iter()) {
+                    self.unify(a, b)?;
+                }
+                Ok(())
+            }
+            (Type::Record(a), Type::Record(b)) => {
+                if a.len() != b.len() {
+                    return Err(format!("разные записи: {left} и {right}"));
+                }
+                for (name, ty) in a {
+                    let Some((_, other)) = b.iter().find(|(field, _)| field == name) else {
+                        return Err(format!("в записи нет поля `{name}`"));
+                    };
+                    self.unify(ty, other)?;
+                }
+                Ok(())
+            }
+            (Type::Function(a_args, a_ret), Type::Function(b_args, b_ret)) => {
+                if a_args.len() != b_args.len() {
+                    return Err(format!("разная арность функций: {left} и {right}"));
+                }
+                for (a, b) in a_args.iter().zip(b_args.iter()) {
+                    self.unify(a, b)?;
+                }
+                self.unify(a_ret, b_ret)
+            }
+            (Type::Adt(a_name, a_args), Type::Adt(b_name, b_args)) => {
+                if a_name != b_name || a_args.len() != b_args.len() {
+                    return Err(format!("разные типы: {left} и {right}"));
+                }
+                for (a, b) in a_args.iter().zip(b_args.iter()) {
+                    self.unify(a, b)?;
+                }
+                Ok(())
+            }
+            _ => Err(format!("несовместимые типы: {left} и {right}")),
+        }
+    }
+
+    fn unify_or(&mut self, left: &Type, right: &Type, span: Span) -> Result<(), TypeError> {
+        self.unify(left, right)
+            .map_err(|message| TypeError::new(message, span))
+    }
+
+    fn instantiate(&mut self, scheme: &Scheme) -> Type {
+        let mut map = HashMap::new();
+        for var in &scheme.vars {
+            map.insert(*var, self.fresh());
+        }
+        subst_type(&scheme.ty, &map)
+    }
+
+    fn generalize(&self, ty: &Type) -> Scheme {
+        let mut vars = HashSet::new();
+        self.resolve(ty).free_vars(&mut vars);
+        let mut vars: Vec<_> = vars.into_iter().collect();
+        vars.sort();
+        Scheme {
+            vars,
+            ty: self.resolve(ty),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Вывод выражений
+    // ------------------------------------------------------------------
+
+    fn infer_block(&mut self, block: &Block) -> Result<Type, TypeError> {
+        self.push_scope();
+        let mut last = Type::Unit;
+        let mut error = None;
+
+        for stmt in &block.stmts {
+            match self.infer_stmt(stmt) {
+                Ok(ty) => last = ty,
+                Err(err) => {
+                    error = Some(err);
+                    break;
+                }
+            }
+        }
+
+        self.pop_scope();
+        match error {
+            Some(error) => Err(error),
+            None => Ok(last),
+        }
+    }
+
+    fn infer_stmt(&mut self, stmt: &Stmt) -> Result<Type, TypeError> {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                let ty = self.infer_expr(value)?;
+                let scheme = self.generalize(&ty);
+                self.insert_local(name.name.clone(), scheme);
+                Ok(Type::Unit)
+            }
+            Stmt::Assign { target, value, .. } => {
+                let value_ty = self.infer_expr(value)?;
+                match target {
+                    Expr::Ident(ident) => {
+                        let scheme = self.lookup(&ident.name).ok_or_else(|| {
+                            TypeError::new(
+                                format!("неизвестная переменная `{}`", ident.name),
+                                ident.span,
+                            )
+                        })?;
+                        let target_ty = self.instantiate(&scheme);
+                        self.unify_or(&target_ty, &value_ty, target.span())?;
+                        Ok(Type::Unit)
+                    }
+                    other => Err(TypeError::new(
+                        "присваивание поддерживается только для переменных",
+                        other.span(),
+                    )),
+                }
+            }
+            Stmt::Expr(expr) => self.infer_expr(expr),
+            Stmt::Return { value, span } => {
+                let value_ty = match value {
+                    Some(expr) => self.infer_expr(expr)?,
+                    None => Type::Unit,
+                };
+                let ret = self
+                    .current_return
+                    .last()
+                    .cloned()
+                    .ok_or_else(|| TypeError::new("`return` вне функции", *span))?;
+                self.unify_or(&value_ty, &ret, *span)?;
+                Ok(Type::Never)
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => Ok(Type::Never),
+            Stmt::While { cond, body, .. } => {
+                let cond_ty = self.infer_expr(cond)?;
+                self.unify_or(&cond_ty, &Type::Bool, cond.span())?;
+                let _ = self.infer_block(body)?;
+                Ok(Type::Unit)
+            }
+            Stmt::For {
+                name,
+                iterable,
+                body,
+                span,
+            } => {
+                let iter_ty = self.infer_expr(iterable)?;
+                let resolved = self.resolve(&iter_ty);
+                let element = match resolved {
+                    Type::List(inner) => *inner,
+                    Type::Str => Type::Char,
+                    Type::Bytes => Type::Int(IntWidth::I64),
+                    Type::Var(_) => {
+                        let inner = self.fresh();
+                        self.unify_or(
+                            &iter_ty,
+                            &Type::List(Box::new(inner.clone())),
+                            iterable.span(),
+                        )?;
+                        inner
+                    }
+                    other => {
+                        return Err(TypeError::new(
+                            format!("`for` не может итерировать {other}"),
+                            *span,
+                        ));
+                    }
+                };
+
+                self.push_scope();
+                self.insert_local(name.name.clone(), Scheme::mono(element));
+                let _ = self.infer_block(body)?;
+                self.pop_scope();
+                Ok(Type::Unit)
+            }
+        }
+    }
+
+    fn infer_expr(&mut self, expr: &Expr) -> Result<Type, TypeError> {
+        match expr {
+            Expr::Int { suffix, .. } => Ok(Type::Int(
+                (*suffix)
+                    .map(IntWidth::from_suffix)
+                    .unwrap_or(IntWidth::I64),
+            )),
+            Expr::Float { .. } => Ok(Type::Float),
+            Expr::Bool { .. } => Ok(Type::Bool),
+            Expr::Str { .. } => Ok(Type::Str),
+            Expr::Char { .. } => Ok(Type::Char),
+            Expr::Bytes { .. } => Ok(Type::Bytes),
+            Expr::Unit { .. } => Ok(Type::Unit),
+            Expr::Ident(ident) => {
+                let scheme = self.lookup(&ident.name).ok_or_else(|| {
+                    TypeError::new(format!("неизвестное имя `{}`", ident.name), ident.span)
+                })?;
+                Ok(self.instantiate(&scheme))
+            }
+            Expr::Path { segments, span } => {
+                let full = segments
+                    .iter()
+                    .map(|segment| segment.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                if let Some(scheme) = self.lookup(&full) {
+                    return Ok(self.instantiate(&scheme));
+                }
+                let last = segments.last().unwrap();
+                let scheme = self
+                    .lookup(&last.name)
+                    .ok_or_else(|| TypeError::new(format!("неизвестный путь `{full}`"), *span))?;
+                Ok(self.instantiate(&scheme))
+            }
+            Expr::List { items, .. } => {
+                let element = self.fresh();
+                for item in items {
+                    let ty = self.infer_expr(item)?;
+                    self.unify_or(&element, &ty, item.span())?;
+                }
+                Ok(Type::List(Box::new(self.resolve(&element))))
+            }
+            Expr::Tuple { items, .. } => {
+                let mut types = Vec::new();
+                for item in items {
+                    types.push(self.infer_expr(item)?);
+                }
+                Ok(Type::Tuple(types))
+            }
+            Expr::Record { fields, .. } => {
+                let mut types = Vec::new();
+                for (name, value) in fields {
+                    types.push((name.name.clone(), self.infer_expr(value)?));
+                }
+                Ok(Type::Record(types))
+            }
+            Expr::Unary { op, expr, span } => {
+                let ty = self.infer_expr(expr)?;
+                self.infer_unary(*op, ty, *span)
+            }
+            Expr::Binary { op, lhs, rhs, span } => {
+                let left = self.infer_expr(lhs)?;
+                let right = self.infer_expr(rhs)?;
+                self.infer_binary(*op, left, right, *span)
+            }
+            Expr::Pipeline { stages, span } => self.infer_pipeline(stages, *span),
+            Expr::Call { callee, args, span } => {
+                let callee_ty = self.infer_expr(callee)?;
+                let mut arg_types = Vec::new();
+                for arg in args {
+                    arg_types.push(self.infer_expr(arg)?);
+                }
+                self.apply_function(callee_ty, arg_types, *span)
+            }
+            Expr::Field { base, field, span } => {
+                let base_ty = self.infer_expr(base)?;
+                let resolved = self.resolve(&base_ty);
+                match resolved {
+                    Type::Record(fields) => fields
+                        .into_iter()
+                        .find(|(name, _)| name == &field.name)
+                        .map(|(_, ty)| ty)
+                        .ok_or_else(|| {
+                            TypeError::new(format!("в записи нет поля `{}`", field.name), *span)
+                        }),
+                    Type::Var(_) => Err(TypeError::new(
+                        "тип записи неизвестен; добавь аннотацию",
+                        *span,
+                    )),
+                    other => Err(TypeError::new(
+                        format!("нельзя взять поле у {other}"),
+                        *span,
+                    )),
+                }
+            }
+            Expr::Index { base, index, span } => {
+                let base_ty = self.infer_expr(base)?;
+                let index_ty = self.infer_expr(index)?;
+                self.unify_or(&index_ty, &Type::Int(IntWidth::I64), index.span())?;
+                let resolved = self.resolve(&base_ty);
+                match resolved {
+                    Type::List(inner) => Ok(*inner),
+                    Type::Bytes => Ok(Type::Int(IntWidth::I64)),
+                    Type::Str => Ok(Type::Char),
+                    Type::Tuple(items) => {
+                        if let Expr::Int { value, .. } = index.as_ref() {
+                            let index = *value;
+                            if index >= 0 && (index as usize) < items.len() {
+                                Ok(items[index as usize].clone())
+                            } else {
+                                Err(TypeError::new("индекс кортежа вне диапазона", *span))
+                            }
+                        } else {
+                            Err(TypeError::new(
+                                "индекс кортежа должен быть литералом",
+                                *span,
+                            ))
+                        }
+                    }
+                    Type::Var(_) => {
+                        let inner = self.fresh();
+                        self.unify_or(&base_ty, &Type::List(Box::new(inner.clone())), base.span())?;
+                        Ok(inner)
+                    }
+                    other => Err(TypeError::new(
+                        format!("индексация не применима к {other}"),
+                        *span,
+                    )),
+                }
+            }
+            Expr::Lambda { params, body, .. } => {
+                self.push_scope();
+                let mut param_types = Vec::new();
+                for param in params {
+                    let ty = self.fresh();
+                    self.insert_local(param.name.clone(), Scheme::mono(ty.clone()));
+                    param_types.push(ty);
+                }
+                let body_ty = self.infer_expr(body);
+                self.pop_scope();
+                Ok(Type::Function(param_types, Box::new(body_ty?)))
+            }
+            Expr::Question { expr, span } => {
+                let inner = self.infer_expr(expr)?;
+                self.infer_question(inner, *span)
+            }
+            Expr::If {
+                cond,
+                then_block,
+                else_branch,
+                span,
+            } => {
+                let cond_ty = self.infer_expr(cond)?;
+                self.unify_or(&cond_ty, &Type::Bool, cond.span())?;
+                let then_ty = self.infer_block(then_block)?;
+                let else_ty = match else_branch {
+                    Some(branch) => self.infer_expr(branch)?,
+                    None => Type::Unit,
+                };
+                self.unify_or(&then_ty, &else_ty, *span)?;
+                let then_resolved = self.resolve(&then_ty);
+                if then_resolved == Type::Never {
+                    Ok(self.resolve(&else_ty))
+                } else {
+                    Ok(then_resolved)
+                }
+            }
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } => {
+                let subject_ty = self.infer_expr(scrutinee)?;
+                if arms.is_empty() {
+                    return Err(TypeError::new("`match` без веток", *span));
+                }
+
+                let mut result_ty = None;
+                for arm in arms {
+                    self.push_scope();
+                    let pattern_result = self.infer_pattern(&arm.pattern, &subject_ty);
+                    if let Err(error) = pattern_result {
+                        self.pop_scope();
+                        return Err(error);
+                    }
+
+                    let body_result = (|| {
+                        if let Some(guard) = &arm.guard {
+                            let guard_ty = self.infer_expr(guard)?;
+                            self.unify_or(&guard_ty, &Type::Bool, guard.span())?;
+                        }
+                        self.infer_expr(&arm.body)
+                    })();
+                    self.pop_scope();
+
+                    let body_ty = body_result?;
+                    let resolved = self.resolve(&body_ty);
+                    if resolved == Type::Never {
+                        continue;
+                    }
+                    match &result_ty {
+                        Some(existing) => {
+                            self.unify_or(existing, &body_ty, arm.body.span())?;
+                        }
+                        None => result_ty = Some(body_ty),
+                    }
+                }
+
+                Ok(result_ty.unwrap_or(Type::Never))
+            }
+            Expr::Block(block) => self.infer_block(block),
+            Expr::SectionLeft { op, lhs, span } => {
+                let left = self.infer_expr(lhs)?;
+                let right = self.fresh();
+                let result = self.infer_binary(*op, left, right.clone(), *span)?;
+                Ok(Type::Function(vec![right], Box::new(result)))
+            }
+            Expr::SectionRight { op, rhs, span } => {
+                let right = self.infer_expr(rhs)?;
+                let left = self.fresh();
+                let result = self.infer_binary(*op, left.clone(), right, *span)?;
+                Ok(Type::Function(vec![left], Box::new(result)))
+            }
+            Expr::Quote { name, span } => {
+                let scheme = self.lookup(&name.name).ok_or_else(|| {
+                    TypeError::new(format!("неизвестное слово `{}`", name.name), *span)
+                })?;
+                Ok(self.instantiate(&scheme))
+            }
+            Expr::Await { span, .. } | Expr::Spawn { span, .. } => Err(TypeError::new(
+                "async появится вместе с рантаймом (M6)",
+                *span,
+            )),
+        }
+    }
+
+    fn apply_function(
+        &mut self,
+        callee: Type,
+        args: Vec<Type>,
+        span: Span,
+    ) -> Result<Type, TypeError> {
+        let result = self.fresh();
+        let expected = Type::Function(args, Box::new(result.clone()));
+        self.unify_or(&callee, &expected, span)?;
+        Ok(self.resolve(&result))
+    }
+
+    fn infer_pipeline(&mut self, stages: &[Expr], span: Span) -> Result<Type, TypeError> {
+        let Some(first) = stages.first() else {
+            return Err(TypeError::new("пустой пайплайн", span));
+        };
+        let mut subject = self.infer_expr(first)?;
+
+        for stage in &stages[1..] {
+            subject = match stage {
+                Expr::Call { callee, args, .. } => {
+                    let callee_ty = self.infer_expr(callee)?;
+                    let mut arg_types = vec![subject];
+                    for arg in args {
+                        arg_types.push(self.infer_expr(arg)?);
+                    }
+                    self.apply_function(callee_ty, arg_types, stage.span())?
+                }
+                _ => {
+                    let callee_ty = self.infer_expr(stage)?;
+                    self.apply_function(callee_ty, vec![subject], stage.span())?
+                }
+            };
+        }
+
+        Ok(subject)
+    }
+
+    fn infer_question(&mut self, inner: Type, span: Span) -> Result<Type, TypeError> {
+        let resolved = self.resolve(&inner);
+        let ret = self
+            .current_return
+            .last()
+            .cloned()
+            .ok_or_else(|| TypeError::new("`?` вне функции", span))?;
+
+        match resolved {
+            Type::Adt(name, args) if name == "Result" && args.len() == 2 => {
+                let ok = args[0].clone();
+                let error = args[1].clone();
+                let expected = Type::Adt("Result".into(), vec![self.fresh(), error]);
+                self.unify_or(&ret, &expected, span)?;
+                Ok(ok)
+            }
+            Type::Adt(name, args) if name == "Option" && args.len() == 1 => {
+                let value = args[0].clone();
+                let expected = Type::Adt("Option".into(), vec![self.fresh()]);
+                self.unify_or(&ret, &expected, span)?;
+                Ok(value)
+            }
+            Type::Var(_) => Err(TypeError::new(
+                "не удалось вывести Result/Option для `?`",
+                span,
+            )),
+            other => Err(TypeError::new(
+                format!("`?` применим только к Result/Option, получено {other}"),
+                span,
+            )),
+        }
+    }
+
+    fn infer_pattern(&mut self, pattern: &Pattern, expected: &Type) -> Result<(), TypeError> {
+        match pattern {
+            Pattern::Wildcard { .. } => Ok(()),
+            Pattern::Ident(ident) => {
+                let uppercase = ident
+                    .name
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_uppercase());
+                if uppercase {
+                    if let Some(scheme) = self.lookup(&ident.name) {
+                        let ty = self.instantiate(&scheme);
+                        let resolved = self.resolve(&ty);
+                        if let Type::Function(_, _) = resolved {
+                            return Err(TypeError::new(
+                                format!("конструктор `{}` требует аргументы", ident.name),
+                                ident.span,
+                            ));
+                        }
+                        return self.unify_or(expected, &ty, ident.span);
+                    }
+                }
+                self.insert_local(ident.name.clone(), Scheme::mono(expected.clone()));
+                Ok(())
+            }
+            Pattern::Literal { value, span } => {
+                let ty = self.literal_type(value, *span)?;
+                self.unify_or(expected, &ty, *span)
+            }
+            Pattern::List { items, rest, span } => {
+                let element = self.fresh();
+                self.unify_or(expected, &Type::List(Box::new(element.clone())), *span)?;
+                for item in items {
+                    self.infer_pattern(item, &element)?;
+                }
+                if let Some(rest) = rest {
+                    match rest.as_ref() {
+                        Pattern::Wildcard { .. } => {}
+                        Pattern::Ident(ident) => {
+                            self.insert_local(
+                                ident.name.clone(),
+                                Scheme::mono(Type::List(Box::new(element))),
+                            );
+                        }
+                        other => {
+                            self.infer_pattern(other, &Type::List(Box::new(element)))?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Pattern::Tuple { items, span } => {
+                let resolved = self.resolve(expected);
+                let types = match resolved {
+                    Type::Tuple(types) => types,
+                    Type::Var(_) => {
+                        let types = (0..items.len()).map(|_| self.fresh()).collect::<Vec<_>>();
+                        self.unify_or(expected, &Type::Tuple(types.clone()), *span)?;
+                        types
+                    }
+                    other => {
+                        return Err(TypeError::new(
+                            format!("паттерн-кортеж не подходит к {other}"),
+                            *span,
+                        ));
+                    }
+                };
+                if types.len() != items.len() {
+                    return Err(TypeError::new("разная длина кортежа", *span));
+                }
+                for (pattern, ty) in items.iter().zip(types.iter()) {
+                    self.infer_pattern(pattern, ty)?;
+                }
+                Ok(())
+            }
+            Pattern::Record { fields, span } => {
+                let resolved = self.resolve(expected);
+                let field_types = match resolved {
+                    Type::Record(fields) => fields,
+                    Type::Var(_) => {
+                        // Пока не поддерживаем открытые записи: связываем с
+                        // записью из перечисленных полей.
+                        let mut types = Vec::new();
+                        for (name, _) in fields {
+                            types.push((name.name.clone(), self.fresh()));
+                        }
+                        self.unify_or(expected, &Type::Record(types.clone()), *span)?;
+                        types
+                    }
+                    other => {
+                        return Err(TypeError::new(
+                            format!("паттерн-запись не подходит к {other}"),
+                            *span,
+                        ));
+                    }
+                };
+
+                for (name, pattern) in fields {
+                    let Some((_, ty)) = field_types.iter().find(|(field, _)| field == &name.name)
+                    else {
+                        return Err(TypeError::new(
+                            format!("в записи нет поля `{}`", name.name),
+                            *span,
+                        ));
+                    };
+                    match pattern {
+                        Some(pattern) => self.infer_pattern(pattern, ty)?,
+                        None => self.insert_local(name.name.clone(), Scheme::mono(ty.clone())),
+                    }
+                }
+                Ok(())
+            }
+            Pattern::Constructor { path, args, span } => {
+                let name = path.last().map(|p| p.name.clone()).unwrap_or_default();
+                let scheme = self.lookup(&name).ok_or_else(|| {
+                    TypeError::new(format!("неизвестный конструктор `{name}`"), *span)
+                })?;
+                let constructor_ty = self.instantiate(&scheme);
+                let resolved = self.resolve(&constructor_ty);
+
+                if args.is_empty() {
+                    return self.unify_or(expected, &constructor_ty, *span);
+                }
+
+                let Type::Function(fields, result) = resolved else {
+                    return Err(TypeError::new(
+                        format!("конструктор `{name}` не принимает аргументы"),
+                        *span,
+                    ));
+                };
+                if fields.len() != args.len() {
+                    return Err(TypeError::new(
+                        format!("конструктор `{name}` ожидает {} аргументов", fields.len()),
+                        *span,
+                    ));
+                }
+                self.unify_or(expected, &result, *span)?;
+                for (pattern, ty) in args.iter().zip(fields.iter()) {
+                    self.infer_pattern(pattern, ty)?;
+                }
+                Ok(())
+            }
+            Pattern::Or { left, right, span } => {
+                self.infer_pattern(left, expected)?;
+                self.infer_pattern(right, expected)?;
+                let _ = span;
+                Ok(())
+            }
+        }
+    }
+
+    fn literal_type(&mut self, literal: &Literal, _span: Span) -> Result<Type, TypeError> {
+        match literal {
+            Literal::Int(_) => Ok(Type::Int(IntWidth::I64)),
+            Literal::Bool(_) => Ok(Type::Bool),
+            Literal::Str(_) => Ok(Type::Str),
+            Literal::Char(_) => Ok(Type::Char),
+        }
+    }
+
+    fn infer_unary(&mut self, op: UnOp, ty: Type, span: Span) -> Result<Type, TypeError> {
+        match op {
+            UnOp::Neg => {
+                let resolved = self.resolve(&ty);
+                match resolved {
+                    Type::Int(width) => Ok(Type::Int(width)),
+                    Type::Float => Ok(Type::Float),
+                    Type::Var(_) => {
+                        self.unify_or(&ty, &Type::Int(IntWidth::I64), span)?;
+                        Ok(Type::Int(IntWidth::I64))
+                    }
+                    other => Err(TypeError::new(format!("`-` не применим к {other}"), span)),
+                }
+            }
+            UnOp::Not => {
+                self.unify_or(&ty, &Type::Bool, span)?;
+                Ok(Type::Bool)
+            }
+        }
+    }
+
+    fn infer_binary(
+        &mut self,
+        op: BinOp,
+        left: Type,
+        right: Type,
+        span: Span,
+    ) -> Result<Type, TypeError> {
+        match op {
+            BinOp::Add => self.infer_add(left, right, span),
+            BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+                self.infer_numeric(left, right, span)
+            }
+            BinOp::Eq | BinOp::NotEq => {
+                self.unify_or(&left, &right, span)?;
+                Ok(Type::Bool)
+            }
+            BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                self.unify_or(&left, &right, span)?;
+                let resolved = self.resolve(&left);
+                match resolved {
+                    Type::Int(_) | Type::Float | Type::Str | Type::Char => {}
+                    Type::Var(_) => {
+                        self.unify_or(&left, &Type::Int(IntWidth::I64), span)?;
+                    }
+                    other => {
+                        return Err(TypeError::new(
+                            format!("сравнение не применимо к {other}"),
+                            span,
+                        ));
+                    }
+                }
+                Ok(Type::Bool)
+            }
+            BinOp::And | BinOp::Or => {
+                self.unify_or(&left, &Type::Bool, span)?;
+                self.unify_or(&right, &Type::Bool, span)?;
+                Ok(Type::Bool)
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::Shl | BinOp::Shr => {
+                self.unify_or(&left, &Type::Int(IntWidth::I64), span)?;
+                self.unify_or(&right, &Type::Int(IntWidth::I64), span)?;
+                Ok(Type::Int(IntWidth::I64))
+            }
+        }
+    }
+
+    fn infer_add(&mut self, left: Type, right: Type, span: Span) -> Result<Type, TypeError> {
+        let left_resolved = self.resolve(&left);
+        let right_resolved = self.resolve(&right);
+
+        match (&left_resolved, &right_resolved) {
+            (Type::Int(a), Type::Int(b)) if a == b => Ok(Type::Int(*a)),
+            (Type::Int(_), Type::Float)
+            | (Type::Float, Type::Int(_))
+            | (Type::Float, Type::Float) => Ok(Type::Float),
+            (Type::Str, Type::Str) => Ok(Type::Str),
+            (Type::List(a), Type::List(b)) => {
+                self.unify_or(a, b, span)?;
+                Ok(Type::List(Box::new(self.resolve(a))))
+            }
+            (Type::Var(_), _) | (_, Type::Var(_)) => {
+                self.unify_or(&left, &right, span)?;
+                let resolved = self.resolve(&left);
+                if matches!(resolved, Type::Var(_)) {
+                    self.unify_or(&left, &Type::Int(IntWidth::I64), span)?;
+                    Ok(Type::Int(IntWidth::I64))
+                } else {
+                    Ok(resolved)
+                }
+            }
+            _ => Err(TypeError::new(
+                format!("`+` не применим к {left_resolved} и {right_resolved}"),
+                span,
+            )),
+        }
+    }
+
+    fn infer_numeric(&mut self, left: Type, right: Type, span: Span) -> Result<Type, TypeError> {
+        let left_resolved = self.resolve(&left);
+        let right_resolved = self.resolve(&right);
+
+        match (&left_resolved, &right_resolved) {
+            (Type::Int(a), Type::Int(b)) if a == b => Ok(Type::Int(*a)),
+            (Type::Int(_), Type::Float)
+            | (Type::Float, Type::Int(_))
+            | (Type::Float, Type::Float) => Ok(Type::Float),
+            (Type::Var(_), _) | (_, Type::Var(_)) => {
+                self.unify_or(&left, &right, span)?;
+                let resolved = self.resolve(&left);
+                if matches!(resolved, Type::Var(_)) {
+                    self.unify_or(&left, &Type::Int(IntWidth::I64), span)?;
+                    Ok(Type::Int(IntWidth::I64))
+                } else {
+                    Ok(resolved)
+                }
+            }
+            _ => Err(TypeError::new(
+                format!("арифметика не применима к {left_resolved} и {right_resolved}"),
+                span,
+            )),
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// Вспомогательное
+// ----------------------------------------------------------------------
+
+fn collect_type_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::TypeDecl>) {
+    for item in items {
+        match item {
+            Item::Type(decl) => out.push(decl),
+            Item::Mod(module) => collect_type_decls(&module.items, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_fn_decls<'a>(items: &'a [Item], out: &mut Vec<&'a FnDecl>) {
+    for item in items {
+        match item {
+            Item::Fn(decl) => out.push(decl),
+            Item::Mod(module) => collect_fn_decls(&module.items, out),
+            _ => {}
+        }
+    }
+}
+
+fn subst_type(ty: &Type, map: &HashMap<TypeVar, Type>) -> Type {
+    match ty {
+        Type::Var(var) => map.get(var).cloned().unwrap_or(Type::Var(*var)),
+        Type::List(inner) => Type::List(Box::new(subst_type(inner, map))),
+        Type::Tuple(items) => Type::Tuple(items.iter().map(|item| subst_type(item, map)).collect()),
+        Type::Record(fields) => Type::Record(
+            fields
+                .iter()
+                .map(|(name, ty)| (name.clone(), subst_type(ty, map)))
+                .collect(),
+        ),
+        Type::Function(args, result) => Type::Function(
+            args.iter().map(|arg| subst_type(arg, map)).collect(),
+            Box::new(subst_type(result, map)),
+        ),
+        Type::Adt(name, args) => Type::Adt(
+            name.clone(),
+            args.iter().map(|arg| subst_type(arg, map)).collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pl_parser::parse_source;
+
+    fn check_src(source: &str) -> Result<CheckOutput, TypeError> {
+        let program = parse_source(source).expect("parse");
+        check(&program)
+    }
+
+    fn expect_ok(source: &str) -> CheckOutput {
+        check_src(source).unwrap_or_else(|error| panic!("{error:?}\n{source}"))
+    }
+
+    #[test]
+    fn checks_hello() {
+        let output = expect_ok("fn main() {\n  println(\"hello\")\n}");
+        assert_eq!(output.functions[0].0, "main");
+    }
+
+    #[test]
+    fn checks_pipeline_signature() {
+        let output = expect_ok(
+            "fn total(xs: [Int]) -> Int {\n\
+             \x20 xs | where \\odd | map (2 *) | sum\n\
+             }",
+        );
+        assert_eq!(output.functions[0].1, "([Int]) -> Int");
+    }
+
+    #[test]
+    fn checks_adt() {
+        let output = expect_ok(
+            "type Shape = Circle(Int) | Rect(Int, Int)\n\
+             fn area(shape: Shape) -> Int {\n\
+             \x20 match shape {\n\
+             \x20   Circle(r) => 3 * r * r\n\
+             \x20   Rect(w, h) => w * h\n\
+             \x20 }\n\
+             }",
+        );
+        assert_eq!(output.functions[0].1, "(Shape) -> Int");
+    }
+
+    #[test]
+    fn checks_result_and_question() {
+        let output = expect_ok(
+            "type Result[T, E] = Ok(T) | Err(E)\n\
+             fn parse(n: Int) -> Result[Int, Str] {\n\
+             \x20 if n < 0 { Err(\"negative\") } else { Ok(n) }\n\
+             }\n\
+             fn doubled(n: Int) -> Result[Int, Str] {\n\
+             \x20 let x = parse(n)?\n\
+             \x20 Ok(x * 2)\n\
+             }",
+        );
+        assert_eq!(output.functions[0].1, "(Int) -> Result[Int, Str]");
+        assert_eq!(output.functions[1].1, "(Int) -> Result[Int, Str]");
+    }
+
+    #[test]
+    fn checks_option_and_nullary_constructors() {
+        expect_ok(
+            "type Option[T] = None | Some(T)\n\
+             fn find(xs: [Int], target: Int) -> Option[Int] {\n\
+             \x20 for x in xs {\n\
+             \x20   if x == target { return Some(x) }\n\
+             \x20 }\n\
+             \x20 None\n\
+             }\n\
+             fn main() {\n\
+             \x20 match find([1, 2], 2) {\n\
+             \x20   Some(value) => println(value)\n\
+             \x20   None => println(\"none\")\n\
+             \x20 }\n\
+             }",
+        );
+    }
+
+    #[test]
+    fn checks_numeric_suffixes() {
+        let output = expect_ok(
+            "fn add(x: u8, y: u8) -> u8 { x + y }\n\
+             fn main() { println(add(1u8, 2u8)) }",
+        );
+        assert_eq!(output.functions[0].1, "(u8, u8) -> u8");
+    }
+
+    #[test]
+    fn rejects_mixed_integer_widths() {
+        let error = check_src("fn add(x: u8, y: u16) -> u8 { x + y }").unwrap_err();
+        assert!(error.message.contains("не применим"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_return_type_mismatch() {
+        let error = check_src("fn f() -> Int {\n  \"x\"\n}").unwrap_err();
+        assert!(error.message.contains("несовместимые типы"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_unknown_name() {
+        let error = check_src("fn main() { println(nope) }").unwrap_err();
+        assert!(error.message.contains("неизвестное имя"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_question_in_wrong_return() {
+        let error = check_src(
+            "fn f() -> Int {\n\
+             \x20 let x = Ok(1)?\n\
+             \x20 x\n\
+             }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("несовместимые типы"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_for_and_assignment() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let mut total = 0\n\
+             \x20 for x in [1, 2, 3] {\n\
+             \x20   total := total + x\n\
+             \x20 }\n\
+             \x20 println(total)\n\
+             }",
+        );
+    }
+
+    #[test]
+    fn checks_records_and_field_access() {
+        let output = expect_ok(
+            "type Header = %{ magic: u32, version: u16 }\n\
+             fn magic(h: Header) -> u32 { h.magic }\n\
+             fn main() { println(magic(%{magic: 1u32, version: 2u16})) }",
+        );
+        assert_eq!(
+            output.functions[0].1,
+            "(%{magic: u32, version: u16}) -> u32"
+        );
+    }
+
+    #[test]
+    fn checks_inferred_map() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let xs = [1, 2, 3]\n\
+             \x20 let ys = xs | map (2 *)\n\
+             \x20 println(ys)\n\
+             }",
+        );
+    }
+
+    #[test]
+    fn rejects_pipeline_type_mismatch() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let xs = [1, 2]\n\
+             \x20 xs | odd\n\
+             }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("несовместимые типы"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_if_branch_mismatch() {
+        let error = check_src("fn main() { let x = if true { 1 } else { \"a\" } }").unwrap_err();
+        assert!(error.message.contains("несовместимые типы"), "{error:?}");
+    }
+}

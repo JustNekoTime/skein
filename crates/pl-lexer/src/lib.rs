@@ -38,11 +38,60 @@ impl Token {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntSuffix {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+}
+
+impl IntSuffix {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IntSuffix::I8 => "i8",
+            IntSuffix::I16 => "i16",
+            IntSuffix::I32 => "i32",
+            IntSuffix::I64 => "i64",
+            IntSuffix::U8 => "u8",
+            IntSuffix::U16 => "u16",
+            IntSuffix::U32 => "u32",
+            IntSuffix::U64 => "u64",
+        }
+    }
+
+    pub fn is_signed(self) -> bool {
+        matches!(
+            self,
+            IntSuffix::I8 | IntSuffix::I16 | IntSuffix::I32 | IntSuffix::I64
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatSuffix {
+    F64,
+}
+
+impl FloatSuffix {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FloatSuffix::F64 => "f64",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Ident(String),
     Int(i64),
+    IntSuffixed(i64, IntSuffix),
     Float(f64),
+    FloatSuffixed(f64, FloatSuffix),
     Str(String),
     Char(char),
     Bytes(Vec<u8>),
@@ -134,8 +183,8 @@ impl TokenKind {
     pub fn describe(&self) -> String {
         match self {
             TokenKind::Ident(_) => "идентификатор".into(),
-            TokenKind::Int(_) => "целое число".into(),
-            TokenKind::Float(_) => "вещественное число".into(),
+            TokenKind::Int(_) | TokenKind::IntSuffixed(_, _) => "целое число".into(),
+            TokenKind::Float(_) | TokenKind::FloatSuffixed(_, _) => "вещественное число".into(),
             TokenKind::Str(_) => "строка".into(),
             TokenKind::Char(_) => "символ".into(),
             TokenKind::Bytes(_) => "байтовая строка".into(),
@@ -445,14 +494,17 @@ impl<'a> Lexer<'a> {
                     Span::new(start, self.pos),
                 ));
             }
-            return i64::from_str_radix(&digits, 16)
-                .map(TokenKind::Int)
-                .map_err(|_| {
-                    LexError::new(
-                        "шестнадцатеричный литерал не помещается в i64",
-                        Span::new(start, self.pos),
-                    )
-                });
+            let value = i64::from_str_radix(&digits, 16).map_err(|_| {
+                LexError::new(
+                    "шестнадцатеричный литерал не помещается в i64",
+                    Span::new(start, self.pos),
+                )
+            })?;
+            let suffix = self.int_suffix();
+            return Ok(match suffix {
+                Some(suffix) => TokenKind::IntSuffixed(value, suffix),
+                None => TokenKind::Int(value),
+            });
         }
 
         if self.starts_with("0b") || self.starts_with("0B") {
@@ -471,14 +523,17 @@ impl<'a> Lexer<'a> {
                     Span::new(start, self.pos),
                 ));
             }
-            return i64::from_str_radix(&digits, 2)
-                .map(TokenKind::Int)
-                .map_err(|_| {
-                    LexError::new(
-                        "двоичный литерал не помещается в i64",
-                        Span::new(start, self.pos),
-                    )
-                });
+            let value = i64::from_str_radix(&digits, 2).map_err(|_| {
+                LexError::new(
+                    "двоичный литерал не помещается в i64",
+                    Span::new(start, self.pos),
+                )
+            })?;
+            let suffix = self.int_suffix();
+            return Ok(match suffix {
+                Some(suffix) => TokenKind::IntSuffixed(value, suffix),
+                None => TokenKind::Int(value),
+            });
         }
 
         let mut text = String::new();
@@ -531,20 +586,75 @@ impl<'a> Lexer<'a> {
         }
 
         if is_float {
-            text.parse::<f64>().map(TokenKind::Float).map_err(|_| {
+            let value = text.parse::<f64>().map_err(|_| {
                 LexError::new(
                     "некорректный вещественный литерал",
                     Span::new(start, self.pos),
                 )
+            })?;
+            let suffix = self.float_suffix();
+            Ok(match suffix {
+                Some(suffix) => TokenKind::FloatSuffixed(value, suffix),
+                None => TokenKind::Float(value),
             })
         } else {
-            text.parse::<i64>().map(TokenKind::Int).map_err(|_| {
+            let value = text.parse::<i64>().map_err(|_| {
                 LexError::new(
                     "целочисленный литерал не помещается в i64",
                     Span::new(start, self.pos),
                 )
+            })?;
+            let suffix = self.int_suffix();
+            Ok(match suffix {
+                Some(suffix) => TokenKind::IntSuffixed(value, suffix),
+                None => TokenKind::Int(value),
             })
         }
+    }
+
+    fn int_suffix(&mut self) -> Option<IntSuffix> {
+        const SUFFIXES: &[(IntSuffix, &str)] = &[
+            (IntSuffix::I8, "i8"),
+            (IntSuffix::I16, "i16"),
+            (IntSuffix::I32, "i32"),
+            (IntSuffix::I64, "i64"),
+            (IntSuffix::U8, "u8"),
+            (IntSuffix::U16, "u16"),
+            (IntSuffix::U32, "u32"),
+            (IntSuffix::U64, "u64"),
+        ];
+
+        for (suffix, text) in SUFFIXES {
+            if self.starts_with(text) && self.suffix_boundary(text.len()) {
+                for _ in 0..text.len() {
+                    self.bump();
+                }
+                return Some(*suffix);
+            }
+        }
+        None
+    }
+
+    fn float_suffix(&mut self) -> Option<FloatSuffix> {
+        let text = "f64";
+        if self.starts_with(text) && self.suffix_boundary(text.len()) {
+            for _ in 0..text.len() {
+                self.bump();
+            }
+            return Some(FloatSuffix::F64);
+        }
+        None
+    }
+
+    fn suffix_boundary(&self, len: usize) -> bool {
+        let end = self.pos + len;
+        if end > self.src.len() {
+            return false;
+        }
+        !matches!(
+            self.src[end..].chars().next(),
+            Some(ch) if ch.is_ascii_alphanumeric() || ch == '_'
+        )
     }
 
     fn lex_string(&mut self, start: usize) -> Result<String, LexError> {
@@ -932,6 +1042,19 @@ mod tests {
                 TokenKind::Int(1),
                 TokenKind::DotDot,
                 TokenKind::Int(2),
+                TokenKind::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn numeric_suffixes() {
+        assert_eq!(
+            kinds("42u8 0xFFu16 1.5f64"),
+            vec![
+                TokenKind::IntSuffixed(42, IntSuffix::U8),
+                TokenKind::IntSuffixed(255, IntSuffix::U16),
+                TokenKind::FloatSuffixed(1.5, FloatSuffix::F64),
                 TokenKind::Eof
             ]
         );

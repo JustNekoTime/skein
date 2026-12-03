@@ -850,6 +850,15 @@ impl Parser {
                 self.bump();
                 Ok(Expr::Int {
                     value,
+                    suffix: None,
+                    span: token.span,
+                })
+            }
+            TokenKind::IntSuffixed(value, suffix) => {
+                self.bump();
+                Ok(Expr::Int {
+                    value,
+                    suffix: Some(suffix),
                     span: token.span,
                 })
             }
@@ -857,6 +866,15 @@ impl Parser {
                 self.bump();
                 Ok(Expr::Float {
                     value,
+                    suffix: None,
+                    span: token.span,
+                })
+            }
+            TokenKind::FloatSuffixed(value, suffix) => {
+                self.bump();
+                Ok(Expr::Float {
+                    value,
+                    suffix: Some(suffix),
                     span: token.span,
                 })
             }
@@ -1316,7 +1334,7 @@ impl Parser {
                     })
                 }
             }
-            TokenKind::Int(value) => {
+            TokenKind::Int(value) | TokenKind::IntSuffixed(value, _) => {
                 self.bump();
                 Ok(Pattern::Literal {
                     value: Literal::Int(value),
