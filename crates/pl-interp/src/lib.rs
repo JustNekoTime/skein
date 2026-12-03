@@ -61,6 +61,8 @@ pub struct Interpreter {
     pub output: String,
     global: Env,
     call_depth: usize,
+    variant_to_adt: HashMap<String, String>,
+    trait_impls: HashMap<(String, String, String), Rc<UserFunction>>,
 }
 
 impl Default for Interpreter {
@@ -80,15 +82,26 @@ impl Interpreter {
         global.define("Some", constructor("Some", 1));
         global.define("Ok", constructor("Ok", 1));
         global.define("Err", constructor("Err", 1));
+
+        let mut variant_to_adt = HashMap::new();
+        variant_to_adt.insert("None".into(), "Option".into());
+        variant_to_adt.insert("Some".into(), "Option".into());
+        variant_to_adt.insert("Ok".into(), "Result".into());
+        variant_to_adt.insert("Err".into(), "Result".into());
+
         Self {
             output: String::new(),
             global,
             call_depth: 0,
+            variant_to_adt,
+            trait_impls: HashMap::new(),
         }
     }
 
     pub fn run_program(&mut self, program: &Program, args: &[String]) -> Result<(), RuntimeError> {
-        define_constructors(&program.items, &self.global);
+        define_constructors(&program.items, &self.global, &mut self.variant_to_adt);
+        define_traits(&program.items, &self.global);
+        define_impls(&program.items, &self.global, &mut self.trait_impls);
         define_functions(&program.items, &self.global);
 
         let main = self
@@ -758,6 +771,29 @@ impl Interpreter {
                 }
                 Ok(Value::Variant(constructor.name.clone(), args))
             }
+            Value::TraitDispatch(dispatch) => {
+                let Some(receiver) = args.first() else {
+                    return Err(RuntimeError::new(
+                        "метод типажа должен получать хотя бы один аргумент",
+                    ));
+                };
+                let type_key = runtime_type_key(receiver, &self.variant_to_adt);
+                let function = self
+                    .trait_impls
+                    .get(&(
+                        dispatch.trait_name.clone(),
+                        type_key.clone(),
+                        dispatch.method.clone(),
+                    ))
+                    .cloned()
+                    .ok_or_else(|| {
+                        RuntimeError::new(format!(
+                            "нет реализации `{}` для `{type_key}`",
+                            dispatch.trait_name
+                        ))
+                    })?;
+                self.call_user(function, args)
+            }
             other => Err(RuntimeError::new(format!(
                 "значение {other} не является функцией"
             ))),
@@ -1425,6 +1461,7 @@ enum Value {
     Builtin(Builtin),
     Section(Rc<SectionValue>),
     Constructor(Rc<Constructor>),
+    TraitDispatch(Rc<TraitDispatch>),
     Variant(String, Vec<Value>),
 }
 
@@ -1445,6 +1482,7 @@ impl Value {
             Value::Builtin(_) => "Builtin",
             Value::Section(_) => "Section",
             Value::Constructor(_) => "Constructor",
+            Value::TraitDispatch(_) => "TraitMethod",
             Value::Variant(_, _) => "Variant",
         }
     }
@@ -1511,6 +1549,13 @@ impl fmt::Display for Value {
                     constructor.name, constructor.arity
                 )
             }
+            Value::TraitDispatch(dispatch) => {
+                write!(
+                    f,
+                    "<trait method {}::{}>",
+                    dispatch.trait_name, dispatch.method
+                )
+            }
             Value::Variant(name, values) => {
                 write!(f, "{name}(")?;
                 for (index, value) in values.iter().enumerate() {
@@ -1540,6 +1585,11 @@ enum FnBody {
 struct Constructor {
     name: String,
     arity: usize,
+}
+
+struct TraitDispatch {
+    trait_name: String,
+    method: String,
 }
 
 #[derive(Clone)]
@@ -1690,7 +1740,7 @@ fn constructor(name: &str, arity: usize) -> Value {
     }))
 }
 
-fn define_constructors(items: &[Item], global: &Env) {
+fn define_constructors(items: &[Item], global: &Env, variant_to_adt: &mut HashMap<String, String>) {
     for item in items {
         match item {
             Item::Type(decl) => {
@@ -1704,6 +1754,7 @@ fn define_constructors(items: &[Item], global: &Env) {
                     let Some(name) = path.last().map(|segment| segment.name.clone()) else {
                         continue;
                     };
+                    variant_to_adt.insert(name.clone(), decl.name.name.clone());
                     if args.is_empty() {
                         global.define(name.clone(), Value::Variant(name, Vec::new()));
                     } else {
@@ -1711,9 +1762,102 @@ fn define_constructors(items: &[Item], global: &Env) {
                     }
                 }
             }
-            Item::Mod(module) => define_constructors(&module.items, global),
-            Item::Use(_) | Item::Fn(_) => {}
+            Item::Mod(module) => define_constructors(&module.items, global, variant_to_adt),
+            Item::Use(_) | Item::Fn(_) | Item::Trait(_) | Item::Impl(_) => {}
         }
+    }
+}
+
+fn define_traits(items: &[Item], global: &Env) {
+    for item in items {
+        match item {
+            Item::Trait(decl) => {
+                for method in &decl.methods {
+                    global.define(
+                        method.name.name.clone(),
+                        Value::TraitDispatch(Rc::new(TraitDispatch {
+                            trait_name: decl.name.name.clone(),
+                            method: method.name.name.clone(),
+                        })),
+                    );
+                }
+            }
+            Item::Mod(module) => define_traits(&module.items, global),
+            _ => {}
+        }
+    }
+}
+
+fn define_impls(
+    items: &[Item],
+    global: &Env,
+    impls: &mut HashMap<(String, String, String), Rc<UserFunction>>,
+) {
+    for item in items {
+        match item {
+            Item::Impl(decl) => {
+                let Some(type_expr) = decl.trait_args.first() else {
+                    continue;
+                };
+                let type_key = type_expr_key(type_expr);
+                for method in &decl.methods {
+                    let function = UserFunction {
+                        name: format!("{}::{}", decl.trait_name.name, method.name.name),
+                        params: method
+                            .params
+                            .iter()
+                            .map(|param| param.name.name.clone())
+                            .collect(),
+                        body: FnBody::Block(method.body.clone()),
+                        env: global.clone(),
+                    };
+                    impls.insert(
+                        (
+                            decl.trait_name.name.clone(),
+                            type_key.clone(),
+                            method.name.name.clone(),
+                        ),
+                        Rc::new(function),
+                    );
+                }
+            }
+            Item::Mod(module) => define_impls(&module.items, global, impls),
+            _ => {}
+        }
+    }
+}
+
+fn type_expr_key(expr: &TypeExpr) -> String {
+    match expr {
+        TypeExpr::Named { path, .. } => path
+            .last()
+            .map(|segment| segment.name.clone())
+            .unwrap_or_else(|| "?".into()),
+        _ => "?".into(),
+    }
+}
+
+fn runtime_type_key(value: &Value, variant_to_adt: &HashMap<String, String>) -> String {
+    match value {
+        Value::Unit => "Unit".into(),
+        Value::Int(_) => "Int".into(),
+        Value::Float(_) => "Float".into(),
+        Value::Bool(_) => "Bool".into(),
+        Value::Str(_) => "Str".into(),
+        Value::Char(_) => "Char".into(),
+        Value::Bytes(_) => "Bytes".into(),
+        Value::List(_) => "List".into(),
+        Value::Tuple(_) => "Tuple".into(),
+        Value::Record(_) => "Record".into(),
+        Value::Function(_) => "Function".into(),
+        Value::Builtin(_) => "Builtin".into(),
+        Value::Section(_) => "Section".into(),
+        Value::Constructor(_) => "Constructor".into(),
+        Value::TraitDispatch(_) => "TraitMethod".into(),
+        Value::Variant(name, _) => variant_to_adt
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.clone()),
     }
 }
 
@@ -1734,7 +1878,7 @@ fn define_functions(items: &[Item], global: &Env) {
                 global.define(function.name.name.clone(), Value::Function(Rc::new(user)));
             }
             Item::Mod(module) => define_functions(&module.items, global),
-            Item::Type(_) | Item::Use(_) => {}
+            Item::Type(_) | Item::Use(_) | Item::Trait(_) | Item::Impl(_) => {}
         }
     }
 }
@@ -1824,6 +1968,9 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::Builtin(a), Value::Builtin(b)) => a == b,
         (Value::Constructor(a), Value::Constructor(b)) => {
             Rc::ptr_eq(a, b) || (a.name == b.name && a.arity == b.arity)
+        }
+        (Value::TraitDispatch(a), Value::TraitDispatch(b)) => {
+            a.trait_name == b.trait_name && a.method == b.method
         }
         (Value::Variant(name_a, args_a), Value::Variant(name_b, args_b)) => {
             name_a == name_b
@@ -2174,6 +2321,30 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("bad"), "{error:?}");
+    }
+
+    #[test]
+    fn runs_user_traits() {
+        let output = run_src(
+            "trait Pretty[T] { fn pretty(x: T) -> Str }\n\
+             impl Pretty[Int] { fn pretty(x: Int) -> Str { \"int\" } }\n\
+             impl Pretty[Str] { fn pretty(x: Str) -> Str { \"str\" } }\n\
+             type Color = Red | Green\n\
+             trait Describe[T] { fn describe(x: T) -> Str }\n\
+             impl Describe[Color] {\n\
+             \x20 fn describe(color: Color) -> Str {\n\
+             \x20   match color { Red => \"red\", Green => \"green\" }\n\
+             \x20 }\n\
+             }\n\
+             fn render[T: Pretty](value: T) -> Str { pretty(value) }\n\
+             fn main() {\n\
+             \x20 println(render(42))\n\
+             \x20 println(render(\"hi\"))\n\
+             \x20 println(describe(Red))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "int\nstr\nred\n");
     }
 
     #[test]

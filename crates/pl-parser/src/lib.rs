@@ -194,6 +194,8 @@ impl Parser {
                 self.parse_fn(start, is_pub, true)
             }
             TokenKind::Type => self.parse_type_decl(start, is_pub, false),
+            TokenKind::Trait => self.parse_trait(start, is_pub),
+            TokenKind::Impl => self.parse_impl(start),
             TokenKind::Mod => self.parse_mod(start, is_pub),
             TokenKind::Use => self.parse_use(start),
             TokenKind::Rel | TokenKind::Fact | TokenKind::Table => {
@@ -204,6 +206,38 @@ impl Parser {
                 other.describe()
             ))),
         }
+    }
+
+    fn parse_params(&mut self) -> Result<Vec<Param>, ParseError> {
+        self.expect(&TokenKind::LParen, "`(` после имени")?;
+        self.skip_newlines();
+
+        let mut params = Vec::new();
+        if !self.check(&TokenKind::RParen) {
+            loop {
+                let param_name = self.expect_ident("имя параметра")?;
+                self.expect(&TokenKind::Colon, "`:` после имени параметра")?;
+                self.skip_newlines();
+                let ty = self.parse_type()?;
+                let span = param_name.span.join(ty.span());
+                params.push(Param {
+                    name: param_name,
+                    ty,
+                    span,
+                });
+
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+                if self.check(&TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RParen, "`)` после параметров")?;
+        Ok(params)
     }
 
     fn parse_fn(&mut self, start: usize, is_pub: bool, is_async: bool) -> Result<Item, ParseError> {
@@ -254,34 +288,7 @@ impl Parser {
         }
 
         self.skip_newlines();
-        self.expect(&TokenKind::LParen, "`(` после имени функции")?;
-        self.skip_newlines();
-
-        let mut params = Vec::new();
-        if !self.check(&TokenKind::RParen) {
-            loop {
-                let param_name = self.expect_ident("имя параметра")?;
-                self.expect(&TokenKind::Colon, "`:` после имени параметра")?;
-                self.skip_newlines();
-                let ty = self.parse_type()?;
-                let span = param_name.span.join(ty.span());
-                params.push(Param {
-                    name: param_name,
-                    ty,
-                    span,
-                });
-
-                self.skip_newlines();
-                if self.eat(&TokenKind::Comma).is_none() {
-                    break;
-                }
-                self.skip_newlines();
-                if self.check(&TokenKind::RParen) {
-                    break;
-                }
-            }
-        }
-        self.expect(&TokenKind::RParen, "`)` после параметров")?;
+        let params = self.parse_params()?;
         self.skip_newlines();
 
         let ret = if self.eat(&TokenKind::Arrow).is_some() {
@@ -349,6 +356,140 @@ impl Parser {
             params,
             value,
             span,
+        }))
+    }
+
+    fn parse_trait(&mut self, start: usize, is_pub: bool) -> Result<Item, ParseError> {
+        self.expect(&TokenKind::Trait, "`trait`")?;
+        let name = self.expect_ident("имя типажа")?;
+
+        let mut params = Vec::new();
+        self.skip_newlines();
+        if self.eat(&TokenKind::LBracket).is_some() {
+            self.skip_newlines();
+            if !self.check(&TokenKind::RBracket) {
+                loop {
+                    params.push(self.expect_ident("параметр типажа")?);
+                    self.skip_newlines();
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    self.skip_newlines();
+                    if self.check(&TokenKind::RBracket) {
+                        break;
+                    }
+                }
+            }
+            self.expect(&TokenKind::RBracket, "`]` после параметров типажа")?;
+        }
+
+        self.skip_newlines();
+        self.expect(&TokenKind::LBrace, "`{` в объявлении типажа")?;
+
+        let mut methods = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+            if self.check(&TokenKind::Eof) {
+                return Err(self.error("незавершённый trait: ожидался `}`"));
+            }
+
+            let method_start = self.peek_span().start;
+            self.expect(&TokenKind::Fn, "`fn` в методе типажа")?;
+            let method_name = self.expect_ident("имя метода типажа")?;
+            let method_params = self.parse_params()?;
+            self.skip_newlines();
+            let ret = if self.eat(&TokenKind::Arrow).is_some() {
+                self.skip_newlines();
+                Some(self.parse_type()?)
+            } else {
+                None
+            };
+            let end = ret
+                .as_ref()
+                .map(|ty| ty.span().end)
+                .or_else(|| method_params.last().map(|param| param.span.end))
+                .unwrap_or(method_name.span.end);
+            methods.push(TraitMethodDecl {
+                name: method_name,
+                params: method_params,
+                ret,
+                span: Span::new(method_start, end),
+            });
+
+            if !self.check(&TokenKind::RBrace)
+                && !matches!(self.peek(), TokenKind::Newline | TokenKind::Semicolon)
+            {
+                return Err(self.error("ожидался перевод строки или `}` между методами"));
+            }
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}` в конце trait")?;
+        Ok(Item::Trait(TraitDecl {
+            is_pub,
+            name,
+            params,
+            methods,
+            span: Span::new(start, close.span.end),
+        }))
+    }
+
+    fn parse_impl(&mut self, start: usize) -> Result<Item, ParseError> {
+        self.expect(&TokenKind::Impl, "`impl`")?;
+        let trait_name = self.expect_ident("имя типажа в `impl`")?;
+
+        self.expect(&TokenKind::LBracket, "`[` после имени типажа")?;
+        self.skip_newlines();
+        let mut trait_args = Vec::new();
+        if !self.check(&TokenKind::RBracket) {
+            loop {
+                trait_args.push(self.parse_type()?);
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+                if self.check(&TokenKind::RBracket) {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RBracket, "`]` после аргументов типажа")?;
+
+        self.skip_newlines();
+        self.expect(&TokenKind::LBrace, "`{` в `impl`")?;
+
+        let mut methods = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+            if self.check(&TokenKind::Eof) {
+                return Err(self.error("незавершённый impl: ожидался `}`"));
+            }
+
+            let method_start = self.peek_span().start;
+            match self.parse_fn(method_start, false, false)? {
+                Item::Fn(function) => methods.push(function),
+                _ => unreachable!("parse_fn вернул не функцию"),
+            }
+
+            if !self.check(&TokenKind::RBrace)
+                && !matches!(self.peek(), TokenKind::Newline | TokenKind::Semicolon)
+            {
+                return Err(self.error("ожидался перевод строки или `}` между методами"));
+            }
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}` в конце impl")?;
+        Ok(Item::Impl(ImplDecl {
+            trait_name,
+            trait_args,
+            methods,
+            span: Span::new(start, close.span.end),
         }))
     }
 
@@ -1811,6 +1952,21 @@ mod tests {
             &stages[2],
             Expr::Call { args, .. } if matches!(&args[0], Expr::SectionLeft { op: BinOp::Mul, .. })
         ));
+    }
+
+    #[test]
+    fn parses_traits_and_impls() {
+        let program = parse_src(
+            "trait Pretty[T] {\n\
+             \x20 fn pretty(x: T) -> Str\n\
+             }\n\
+             impl Pretty[Int] {\n\
+             \x20 fn pretty(x: Int) -> Str { \"x\" }\n\
+             }",
+        );
+        assert_eq!(program.items.len(), 2);
+        assert!(matches!(program.items[0], Item::Trait(_)));
+        assert!(matches!(program.items[1], Item::Impl(_)));
     }
 
     #[test]

@@ -277,6 +277,25 @@ struct TypeDef {
     expr: Option<TypeExpr>,
 }
 
+#[derive(Clone)]
+struct TraitDef {
+    param_var: TypeVar,
+    methods: Vec<TraitMethodDef>,
+}
+
+#[derive(Clone)]
+struct TraitMethodDef {
+    name: String,
+    params: Vec<Type>,
+    ret: Type,
+}
+
+#[derive(Clone)]
+struct ImplDef {
+    trait_name: String,
+    ty: Type,
+}
+
 #[derive(Default)]
 struct Coverage {
     wildcard: bool,
@@ -313,6 +332,9 @@ struct Checker {
     var_bounds: HashMap<TypeVar, HashSet<String>>,
     var_names: HashMap<TypeVar, String>,
     constraints: Vec<(TypeVar, Vec<String>, Span)>,
+    traits: HashMap<String, TraitDef>,
+    trait_method_names: HashSet<String>,
+    impls: Vec<ImplDef>,
 }
 
 impl Checker {
@@ -331,6 +353,9 @@ impl Checker {
             var_bounds: HashMap::new(),
             var_names: HashMap::new(),
             constraints: Vec::new(),
+            traits: HashMap::new(),
+            trait_method_names: HashSet::new(),
+            impls: Vec::new(),
         }
     }
 
@@ -339,7 +364,9 @@ impl Checker {
         self.resolve_all_type_defs()?;
         self.install_builtins();
         self.install_constructors()?;
+        self.collect_traits(program)?;
         self.collect_functions(program)?;
+        self.collect_impls(program)?;
         self.check_functions()?;
         self.solve_bounds()?;
         Ok(self.output())
@@ -1093,6 +1120,206 @@ impl Checker {
         }
     }
 
+    fn collect_traits(&mut self, program: &Program) -> Result<(), TypeError> {
+        let mut decls = Vec::new();
+        collect_trait_decls(&program.items, &mut decls);
+
+        for decl in decls {
+            let name = decl.name.name.clone();
+            if self.traits.contains_key(&name) {
+                return Err(TypeError::new(
+                    format!("типаж `{name}` уже объявлен"),
+                    decl.name.span,
+                ));
+            }
+            if decl.params.len() != 1 {
+                return Err(TypeError::new(
+                    "в v1 у типажа должен быть ровно один параметр типа",
+                    decl.name.span,
+                ));
+            }
+
+            let param_var = self.fresh_var();
+            let param_name = decl.params[0].name.clone();
+            let param_map: HashMap<String, TypeVar> =
+                [(param_name, param_var)].into_iter().collect();
+            let mut methods = Vec::new();
+
+            for method in &decl.methods {
+                let method_name = method.name.name.clone();
+                if self.globals.contains_key(&method_name) {
+                    return Err(TypeError::new(
+                        format!("метод `{method_name}` конфликтует с существующим именем"),
+                        method.name.span,
+                    ));
+                }
+                if !self.trait_method_names.insert(method_name.clone()) {
+                    return Err(TypeError::new(
+                        format!("метод типажа `{method_name}` уже объявлен"),
+                        method.name.span,
+                    ));
+                }
+
+                let mut params = Vec::new();
+                for param in &method.params {
+                    params.push(self.resolve_type_expr(&param.ty, &param_map)?);
+                }
+                let ret = match &method.ret {
+                    Some(ty) => self.resolve_type_expr(ty, &param_map)?,
+                    None => Type::Unit,
+                };
+
+                self.globals.insert(
+                    method_name.clone(),
+                    Scheme {
+                        vars: vec![param_var],
+                        ty: Type::Function(params.clone(), Box::new(ret.clone())),
+                        bounds: vec![(0, vec![name.clone()])],
+                    },
+                );
+                methods.push(TraitMethodDef {
+                    name: method_name,
+                    params,
+                    ret,
+                });
+            }
+
+            self.traits.insert(name, TraitDef { param_var, methods });
+        }
+
+        Ok(())
+    }
+
+    fn collect_impls(&mut self, program: &Program) -> Result<(), TypeError> {
+        let mut decls = Vec::new();
+        collect_impl_decls(&program.items, &mut decls);
+
+        for decl in decls {
+            let trait_name = decl.trait_name.name.clone();
+            let Some(trait_def) = self.traits.get(&trait_name).cloned() else {
+                return Err(TypeError::new(
+                    format!("неизвестный типаж `{trait_name}`"),
+                    decl.trait_name.span,
+                ));
+            };
+            if decl.trait_args.len() != 1 {
+                return Err(TypeError::new(
+                    "в v1 impl должен указывать ровно один аргумент типа",
+                    decl.span,
+                ));
+            }
+            let impl_ty = self.resolve_type_expr(&decl.trait_args[0], &HashMap::new())?;
+            if !is_concrete_impl_type(&impl_ty) {
+                return Err(TypeError::new(
+                    "impl пока поддерживает только конкретные primitive/ADT-типы",
+                    decl.trait_args[0].span(),
+                ));
+            }
+            if self
+                .impls
+                .iter()
+                .any(|existing| existing.trait_name == trait_name && existing.ty == impl_ty)
+            {
+                return Err(TypeError::new("повторный impl для этого типа", decl.span));
+            }
+
+            let subst: HashMap<TypeVar, Type> = [(trait_def.param_var, impl_ty.clone())]
+                .into_iter()
+                .collect();
+            let mut method_names = HashSet::new();
+
+            for trait_method in &trait_def.methods {
+                let Some(function) = decl
+                    .methods
+                    .iter()
+                    .find(|function| function.name.name == trait_method.name)
+                else {
+                    return Err(TypeError::new(
+                        format!("в impl отсутствует метод `{}`", trait_method.name),
+                        decl.span,
+                    ));
+                };
+                if !function.type_params.is_empty() {
+                    return Err(TypeError::new(
+                        "generic-методы в impl пока не поддерживаются",
+                        function.span,
+                    ));
+                }
+                if function.is_async {
+                    return Err(TypeError::new(
+                        "async-методы в impl пока не поддерживаются",
+                        function.span,
+                    ));
+                }
+                method_names.insert(function.name.name.clone());
+
+                let expected_params: Vec<Type> = trait_method
+                    .params
+                    .iter()
+                    .map(|ty| subst_type(ty, &subst))
+                    .collect();
+                let expected_ret = subst_type(&trait_method.ret, &subst);
+
+                if function.params.len() != expected_params.len() {
+                    return Err(TypeError::new(
+                        format!(
+                            "метод `{}` ожидает {} параметров",
+                            trait_method.name,
+                            expected_params.len()
+                        ),
+                        function.span,
+                    ));
+                }
+
+                let mut actual_params = Vec::new();
+                for param in &function.params {
+                    actual_params.push(self.resolve_type_expr(&param.ty, &HashMap::new())?);
+                }
+                for (actual, expected) in actual_params.iter().zip(expected_params.iter()) {
+                    self.unify_or(actual, expected, function.span)?;
+                }
+                let actual_ret = match &function.ret {
+                    Some(ty) => self.resolve_type_expr(ty, &HashMap::new())?,
+                    None => self.fresh(),
+                };
+                self.unify_or(&actual_ret, &expected_ret, function.span)?;
+
+                self.push_scope();
+                for (param, ty) in function.params.iter().zip(actual_params.iter()) {
+                    self.insert_local(param.name.name.clone(), Scheme::mono(ty.clone()));
+                }
+                self.current_return.push(actual_ret.clone());
+                let body_ty = self.infer_block(&function.body);
+                let result = match body_ty {
+                    Ok(ty) => self.unify_or(&ty, &actual_ret, function.body.span),
+                    Err(error) => Err(error),
+                };
+                self.current_return.pop();
+                self.pop_scope();
+                result?;
+            }
+
+            for function in &decl.methods {
+                if !method_names.contains(&function.name.name) {
+                    return Err(TypeError::new(
+                        format!(
+                            "метод `{}` не объявлен в типаже `{trait_name}`",
+                            function.name.name
+                        ),
+                        function.name.span,
+                    ));
+                }
+            }
+
+            self.impls.push(ImplDef {
+                trait_name,
+                ty: impl_ty,
+            });
+        }
+
+        Ok(())
+    }
+
     fn collect_functions(&mut self, program: &Program) -> Result<(), TypeError> {
         let mut decls = Vec::new();
         collect_fn_decls(&program.items, &mut decls);
@@ -1127,7 +1354,7 @@ impl Checker {
                 }
                 let mut traits = Vec::new();
                 for bound in &param.bounds {
-                    if !is_known_trait(&bound.name) {
+                    if !self.is_known_trait(&bound.name) {
                         return Err(TypeError::new(
                             format!("неизвестный типаж `{}`", bound.name),
                             bound.span,
@@ -1151,6 +1378,16 @@ impl Checker {
                 return Err(TypeError::new(
                     "async-функции появятся вместе с рантаймом (M6)",
                     decl.span,
+                ));
+            }
+
+            if self.trait_method_names.contains(&decl.name.name) {
+                return Err(TypeError::new(
+                    format!(
+                        "имя функции `{}` конфликтует с методом типажа",
+                        decl.name.name
+                    ),
+                    decl.name.span,
                 ));
             }
 
@@ -1268,6 +1505,20 @@ impl Checker {
             .get(&var)
             .cloned()
             .unwrap_or_else(|| format!("t{}", var.0))
+    }
+
+    fn is_known_trait(&self, name: &str) -> bool {
+        is_builtin_trait(name) || self.traits.contains_key(name)
+    }
+
+    fn type_supports_trait(&self, ty: &Type, trait_name: &str) -> bool {
+        if self.traits.contains_key(trait_name) {
+            self.impls
+                .iter()
+                .any(|impl_def| impl_def.trait_name == trait_name && impl_def.ty == *ty)
+        } else {
+            builtin_type_supports_trait(ty, trait_name)
+        }
     }
 
     fn resolve(&self, ty: &Type) -> Type {
@@ -1557,7 +1808,7 @@ impl Checker {
                 }
                 ty => {
                     for trait_name in traits {
-                        if !type_supports_trait(&ty, trait_name) {
+                        if !self.type_supports_trait(&ty, trait_name) {
                             return Err(TypeError::new(
                                 format!("тип {ty} не реализует `{trait_name}`"),
                                 *span,
@@ -2492,6 +2743,40 @@ fn collect_fn_decls<'a>(items: &'a [Item], out: &mut Vec<&'a FnDecl>) {
     }
 }
 
+fn collect_trait_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::TraitDecl>) {
+    for item in items {
+        match item {
+            Item::Trait(decl) => out.push(decl),
+            Item::Mod(module) => collect_trait_decls(&module.items, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_impl_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::ImplDecl>) {
+    for item in items {
+        match item {
+            Item::Impl(decl) => out.push(decl),
+            Item::Mod(module) => collect_impl_decls(&module.items, out),
+            _ => {}
+        }
+    }
+}
+
+fn is_concrete_impl_type(ty: &Type) -> bool {
+    match ty {
+        Type::Int(IntWidth::I64)
+        | Type::Float
+        | Type::Bool
+        | Type::Str
+        | Type::Char
+        | Type::Bytes
+        | Type::Unit => true,
+        Type::Adt(_, args) if args.is_empty() => true,
+        _ => false,
+    }
+}
+
 fn subst_type(ty: &Type, map: &HashMap<TypeVar, Type>) -> Type {
     match ty {
         Type::Var(var) => map.get(var).cloned().unwrap_or(Type::Var(*var)),
@@ -2519,14 +2804,14 @@ fn subst_type(ty: &Type, map: &HashMap<TypeVar, Type>) -> Type {
     }
 }
 
-fn is_known_trait(name: &str) -> bool {
+fn is_builtin_trait(name: &str) -> bool {
     matches!(
         name,
         "Eq" | "Ord" | "Show" | "Add" | "Sub" | "Mul" | "Div" | "Index" | "Iter" | "Send" | "Sync"
     )
 }
 
-fn type_supports_trait(ty: &Type, trait_name: &str) -> bool {
+fn builtin_type_supports_trait(ty: &Type, trait_name: &str) -> bool {
     match trait_name {
         "Show" => !matches!(ty, Type::Function(_, _) | Type::Never),
         "Eq" => match ty {
@@ -2537,18 +2822,24 @@ fn type_supports_trait(ty: &Type, trait_name: &str) -> bool {
             | Type::Char
             | Type::Bytes
             | Type::Unit => true,
-            Type::List(inner) => type_supports_trait(inner, "Eq"),
-            Type::Tuple(items) => items.iter().all(|item| type_supports_trait(item, "Eq")),
+            Type::List(inner) => builtin_type_supports_trait(inner, "Eq"),
+            Type::Tuple(items) => items
+                .iter()
+                .all(|item| builtin_type_supports_trait(item, "Eq")),
             Type::Record { fields, .. } => fields
                 .iter()
-                .all(|(_, field)| type_supports_trait(field, "Eq")),
-            Type::Adt(_, args) => args.iter().all(|arg| type_supports_trait(arg, "Eq")),
+                .all(|(_, field)| builtin_type_supports_trait(field, "Eq")),
+            Type::Adt(_, args) => args
+                .iter()
+                .all(|arg| builtin_type_supports_trait(arg, "Eq")),
             _ => false,
         },
         "Ord" => match ty {
             Type::Int(_) | Type::Float | Type::Str | Type::Char => true,
-            Type::List(inner) => type_supports_trait(inner, "Ord"),
-            Type::Tuple(items) => items.iter().all(|item| type_supports_trait(item, "Ord")),
+            Type::List(inner) => builtin_type_supports_trait(inner, "Ord"),
+            Type::Tuple(items) => items
+                .iter()
+                .all(|item| builtin_type_supports_trait(item, "Ord")),
             _ => false,
         },
         "Add" => matches!(ty, Type::Int(_) | Type::Float | Type::Str | Type::List(_)),
@@ -2876,6 +3167,68 @@ mod tests {
              \x20 }\n\
              }",
         );
+    }
+
+    #[test]
+    fn checks_user_traits() {
+        expect_ok(
+            "trait Pretty[T] { fn pretty(x: T) -> Str }\n\
+             impl Pretty[Int] { fn pretty(x: Int) -> Str { \"int\" } }\n\
+             impl Pretty[Str] { fn pretty(x: Str) -> Str { \"str\" } }\n\
+             fn render[T: Pretty](value: T) -> Str { pretty(value) }\n\
+             fn main() {\n\
+             \x20 println(render(42))\n\
+             \x20 println(render(\"hi\"))\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn checks_user_trait_for_adt() {
+        expect_ok(
+            "trait Describe[T] { fn describe(x: T) -> Str }\n\
+             type Color = Red | Green\n\
+             impl Describe[Color] {\n\
+             \x20 fn describe(color: Color) -> Str {\n\
+             \x20   match color { Red => \"red\", Green => \"green\" }\n\
+             \x20 }\n\
+             }\n\
+             fn main() { println(describe(Red)) }",
+        );
+    }
+
+    #[test]
+    fn rejects_missing_user_impl() {
+        let error = check_src(
+            "trait Pretty[T] { fn pretty(x: T) -> Str }\n\
+             impl Pretty[Int] { fn pretty(x: Int) -> Str { \"int\" } }\n\
+             fn render[T: Pretty](value: T) -> Str { pretty(value) }\n\
+             fn main() { println(render(true)) }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("Pretty"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_missing_impl_method() {
+        let error = check_src(
+            "trait Pretty[T] { fn pretty(x: T) -> Str }\n\
+             impl Pretty[Int] { fn wrong(x: Int) -> Str { \"x\" } }\n\
+             fn main() { println(1) }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("отсутствует метод"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_impl_signature_mismatch() {
+        let error = check_src(
+            "trait Pretty[T] { fn pretty(x: T) -> Str }\n\
+             impl Pretty[Int] { fn pretty(x: Str) -> Str { \"x\" } }\n\
+             fn main() { println(1) }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("несовместимые типы"), "{error:?}");
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub struct Program {
 pub enum Item {
     Fn(FnDecl),
     Type(TypeDecl),
+    Trait(TraitDecl),
+    Impl(ImplDecl),
     Mod(ModDecl),
     Use(UseDecl),
 }
@@ -37,10 +39,37 @@ impl Item {
         match self {
             Item::Fn(item) => item.span,
             Item::Type(item) => item.span,
+            Item::Trait(item) => item.span,
+            Item::Impl(item) => item.span,
             Item::Mod(item) => item.span,
             Item::Use(item) => item.span,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitDecl {
+    pub is_pub: bool,
+    pub name: Ident,
+    pub params: Vec<Ident>,
+    pub methods: Vec<TraitMethodDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitMethodDecl {
+    pub name: Ident,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplDecl {
+    pub trait_name: Ident,
+    pub trait_args: Vec<TypeExpr>,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
