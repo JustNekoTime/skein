@@ -977,8 +977,8 @@ impl Interpreter {
             }
             Builtin::Range => {
                 expect_arity(name, &args, 2)?;
-                let end = args.remove(0);
                 let start = args.remove(0);
+                let end = args.remove(0);
                 let (Value::Int(start), Value::Int(end)) = (start, end) else {
                     return Err(RuntimeError::new("`range` ожидает два Int"));
                 };
@@ -1114,6 +1114,38 @@ impl Interpreter {
                         "assert_eq failed: {left} != {right}"
                     )))
                 }
+            }
+            Builtin::Eq => {
+                expect_arity(name, &args, 2)?;
+                let right = args.remove(0);
+                let left = args.remove(0);
+                Ok(Value::Bool(values_equal(&left, &right)))
+            }
+            Builtin::Compare => {
+                expect_arity(name, &args, 2)?;
+                let left = args.remove(0);
+                let right = args.remove(0);
+                let ordering = compare_values(&left, &right)
+                    .ok_or_else(|| RuntimeError::new("`compare`: несравнимые значения"))?;
+                let value = match ordering {
+                    Ordering::Less => -1,
+                    Ordering::Equal => 0,
+                    Ordering::Greater => 1,
+                };
+                Ok(Value::Int(value))
+            }
+            Builtin::Add | Builtin::Sub | Builtin::Mul | Builtin::Div => {
+                expect_arity(name, &args, 2)?;
+                let left = args.remove(0);
+                let right = args.remove(0);
+                let op = match builtin {
+                    Builtin::Add => BinOp::Add,
+                    Builtin::Sub => BinOp::Sub,
+                    Builtin::Mul => BinOp::Mul,
+                    Builtin::Div => BinOp::Div,
+                    _ => unreachable!(),
+                };
+                self.eval_binary_value(op, left, right)
             }
             Builtin::Min | Builtin::Max => {
                 expect_arity(name, &args, 2)?;
@@ -1547,6 +1579,12 @@ enum Builtin {
     Chars,
     Assert,
     AssertEq,
+    Eq,
+    Compare,
+    Add,
+    Sub,
+    Mul,
+    Div,
     Min,
     Max,
     Abs,
@@ -1580,6 +1618,12 @@ impl Builtin {
             Builtin::Chars => "chars",
             Builtin::Assert => "assert",
             Builtin::AssertEq => "assert_eq",
+            Builtin::Eq => "eq",
+            Builtin::Compare => "compare",
+            Builtin::Add => "add",
+            Builtin::Sub => "sub",
+            Builtin::Mul => "mul",
+            Builtin::Div => "div",
             Builtin::Min => "min",
             Builtin::Max => "max",
             Builtin::Abs => "abs",
@@ -1614,6 +1658,12 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("chars", Builtin::Chars),
     ("assert", Builtin::Assert),
     ("assert_eq", Builtin::AssertEq),
+    ("eq", Builtin::Eq),
+    ("compare", Builtin::Compare),
+    ("add", Builtin::Add),
+    ("sub", Builtin::Sub),
+    ("mul", Builtin::Mul),
+    ("div", Builtin::Div),
     ("min", Builtin::Min),
     ("max", Builtin::Max),
     ("abs", Builtin::Abs),
@@ -2124,6 +2174,24 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("bad"), "{error:?}");
+    }
+
+    #[test]
+    fn runs_generic_functions() {
+        let output = run_src(
+            "fn identity[T](x: T) -> T { x }\n\
+             fn max_of[T: Ord](a: T, b: T) -> T {\n\
+             \x20 if compare(a, b) > 0 { a } else { b }\n\
+             }\n\
+             fn double[T: Add](x: T) -> T { add(x, x) }\n\
+             fn main() {\n\
+             \x20 println(identity(42))\n\
+             \x20 println(max_of(3, 7))\n\
+             \x20 println(double(\"ab\"))\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "42\n7\nabab\n");
     }
 
     #[test]

@@ -210,6 +210,50 @@ impl Parser {
         self.expect(&TokenKind::Fn, "`fn`")?;
         let name = self.expect_ident("имя функции")?;
 
+        let mut type_params = Vec::new();
+        self.skip_newlines();
+        if self.eat(&TokenKind::LBracket).is_some() {
+            self.skip_newlines();
+            if !self.check(&TokenKind::RBracket) {
+                loop {
+                    let param_name = self.expect_ident("параметр типа")?;
+                    let mut bounds = Vec::new();
+                    if self.eat(&TokenKind::Colon).is_some() {
+                        loop {
+                            self.skip_newlines();
+                            bounds.push(self.expect_ident("trait в границе типа")?);
+                            self.skip_newlines();
+                            if self.eat(&TokenKind::Plus).is_none() {
+                                break;
+                            }
+                        }
+                    }
+                    let span = param_name.span.join(
+                        bounds
+                            .last()
+                            .map(|bound| bound.span)
+                            .unwrap_or(param_name.span),
+                    );
+                    type_params.push(TypeParam {
+                        name: param_name,
+                        bounds,
+                        span,
+                    });
+
+                    self.skip_newlines();
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    self.skip_newlines();
+                    if self.check(&TokenKind::RBracket) {
+                        break;
+                    }
+                }
+            }
+            self.expect(&TokenKind::RBracket, "`]` после параметров типа")?;
+        }
+
+        self.skip_newlines();
         self.expect(&TokenKind::LParen, "`(` после имени функции")?;
         self.skip_newlines();
 
@@ -255,6 +299,7 @@ impl Parser {
             is_pub,
             is_async,
             name,
+            type_params,
             params,
             ret,
             body,
@@ -1749,6 +1794,18 @@ mod tests {
             &stages[2],
             Expr::Call { args, .. } if matches!(&args[0], Expr::SectionLeft { op: BinOp::Mul, .. })
         ));
+    }
+
+    #[test]
+    fn parses_generic_functions() {
+        let program = parse_src("fn max_of[T: Ord, U](a: T, b: U) -> T { a }");
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("ожидалась функция");
+        };
+        assert_eq!(function.type_params.len(), 2);
+        assert_eq!(function.type_params[0].name.name, "T");
+        assert_eq!(function.type_params[0].bounds[0].name, "Ord");
+        assert!(function.type_params[1].bounds.is_empty());
     }
 
     #[test]

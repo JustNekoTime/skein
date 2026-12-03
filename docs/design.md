@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.6 (черновик)
+**Версия:** 0.7 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -240,6 +240,12 @@ fn add(x: Int, y: Int) -> Int {
   x + y
 }
 
+fn identity[T](x: T) -> T { x }
+
+fn max_of[T: Ord](a: T, b: T) -> T {
+  if compare(a, b) > 0 { a } else { b }
+}
+
 fn main() {
   let xs = [1, 2, 3]
   let mut total = 0
@@ -311,6 +317,11 @@ type Config = %{ name: Str }
 
 - Ограничения в сигнатурах по-прежнему пишутся как `T: Send` / `T: Sync`.
 - Ограничения: `fn contains[T: Eq](xs: [T], x: T) -> Bool`.
+- Generic-функции: `fn identity[T](x: T) -> T`, `fn max_of[T: Ord](a: T, b: T) -> T`.
+- Границы — только встроенные типажи: `Eq`, `Ord`, `Show`, `Add`, `Sub`,
+  `Mul`, `Div`, `Index`, `Iter`, `Send`, `Sync`. Пользовательские
+  `trait`/`impl` — позже; вызовы вроде `compare`, `add`, `eq`, `show`
+  проверяются солвером границ.
 - Числа: `i8/i16/i32/i64`, `u8/u16/u32/u64`, `Int = i64`, `Float = f64`.
   Ширина задаётся суффиксом (`42u8`, `1.5f64`) или контекстом; по умолчанию
   `i64`/`f64`.
@@ -420,7 +431,10 @@ item        = attribute* (fn_decl | type_decl | rel_decl | fact_decl
             | mod_decl | use_decl)
 attribute   = "@" ident
 
-fn_decl     = "pub"? "async"? "fn" ident "(" params? ")" ("->" type)? block
+fn_decl     = "pub"? "async"? "fn" ident type_params? "(" params? ")"
+              ("->" type)? block
+type_params = "[" type_param ("," type_param)* "]"
+type_param  = ident (":" ident ("+" ident)*)?
 params      = param ("," param)*
 param       = ident ":" type
 block       = "{" stmt* "}"
@@ -494,8 +508,11 @@ type        = ident ("[" type_args "]")?
 - **M2a реализовано:** HM-вывод, ADT/записи/алиасы, полиморфные builtin'ы,
   numeric suffixes, `pl check`. Пайплайны типизируются value-threaded:
   значение подаётся первым аргументом следующей ступени.
-- **M2b:** row-полиморфные стек-эффекты, generic-функции, типажи и
-  перегрузка `sum`/`abs`/`int`/`float` для всех числовых типов.
+- **M2b реализовано:** generic-функции с явными параметрами типа,
+  встроенные trait-границы (`Eq`, `Ord`, `Show`, `Add`, ...), rigid
+  type vars и солвер границ; методы `eq`, `compare`, `add`, `show`.
+- **M2c:** row-полиморфные стек-эффекты, открытые записи, пользовательские
+  `trait`/`impl` и перегрузка `sum`/`abs`/`int`/`float`.
 
 ### 5.3 Линейность и заимствование
 
@@ -655,7 +672,7 @@ pl/
     pl-lexer/    # готово: токены, spans, лексер
     pl-ast/      # готово: общие узлы AST
     pl-parser/   # готово: рекурсивный спуск, диагностики
-    pl-types/    # M2a: HM-вывод, ADT, записи, numeric suffixes
+    pl-types/    # M2a/M2b: HM, ADT, generics, trait-границы
     pl-cli/      # готово: lex / parse / check / run
     # планируется:
     pl-hir/      # desugar, resolution
@@ -759,7 +776,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.6 (`@send`/`@sync`, M1, M1.5, M2a).
+- [x] Дизайн-док v0.7 (`@send`/`@sync`, M1, M1.5, M2a, M2b).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -789,10 +806,22 @@ pl repl
 - Ограничения: нет исчерпывающности `match`, закрытые записи, нет
   row-полиморфизма и generic-функций.
 
-### M2b — Продвинутые типы
+### M2b — Generics + traits (готово)
+
+- Generic-функции с явными параметрами: `fn max_of[T: Ord](a: T, b: T) -> T`.
+- Встроенные trait-границы: `Eq`, `Ord`, `Show`, `Add`, `Sub`, `Mul`, `Div`.
+- Rigid type vars и солвер границ: нельзя специализировать `T`, нельзя
+  вызвать `compare` для типа без `Ord`.
+- Runtime-методы `eq`, `compare`, `add`, `sub`, `mul`, `div`, `show`.
+- 61 тест; пример `generics.pl`.
+- Ограничения: пользовательские `trait`/`impl` и row-полиморфные
+  стек-эффекты ещё не реализованы.
+
+### M2c — Row-эффекты и открытые записи
 
 - Row-полиморфные стек-эффекты для тацитных слов.
-- Generic-функции, пользовательские типажи, перегрузка числовых builtin'ов.
+- Открытые записи `%{name: Str, ..}` и row-переменные.
+- Пользовательские `trait`/`impl`, перегрузка числовых builtin'ов.
 - Модульная видимость типов.
 - Acceptance: ошибки стек-эффектов понятны; generic-код типизируется.
 
@@ -980,7 +1009,8 @@ fn main() -> Result[(), Error] {
 - [x] **M1:** tree-walking интерпретатор, `hello.pl` и `pipeline.pl`.
 - [x] **M1.5:** `for`/`while`, ADT-конструкторы, `Result`/`Option` + `?`.
 - [x] **M2a:** numeric suffixes, HM-вывод, ADT/записи/алиасы, `pl check`.
-- [ ] **M2b:** row-полиморфные стек-эффекты, generic-функции, типажи.
+- [x] **M2b:** generic-функции, встроенные trait-границы, солвер границ.
+- [ ] **M2c:** row-полиморфные стек-эффекты, открытые записи, `trait`/`impl`.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация до реализации M6.

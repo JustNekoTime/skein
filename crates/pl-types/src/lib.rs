@@ -175,6 +175,8 @@ impl fmt::Display for Type {
 struct Scheme {
     vars: Vec<TypeVar>,
     ty: Type,
+    /// Границы типажей: индекс переменной в `vars` и имена типажей.
+    bounds: Vec<(usize, Vec<String>)>,
 }
 
 impl Scheme {
@@ -182,6 +184,7 @@ impl Scheme {
         Self {
             vars: Vec::new(),
             ty,
+            bounds: Vec::new(),
         }
     }
 }
@@ -259,6 +262,8 @@ struct TypeDef {
 #[derive(Clone)]
 struct FunctionInfo {
     name: String,
+    type_vars: Vec<TypeVar>,
+    bounds: Vec<(usize, Vec<String>)>,
     params: Vec<Type>,
     ret: Type,
     span: Span,
@@ -275,6 +280,10 @@ struct Checker {
     current_return: Vec<Type>,
     functions: Vec<FunctionInfo>,
     resolving_types: HashSet<String>,
+    rigid: HashSet<TypeVar>,
+    var_bounds: HashMap<TypeVar, HashSet<String>>,
+    var_names: HashMap<TypeVar, String>,
+    constraints: Vec<(TypeVar, Vec<String>, Span)>,
 }
 
 impl Checker {
@@ -289,6 +298,10 @@ impl Checker {
             current_return: Vec::new(),
             functions: Vec::new(),
             resolving_types: HashSet::new(),
+            rigid: HashSet::new(),
+            var_bounds: HashMap::new(),
+            var_names: HashMap::new(),
+            constraints: Vec::new(),
         }
     }
 
@@ -299,6 +312,7 @@ impl Checker {
         self.install_constructors()?;
         self.collect_functions(program)?;
         self.check_functions()?;
+        self.solve_bounds()?;
         Ok(self.output())
     }
 
@@ -307,17 +321,108 @@ impl Checker {
             .functions
             .iter()
             .map(|function| {
+                let names: HashMap<TypeVar, String> = function
+                    .type_vars
+                    .iter()
+                    .zip(function.decl.type_params.iter())
+                    .map(|(var, param)| (*var, param.name.name.clone()))
+                    .collect();
                 let params = function
                     .params
                     .iter()
-                    .map(|ty| self.resolve(ty).to_string())
+                    .map(|ty| self.display_type(&self.resolve(ty), &names))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let ret = self.resolve(&function.ret);
-                (function.name.clone(), format!("({params}) -> {ret}"))
+                let ret = self.display_type(&self.resolve(&function.ret), &names);
+                let generics = if function.decl.type_params.is_empty() {
+                    String::new()
+                } else {
+                    let parts = function
+                        .decl
+                        .type_params
+                        .iter()
+                        .map(|param| {
+                            if param.bounds.is_empty() {
+                                param.name.name.clone()
+                            } else {
+                                format!(
+                                    "{}: {}",
+                                    param.name.name,
+                                    param
+                                        .bounds
+                                        .iter()
+                                        .map(|bound| bound.name.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(" + ")
+                                )
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("[{parts}]")
+                };
+                (
+                    function.name.clone(),
+                    format!("{generics}({params}) -> {ret}"),
+                )
             })
             .collect();
         CheckOutput { functions }
+    }
+
+    fn display_type(&self, ty: &Type, names: &HashMap<TypeVar, String>) -> String {
+        match ty {
+            Type::Var(var) => names
+                .get(var)
+                .cloned()
+                .unwrap_or_else(|| format!("t{}", var.0)),
+            Type::Int(width) => width.name().to_string(),
+            Type::Float => "Float".into(),
+            Type::Bool => "Bool".into(),
+            Type::Str => "Str".into(),
+            Type::Char => "Char".into(),
+            Type::Bytes => "Bytes".into(),
+            Type::Unit => "()".into(),
+            Type::Never => "Never".into(),
+            Type::List(inner) => format!("[{}]", self.display_type(inner, names)),
+            Type::Tuple(items) => format!(
+                "({})",
+                items
+                    .iter()
+                    .map(|item| self.display_type(item, names))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Type::Record(fields) => format!(
+                "%{{{}}}",
+                fields
+                    .iter()
+                    .map(|(name, ty)| format!("{name}: {}", self.display_type(ty, names)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Type::Function(args, result) => format!(
+                "({}) -> {}",
+                args.iter()
+                    .map(|arg| self.display_type(arg, names))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                self.display_type(result, names)
+            ),
+            Type::Adt(name, args) => {
+                if args.is_empty() {
+                    name.clone()
+                } else {
+                    format!(
+                        "{name}[{}]",
+                        args.iter()
+                            .map(|arg| self.display_type(arg, names))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -623,6 +728,7 @@ impl Checker {
                     Scheme {
                         vars: params.clone(),
                         ty,
+                        bounds: Vec::new(),
                     },
                 );
             }
@@ -655,8 +761,14 @@ impl Checker {
                 .collect::<Vec<_>>();
             Type::Function(args, Box::new(result))
         };
-        self.globals
-            .insert(name.to_string(), Scheme { vars: params, ty });
+        self.globals.insert(
+            name.to_string(),
+            Scheme {
+                vars: params,
+                ty,
+                bounds: Vec::new(),
+            },
+        );
     }
 
     fn install_builtins(&mut self) {
@@ -815,6 +927,61 @@ impl Checker {
         self.install_poly("type_of", 1, |_, vars| {
             Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Str))
         });
+
+        // Встроенные типажи: методы и границы.
+        self.install_poly("eq", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0]), Type::Var(vars[0])],
+                Box::new(Type::Bool),
+            )
+        });
+        self.set_bounds("eq", vec![(0, vec!["Eq"])]);
+
+        self.install_poly("compare", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0]), Type::Var(vars[0])],
+                Box::new(Type::Int(IntWidth::I64)),
+            )
+        });
+        self.set_bounds("compare", vec![(0, vec!["Ord"])]);
+
+        self.install_poly("add", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0]), Type::Var(vars[0])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.set_bounds("add", vec![(0, vec!["Add"])]);
+
+        self.install_poly("sub", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0]), Type::Var(vars[0])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.set_bounds("sub", vec![(0, vec!["Sub"])]);
+
+        self.install_poly("mul", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0]), Type::Var(vars[0])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.set_bounds("mul", vec![(0, vec!["Mul"])]);
+
+        self.install_poly("div", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0]), Type::Var(vars[0])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.set_bounds("div", vec![(0, vec!["Div"])]);
+
+        self.set_bounds("assert_eq", vec![(0, vec!["Eq"])]);
+        self.set_bounds("min", vec![(0, vec!["Ord"])]);
+        self.set_bounds("max", vec![(0, vec!["Ord"])]);
+        self.set_bounds("str", vec![(0, vec!["Show"])]);
+        self.set_bounds("show", vec![(0, vec!["Show"])]);
     }
 
     fn install_poly(
@@ -825,21 +992,81 @@ impl Checker {
     ) {
         let vars = (0..count).map(|_| self.fresh_var()).collect::<Vec<_>>();
         let ty = build(self, &vars);
-        self.globals.insert(name.to_string(), Scheme { vars, ty });
+        self.globals.insert(
+            name.to_string(),
+            Scheme {
+                vars,
+                ty,
+                bounds: Vec::new(),
+            },
+        );
+    }
+
+    fn set_bounds(&mut self, name: &str, bounds: Vec<(usize, Vec<&'static str>)>) {
+        if let Some(scheme) = self.globals.get_mut(name) {
+            scheme.bounds = bounds
+                .into_iter()
+                .map(|(index, traits)| {
+                    (
+                        index,
+                        traits.into_iter().map(str::to_string).collect::<Vec<_>>(),
+                    )
+                })
+                .collect();
+        }
     }
 
     fn collect_functions(&mut self, program: &Program) -> Result<(), TypeError> {
         let mut decls = Vec::new();
         collect_fn_decls(&program.items, &mut decls);
 
-        let empty_params = HashMap::new();
         for decl in decls {
+            let type_vars = decl
+                .type_params
+                .iter()
+                .map(|_| self.fresh_var())
+                .collect::<Vec<_>>();
+            let type_map: HashMap<String, TypeVar> = decl
+                .type_params
+                .iter()
+                .zip(type_vars.iter().copied())
+                .map(|(param, var)| (param.name.name.clone(), var))
+                .collect();
+            for (param, var) in decl.type_params.iter().zip(type_vars.iter()) {
+                self.var_names.insert(*var, param.name.name.clone());
+            }
+
+            if type_map.len() != decl.type_params.len() {
+                return Err(TypeError::new(
+                    "параметры типа должны иметь разные имена",
+                    decl.name.span,
+                ));
+            }
+
+            let mut bounds = Vec::new();
+            for (index, param) in decl.type_params.iter().enumerate() {
+                if param.bounds.is_empty() {
+                    continue;
+                }
+                let mut traits = Vec::new();
+                for bound in &param.bounds {
+                    if !is_known_trait(&bound.name) {
+                        return Err(TypeError::new(
+                            format!("неизвестный типаж `{}`", bound.name),
+                            bound.span,
+                        ));
+                    }
+                    traits.push(bound.name.clone());
+                }
+                bounds.push((index, traits));
+            }
+
             let mut params = Vec::new();
             for param in &decl.params {
-                params.push(self.resolve_type_expr(&param.ty, &empty_params)?);
+                params.push(self.resolve_type_expr(&param.ty, &type_map)?);
             }
             let ret = match &decl.ret {
-                Some(ty) => self.resolve_type_expr(ty, &empty_params)?,
+                Some(ty) => self.resolve_type_expr(ty, &type_map)?,
                 None => self.fresh(),
             };
 
@@ -850,10 +1077,16 @@ impl Checker {
                 ));
             }
 
-            let scheme = Scheme::mono(Type::Function(params.clone(), Box::new(ret.clone())));
+            let scheme = Scheme {
+                vars: type_vars.clone(),
+                ty: Type::Function(params.clone(), Box::new(ret.clone())),
+                bounds: bounds.clone(),
+            };
             self.globals.insert(decl.name.name.clone(), scheme);
             self.functions.push(FunctionInfo {
                 name: decl.name.name.clone(),
+                type_vars,
+                bounds,
                 params,
                 ret,
                 span: decl.span,
@@ -878,6 +1111,18 @@ impl Checker {
                 }
             }
 
+            for var in &function.type_vars {
+                self.rigid.insert(*var);
+            }
+            for (index, traits) in &function.bounds {
+                if let Some(var) = function.type_vars.get(*index) {
+                    self.var_bounds
+                        .entry(*var)
+                        .or_default()
+                        .extend(traits.iter().cloned());
+                }
+            }
+
             self.push_scope();
             for (param, ty) in function.decl.params.iter().zip(function.params.iter()) {
                 self.insert_local(param.name.name.clone(), Scheme::mono(ty.clone()));
@@ -892,6 +1137,9 @@ impl Checker {
 
             self.current_return.pop();
             self.pop_scope();
+            for var in &function.type_vars {
+                self.rigid.remove(var);
+            }
             result?;
         }
         Ok(())
@@ -936,6 +1184,13 @@ impl Checker {
 
     fn fresh(&mut self) -> Type {
         Type::Var(self.fresh_var())
+    }
+
+    fn var_label(&self, var: TypeVar) -> String {
+        self.var_names
+            .get(&var)
+            .cloned()
+            .unwrap_or_else(|| format!("t{}", var.0))
     }
 
     fn resolve(&self, ty: &Type) -> Type {
@@ -990,9 +1245,46 @@ impl Checker {
 
         match (&left, &right) {
             (Type::Never, _) | (_, Type::Never) => Ok(()),
-            (Type::Var(var), ty) | (ty, Type::Var(var)) => {
+            (Type::Var(a), Type::Var(b)) => {
+                if a == b {
+                    return Ok(());
+                }
+                if self.rigid.contains(a) && self.rigid.contains(b) {
+                    return Err(format!(
+                        "нельзя отождествить параметры типа {} и {}",
+                        self.var_label(*a),
+                        self.var_label(*b)
+                    ));
+                }
+                if self.rigid.contains(a) {
+                    self.subst.insert(*b, Type::Var(*a));
+                } else {
+                    self.subst.insert(*a, Type::Var(*b));
+                }
+                Ok(())
+            }
+            (Type::Var(var), ty) => {
+                if self.rigid.contains(var) {
+                    return Err(format!(
+                        "параметр типа {} нельзя специализировать до {ty}",
+                        self.var_label(*var)
+                    ));
+                }
                 if self.occurs(*var, ty) {
-                    return Err(format!("рекурсивный тип: t{} = {ty}", var.0));
+                    return Err(format!("рекурсивный тип: {} = {ty}", self.var_label(*var)));
+                }
+                self.subst.insert(*var, ty.clone());
+                Ok(())
+            }
+            (ty, Type::Var(var)) => {
+                if self.rigid.contains(var) {
+                    return Err(format!(
+                        "параметр типа {} нельзя специализировать до {ty}",
+                        self.var_label(*var)
+                    ));
+                }
+                if self.occurs(*var, ty) {
+                    return Err(format!("рекурсивный тип: {} = {ty}", self.var_label(*var)));
                 }
                 self.subst.insert(*var, ty.clone());
                 Ok(())
@@ -1058,6 +1350,12 @@ impl Checker {
         for var in &scheme.vars {
             map.insert(*var, self.fresh());
         }
+        for (index, traits) in &scheme.bounds {
+            if let Some(Type::Var(fresh)) = map.get(&scheme.vars[*index]) {
+                self.constraints
+                    .push((*fresh, traits.clone(), Span::default()));
+            }
+        }
         subst_type(&scheme.ty, &map)
     }
 
@@ -1069,7 +1367,43 @@ impl Checker {
         Scheme {
             vars,
             ty: self.resolve(ty),
+            bounds: Vec::new(),
         }
+    }
+
+    fn solve_bounds(&self) -> Result<(), TypeError> {
+        for (var, traits, span) in &self.constraints {
+            let resolved = self.resolve(&Type::Var(*var));
+            match resolved {
+                Type::Var(unresolved) => {
+                    let declared = self.var_bounds.get(&unresolved);
+                    for trait_name in traits {
+                        if !declared.is_some_and(|set| set.contains(trait_name)) {
+                            let name = self
+                                .var_names
+                                .get(&unresolved)
+                                .cloned()
+                                .unwrap_or_else(|| format!("t{}", unresolved.0));
+                            return Err(TypeError::new(
+                                format!("не удалось доказать границу `{trait_name}` для {name}"),
+                                *span,
+                            ));
+                        }
+                    }
+                }
+                ty => {
+                    for trait_name in traits {
+                        if !type_supports_trait(&ty, trait_name) {
+                            return Err(TypeError::new(
+                                format!("тип {ty} не реализует `{trait_name}`"),
+                                *span,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------------
@@ -1824,6 +2158,46 @@ fn subst_type(ty: &Type, map: &HashMap<TypeVar, Type>) -> Type {
     }
 }
 
+fn is_known_trait(name: &str) -> bool {
+    matches!(
+        name,
+        "Eq" | "Ord" | "Show" | "Add" | "Sub" | "Mul" | "Div" | "Index" | "Iter" | "Send" | "Sync"
+    )
+}
+
+fn type_supports_trait(ty: &Type, trait_name: &str) -> bool {
+    match trait_name {
+        "Show" => !matches!(ty, Type::Function(_, _) | Type::Never),
+        "Eq" => match ty {
+            Type::Int(_)
+            | Type::Float
+            | Type::Bool
+            | Type::Str
+            | Type::Char
+            | Type::Bytes
+            | Type::Unit => true,
+            Type::List(inner) => type_supports_trait(inner, "Eq"),
+            Type::Tuple(items) => items.iter().all(|item| type_supports_trait(item, "Eq")),
+            Type::Record(fields) => fields
+                .iter()
+                .all(|(_, field)| type_supports_trait(field, "Eq")),
+            Type::Adt(_, args) => args.iter().all(|arg| type_supports_trait(arg, "Eq")),
+            _ => false,
+        },
+        "Ord" => match ty {
+            Type::Int(_) | Type::Float | Type::Str | Type::Char => true,
+            Type::List(inner) => type_supports_trait(inner, "Ord"),
+            Type::Tuple(items) => items.iter().all(|item| type_supports_trait(item, "Ord")),
+            _ => false,
+        },
+        "Add" => matches!(ty, Type::Int(_) | Type::Float | Type::Str | Type::List(_)),
+        "Sub" | "Mul" | "Div" => matches!(ty, Type::Int(_) | Type::Float),
+        "Index" | "Iter" => matches!(ty, Type::List(_) | Type::Str | Type::Bytes),
+        "Send" | "Sync" => !matches!(ty, Type::Function(_, _) | Type::Never),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1995,5 +2369,73 @@ mod tests {
     fn rejects_if_branch_mismatch() {
         let error = check_src("fn main() { let x = if true { 1 } else { \"a\" } }").unwrap_err();
         assert!(error.message.contains("несовместимые типы"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_generic_identity_and_pair() {
+        expect_ok(
+            "fn identity[T](x: T) -> T { x }\n\
+             fn pair[A, B](a: A, b: B) -> (A, B) { (a, b) }\n\
+             fn main() {\n\
+             \x20 println(identity(42))\n\
+             \x20 println(identity(\"hi\"))\n\
+             \x20 println(pair(1, \"x\"))\n\
+             }",
+        );
+    }
+
+    #[test]
+    fn checks_trait_bounds() {
+        expect_ok(
+            "fn max_of[T: Ord](a: T, b: T) -> T {\n\
+             \x20 if compare(a, b) > 0 { a } else { b }\n\
+             }\n\
+             fn double[T: Add](x: T) -> T { add(x, x) }\n\
+             fn same[T: Eq](a: T, b: T) -> Bool { eq(a, b) }\n\
+             fn main() {\n\
+             \x20 println(max_of(1, 2))\n\
+             \x20 println(max_of(\"a\", \"b\"))\n\
+             \x20 println(double(21))\n\
+             \x20 println(double(\"ab\"))\n\
+             \x20 println(same(1, 1))\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_missing_trait_bound() {
+        let error = check_src(
+            "fn bad[T](x: T) -> Bool { compare(x, x) > 0 }\n\
+             fn main() { println(bad(1)) }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("Ord"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_unsupported_trait_impl() {
+        let error = check_src(
+            "fn max_of[T: Ord](a: T, b: T) -> T {\n\
+             \x20 if compare(a, b) > 0 { a } else { b }\n\
+             }\n\
+             fn main() { println(max_of(println, println)) }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не реализует"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_rigid_type_specialization() {
+        let error = check_src("fn bad[T](x: T) -> T { 1 }").unwrap_err();
+        assert!(
+            error.message.contains("параметр типа") || error.message.contains("несовместимые"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_trait() {
+        let error = check_src("fn f[T: Nope](x: T) -> T { x }").unwrap_err();
+        assert!(error.message.contains("неизвестный типаж"), "{error:?}");
     }
 }
