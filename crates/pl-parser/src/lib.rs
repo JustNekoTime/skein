@@ -1,0 +1,1806 @@
+//! Рекурсивный спуск для PL.
+//!
+//! Пока поддерживается ядро языка: функции, `let`, выражения, пайплайны,
+//! секции, лямбды, списки, записи, `match`, типы и модули. Логические
+//! объявления (`rel`, `fact`, `table`) появятся в M5.
+
+use pl_ast::*;
+use pl_lexer::{Span, Token, TokenKind};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseError {
+    pub message: String,
+    pub span: Span,
+}
+
+impl ParseError {
+    pub fn new(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            span,
+        }
+    }
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+pub fn parse(tokens: Vec<Token>) -> Result<Program, ParseError> {
+    Parser::new(tokens).parse_program()
+}
+
+pub fn parse_source(src: &str) -> Result<Program, ParseError> {
+    let tokens = pl_lexer::tokenize(src).map_err(|error| ParseError {
+        message: error.message,
+        span: error.span,
+    })?;
+    parse(tokens)
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    pos: usize,
+}
+
+impl Parser {
+    fn new(tokens: Vec<Token>) -> Self {
+        debug_assert!(!tokens.is_empty());
+        Self { tokens, pos: 0 }
+    }
+
+    // ------------------------------------------------------------------
+    // Токены
+    // ------------------------------------------------------------------
+
+    fn peek(&self) -> &TokenKind {
+        &self.tokens[self.pos].kind
+    }
+
+    fn peek_span(&self) -> Span {
+        self.tokens[self.pos].span
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<&TokenKind> {
+        self.tokens.get(self.pos + offset).map(|token| &token.kind)
+    }
+
+    fn peek_at_is(&self, offset: usize, kind: &TokenKind) -> bool {
+        self.peek_at(offset)
+            .is_some_and(|candidate| candidate.same_variant(kind))
+    }
+
+    fn check(&self, kind: &TokenKind) -> bool {
+        self.peek().same_variant(kind)
+    }
+
+    fn bump(&mut self) -> Token {
+        let token = self.tokens[self.pos].clone();
+        if !matches!(token.kind, TokenKind::Eof) {
+            self.pos += 1;
+        }
+        token
+    }
+
+    fn eat(&mut self, kind: &TokenKind) -> Option<Token> {
+        if self.check(kind) {
+            Some(self.bump())
+        } else {
+            None
+        }
+    }
+
+    fn expect(&mut self, kind: &TokenKind, what: &str) -> Result<Token, ParseError> {
+        if self.check(kind) {
+            Ok(self.bump())
+        } else {
+            Err(self.error(format!(
+                "ожидался {what}, получено {}",
+                self.peek().describe()
+            )))
+        }
+    }
+
+    fn expect_ident(&mut self, what: &str) -> Result<Ident, ParseError> {
+        let token = self.tokens[self.pos].clone();
+        match token.kind {
+            TokenKind::Ident(name) => {
+                self.bump();
+                Ok(Ident::new(name, token.span))
+            }
+            other => Err(ParseError::new(
+                format!("ожидался {what}, получено {}", other.describe()),
+                token.span,
+            )),
+        }
+    }
+
+    fn error(&self, message: impl Into<String>) -> ParseError {
+        ParseError::new(message, self.peek_span())
+    }
+
+    fn skip_newlines(&mut self) {
+        while matches!(self.peek(), TokenKind::Newline) {
+            self.bump();
+        }
+    }
+
+    fn skip_separators(&mut self) {
+        while matches!(self.peek(), TokenKind::Newline | TokenKind::Semicolon) {
+            self.bump();
+        }
+    }
+
+    fn is_ident(&self) -> bool {
+        matches!(self.peek(), TokenKind::Ident(_))
+    }
+
+    // ------------------------------------------------------------------
+    // Программа и объявления
+    // ------------------------------------------------------------------
+
+    fn parse_program(&mut self) -> Result<Program, ParseError> {
+        let start = self.peek_span().start;
+        let mut items = Vec::new();
+
+        loop {
+            self.skip_separators();
+            if self.check(&TokenKind::Eof) {
+                break;
+            }
+
+            items.push(self.parse_item()?);
+
+            if !self.check(&TokenKind::Eof)
+                && !matches!(self.peek(), TokenKind::Newline | TokenKind::Semicolon)
+            {
+                return Err(self.error("ожидался перевод строки или `;` между объявлениями"));
+            }
+        }
+
+        let end = self.peek_span().end;
+        Ok(Program {
+            items,
+            span: Span::new(start, end),
+        })
+    }
+
+    fn parse_item(&mut self) -> Result<Item, ParseError> {
+        let start = self.peek_span().start;
+        let is_pub = self.eat(&TokenKind::Pub).is_some();
+        if is_pub {
+            self.skip_newlines();
+        }
+
+        if self.eat(&TokenKind::Linear).is_some() {
+            if !self.check(&TokenKind::Type) {
+                return Err(self.error("`linear` допустим только перед `type`"));
+            }
+            return self.parse_type_decl(start, is_pub, true);
+        }
+
+        match self.peek() {
+            TokenKind::Fn => self.parse_fn(start, is_pub, false),
+            TokenKind::Async => {
+                self.bump();
+                self.skip_newlines();
+                if !self.check(&TokenKind::Fn) {
+                    return Err(self.error("`async` допустим только перед `fn`"));
+                }
+                self.parse_fn(start, is_pub, true)
+            }
+            TokenKind::Type => self.parse_type_decl(start, is_pub, false),
+            TokenKind::Mod => self.parse_mod(start, is_pub),
+            TokenKind::Use => self.parse_use(start),
+            TokenKind::Rel | TokenKind::Fact | TokenKind::Table => {
+                Err(self.error("логические объявления (`rel`/`fact`/`table`) появятся в M5"))
+            }
+            other => Err(self.error(format!(
+                "ожидалось объявление, получено {}",
+                other.describe()
+            ))),
+        }
+    }
+
+    fn parse_fn(&mut self, start: usize, is_pub: bool, is_async: bool) -> Result<Item, ParseError> {
+        self.expect(&TokenKind::Fn, "`fn`")?;
+        let name = self.expect_ident("имя функции")?;
+
+        self.expect(&TokenKind::LParen, "`(` после имени функции")?;
+        self.skip_newlines();
+
+        let mut params = Vec::new();
+        if !self.check(&TokenKind::RParen) {
+            loop {
+                let param_name = self.expect_ident("имя параметра")?;
+                self.expect(&TokenKind::Colon, "`:` после имени параметра")?;
+                self.skip_newlines();
+                let ty = self.parse_type()?;
+                let span = param_name.span.join(ty.span());
+                params.push(Param {
+                    name: param_name,
+                    ty,
+                    span,
+                });
+
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+                if self.check(&TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RParen, "`)` после параметров")?;
+        self.skip_newlines();
+
+        let ret = if self.eat(&TokenKind::Arrow).is_some() {
+            self.skip_newlines();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+
+        self.skip_newlines();
+        let body = self.parse_block()?;
+        let span = Span::new(start, body.span.end);
+
+        Ok(Item::Fn(FnDecl {
+            is_pub,
+            is_async,
+            name,
+            params,
+            ret,
+            body,
+            span,
+        }))
+    }
+
+    fn parse_type_decl(
+        &mut self,
+        start: usize,
+        is_pub: bool,
+        is_linear: bool,
+    ) -> Result<Item, ParseError> {
+        self.expect(&TokenKind::Type, "`type`")?;
+        let name = self.expect_ident("имя типа")?;
+
+        let mut params = Vec::new();
+        self.skip_newlines();
+        if self.eat(&TokenKind::LBracket).is_some() {
+            self.skip_newlines();
+            if !self.check(&TokenKind::RBracket) {
+                loop {
+                    params.push(self.expect_ident("параметр типа")?);
+                    self.skip_newlines();
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    self.skip_newlines();
+                    if self.check(&TokenKind::RBracket) {
+                        break;
+                    }
+                }
+            }
+            self.expect(&TokenKind::RBracket, "`]` после параметров типа")?;
+        }
+
+        self.skip_newlines();
+        self.expect(&TokenKind::Assign, "`=` в объявлении типа")?;
+        self.skip_newlines();
+        let value = self.parse_type()?;
+        let span = Span::new(start, value.span().end);
+
+        Ok(Item::Type(TypeDecl {
+            is_pub,
+            is_linear,
+            name,
+            params,
+            value,
+            span,
+        }))
+    }
+
+    fn parse_mod(&mut self, start: usize, is_pub: bool) -> Result<Item, ParseError> {
+        self.expect(&TokenKind::Mod, "`mod`")?;
+        let name = self.expect_ident("имя модуля")?;
+        self.skip_newlines();
+        self.expect(&TokenKind::LBrace, "`{` после имени модуля")?;
+
+        let mut items = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+            if self.check(&TokenKind::Eof) {
+                return Err(self.error("незавершённый модуль: ожидался `}`"));
+            }
+
+            items.push(self.parse_item()?);
+
+            if !self.check(&TokenKind::RBrace)
+                && !matches!(self.peek(), TokenKind::Newline | TokenKind::Semicolon)
+            {
+                return Err(self.error("ожидался перевод строки или `;` между объявлениями модуля"));
+            }
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}` в конце модуля")?;
+        Ok(Item::Mod(ModDecl {
+            is_pub,
+            name,
+            items,
+            span: Span::new(start, close.span.end),
+        }))
+    }
+
+    fn parse_use(&mut self, start: usize) -> Result<Item, ParseError> {
+        self.expect(&TokenKind::Use, "`use`")?;
+        let mut path = vec![self.expect_ident("путь импорта")?];
+        let mut glob = false;
+
+        loop {
+            if self.eat(&TokenKind::ColonColon).is_none() {
+                break;
+            }
+            if self.eat(&TokenKind::Star).is_some() {
+                glob = true;
+                break;
+            }
+            path.push(self.expect_ident("сегмент пути импорта")?);
+        }
+
+        let span = Span::new(start, self.peek_span().start);
+        Ok(Item::Use(UseDecl { path, glob, span }))
+    }
+
+    // ------------------------------------------------------------------
+    // Блоки и инструкции
+    // ------------------------------------------------------------------
+
+    fn parse_block(&mut self) -> Result<Block, ParseError> {
+        let open = self.expect(&TokenKind::LBrace, "`{`")?;
+        let mut stmts = Vec::new();
+
+        loop {
+            self.skip_separators();
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+            if self.check(&TokenKind::Eof) {
+                return Err(self.error("незавершённый блок: ожидался `}`"));
+            }
+
+            stmts.push(self.parse_stmt()?);
+
+            if self.check(&TokenKind::Eof) {
+                return Err(self.error("незавершённый блок: ожидался `}`"));
+            }
+
+            if !self.check(&TokenKind::RBrace)
+                && !matches!(self.peek(), TokenKind::Newline | TokenKind::Semicolon)
+            {
+                return Err(self.error("ожидался перевод строки, `;` или `}`"));
+            }
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}` в конце блока")?;
+        Ok(Block {
+            stmts,
+            span: Span::new(open.span.start, close.span.end),
+        })
+    }
+
+    fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
+        let start = self.peek_span().start;
+
+        if self.eat(&TokenKind::Let).is_some() {
+            let mutable = self.eat(&TokenKind::Mut).is_some();
+            let name = self.expect_ident("имя в `let`")?;
+            self.expect(&TokenKind::Assign, "`=` после имени в `let`")?;
+            self.skip_newlines();
+            let value = self.parse_expr()?;
+            let span = Span::new(start, value.span().end);
+            return Ok(Stmt::Let {
+                mutable,
+                name,
+                value,
+                span,
+            });
+        }
+
+        if self.eat(&TokenKind::Return).is_some() {
+            let value = if matches!(
+                self.peek(),
+                TokenKind::Newline | TokenKind::Semicolon | TokenKind::RBrace | TokenKind::Eof
+            ) {
+                None
+            } else {
+                Some(self.parse_expr()?)
+            };
+            let end = value
+                .as_ref()
+                .map(|expr| expr.span().end)
+                .unwrap_or(self.peek_span().start);
+            return Ok(Stmt::Return {
+                value,
+                span: Span::new(start, end),
+            });
+        }
+
+        if self.eat(&TokenKind::Break).is_some() {
+            return Ok(Stmt::Break {
+                span: Span::new(start, self.peek_span().start),
+            });
+        }
+
+        if self.eat(&TokenKind::Continue).is_some() {
+            return Ok(Stmt::Continue {
+                span: Span::new(start, self.peek_span().start),
+            });
+        }
+
+        let expr = self.parse_expr()?;
+
+        if self.eat(&TokenKind::Define).is_some() {
+            self.skip_newlines();
+            let value = self.parse_expr()?;
+            let span = Span::new(start, value.span().end);
+            return Ok(Stmt::Assign {
+                target: expr,
+                value,
+                span,
+            });
+        }
+
+        Ok(Stmt::Expr(expr))
+    }
+
+    // ------------------------------------------------------------------
+    // Выражения
+    // ------------------------------------------------------------------
+
+    fn parse_expr(&mut self) -> Result<Expr, ParseError> {
+        self.skip_newlines();
+        self.parse_pipeline()
+    }
+
+    fn parse_pipeline(&mut self) -> Result<Expr, ParseError> {
+        let first = self.parse_or()?;
+
+        // `|` может начинать новую строку, как в дизайн-доке.
+        // Если пайплайна нет, откатываемся, чтобы newline остался
+        // разделителем инструкций.
+        let save = self.pos;
+        self.skip_newlines();
+        if !self.check(&TokenKind::Pipe) {
+            self.pos = save;
+            return Ok(first);
+        }
+
+        let start = first.span().start;
+        let mut stages = vec![first];
+        loop {
+            self.bump(); // `|`
+            self.skip_newlines();
+            stages.push(self.parse_or()?);
+
+            let save = self.pos;
+            self.skip_newlines();
+            if !self.check(&TokenKind::Pipe) {
+                self.pos = save;
+                break;
+            }
+        }
+
+        let end = stages.last().unwrap().span().end;
+        Ok(Expr::Pipeline {
+            stages,
+            span: Span::new(start, end),
+        })
+    }
+
+    fn parse_or(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.parse_and()?;
+        loop {
+            let matched =
+                self.eat(&TokenKind::Or).is_some() || self.eat(&TokenKind::PipePipe).is_some();
+            if !matched {
+                break;
+            }
+            self.skip_newlines();
+            let rhs = self.parse_and()?;
+            let span = lhs.span().join(rhs.span());
+            lhs = Expr::Binary {
+                op: BinOp::Or,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                span,
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_and(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.parse_cmp()?;
+        loop {
+            let matched =
+                self.eat(&TokenKind::And).is_some() || self.eat(&TokenKind::AmpAmp).is_some();
+            if !matched {
+                break;
+            }
+            self.skip_newlines();
+            let rhs = self.parse_cmp()?;
+            let span = lhs.span().join(rhs.span());
+            lhs = Expr::Binary {
+                op: BinOp::And,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                span,
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_cmp(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.parse_add()?;
+        loop {
+            let op = match self.peek() {
+                TokenKind::EqEq => BinOp::Eq,
+                TokenKind::NotEq => BinOp::NotEq,
+                TokenKind::Lt => BinOp::Lt,
+                TokenKind::Gt => BinOp::Gt,
+                TokenKind::Le => BinOp::Le,
+                TokenKind::Ge => BinOp::Ge,
+                _ => break,
+            };
+            if self.peek_at_is(1, &TokenKind::RParen) {
+                break;
+            }
+            self.bump();
+            self.skip_newlines();
+            let rhs = self.parse_add()?;
+            let span = lhs.span().join(rhs.span());
+            lhs = Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                span,
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_add(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.parse_mul()?;
+        loop {
+            let op = match self.peek() {
+                TokenKind::Plus => BinOp::Add,
+                TokenKind::Minus => BinOp::Sub,
+                _ => break,
+            };
+            if self.peek_at_is(1, &TokenKind::RParen) {
+                break;
+            }
+            self.bump();
+            self.skip_newlines();
+            let rhs = self.parse_mul()?;
+            let span = lhs.span().join(rhs.span());
+            lhs = Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                span,
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_mul(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            let op = match self.peek() {
+                TokenKind::Star => BinOp::Mul,
+                TokenKind::Slash => BinOp::Div,
+                TokenKind::Percent => BinOp::Mod,
+                _ => break,
+            };
+            if self.peek_at_is(1, &TokenKind::RParen) {
+                break;
+            }
+            self.bump();
+            self.skip_newlines();
+            let rhs = self.parse_unary()?;
+            let span = lhs.span().join(rhs.span());
+            lhs = Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                span,
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Result<Expr, ParseError> {
+        let start = self.peek_span().start;
+
+        if self.eat(&TokenKind::Minus).is_some() {
+            self.skip_newlines();
+            let expr = self.parse_unary()?;
+            let end = expr.span().end;
+            return Ok(Expr::Unary {
+                op: UnOp::Neg,
+                expr: Box::new(expr),
+                span: Span::new(start, end),
+            });
+        }
+
+        if self.eat(&TokenKind::Not).is_some() {
+            self.skip_newlines();
+            let expr = self.parse_unary()?;
+            let end = expr.span().end;
+            return Ok(Expr::Unary {
+                op: UnOp::Not,
+                expr: Box::new(expr),
+                span: Span::new(start, end),
+            });
+        }
+
+        if self.eat(&TokenKind::Await).is_some() {
+            self.skip_newlines();
+            let expr = self.parse_unary()?;
+            let end = expr.span().end;
+            return Ok(Expr::Await {
+                expr: Box::new(expr),
+                span: Span::new(start, end),
+            });
+        }
+
+        if self.eat(&TokenKind::Spawn).is_some() {
+            self.skip_newlines();
+            let block = self.parse_block()?;
+            let end = block.span.end;
+            return Ok(Expr::Spawn {
+                block,
+                span: Span::new(start, end),
+            });
+        }
+
+        self.parse_application()
+    }
+
+    /// Применение в тацитном регистре: `where \odd`, `map \le_u32`.
+    /// Явные аргументы-слова отделяются пробелом и не требуют скобок.
+    fn parse_application(&mut self) -> Result<Expr, ParseError> {
+        let callee = self.parse_postfix()?;
+        if !self.check(&TokenKind::Backslash) {
+            return Ok(callee);
+        }
+
+        let mut args = Vec::new();
+        while self.check(&TokenKind::Backslash) {
+            args.push(self.parse_primary()?);
+        }
+        let span = callee.span().join(args.last().unwrap().span());
+        Ok(Expr::Call {
+            callee: Box::new(callee),
+            args,
+            span,
+        })
+    }
+
+    fn parse_postfix(&mut self) -> Result<Expr, ParseError> {
+        let mut expr = self.parse_primary()?;
+
+        loop {
+            if self.eat(&TokenKind::Question).is_some() {
+                let span = expr
+                    .span()
+                    .join(self.tokens[self.pos.saturating_sub(1)].span);
+                expr = Expr::Question {
+                    expr: Box::new(expr),
+                    span,
+                };
+                continue;
+            }
+
+            if self.eat(&TokenKind::Dot).is_some() {
+                let field = self.expect_ident("имя поля после `.`")?;
+                let span = expr.span().join(field.span);
+                expr = Expr::Field {
+                    base: Box::new(expr),
+                    field,
+                    span,
+                };
+                continue;
+            }
+
+            if self.check(&TokenKind::LParen) {
+                let (args, close) = self.parse_call_args()?;
+                let span = expr.span().join(close);
+                expr = Expr::Call {
+                    callee: Box::new(expr),
+                    args,
+                    span,
+                };
+                continue;
+            }
+
+            if self.check(&TokenKind::LBracket) {
+                let open = self.bump();
+                self.skip_newlines();
+                let index = self.parse_expr()?;
+                self.skip_newlines();
+                let close = self.expect(&TokenKind::RBracket, "`]` после индекса")?;
+                let span = Span::new(expr.span().start, close.span.end);
+                let _ = open;
+                expr = Expr::Index {
+                    base: Box::new(expr),
+                    index: Box::new(index),
+                    span,
+                };
+                continue;
+            }
+
+            break;
+        }
+
+        Ok(expr)
+    }
+
+    fn parse_call_args(&mut self) -> Result<(Vec<Expr>, Span), ParseError> {
+        self.expect(&TokenKind::LParen, "`(`")?;
+        self.skip_newlines();
+
+        let mut args = Vec::new();
+        if !self.check(&TokenKind::RParen) {
+            loop {
+                args.push(self.parse_argument()?);
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+                if self.check(&TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+
+        let close = self.expect(&TokenKind::RParen, "`)` после аргументов")?;
+        Ok((args, close.span))
+    }
+
+    /// Аргумент вызова может быть секцией: `map (2 *)`, `fold(0, + 1)`.
+    fn parse_argument(&mut self) -> Result<Expr, ParseError> {
+        self.skip_newlines();
+        let start = self.peek_span().start;
+
+        if let Some(op) = current_binop(self.peek()) {
+            if !self.peek_at_is(1, &TokenKind::RParen) {
+                let is_prefix_minus = matches!(self.peek(), TokenKind::Minus)
+                    && self.tokens[self.pos].span.end == self.tokens[self.pos + 1].span.start;
+                if !is_prefix_minus {
+                    self.bump();
+                    self.skip_newlines();
+                    let rhs = self.parse_expr()?;
+                    let span = Span::new(start, rhs.span().end);
+                    return Ok(Expr::SectionRight {
+                        op,
+                        rhs: Box::new(rhs),
+                        span,
+                    });
+                }
+            }
+        }
+
+        let expr = self.parse_expr()?;
+        if let Some(op) = current_binop(self.peek()) {
+            if self.peek_at_is(1, &TokenKind::RParen) {
+                let op_token = self.bump();
+                return Ok(Expr::SectionLeft {
+                    op,
+                    lhs: Box::new(expr),
+                    span: Span::new(start, op_token.span.end),
+                });
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr, ParseError> {
+        self.skip_newlines();
+        let token = self.tokens[self.pos].clone();
+
+        match token.kind {
+            TokenKind::Int(value) => {
+                self.bump();
+                Ok(Expr::Int {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::Float(value) => {
+                self.bump();
+                Ok(Expr::Float {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::Str(value) => {
+                self.bump();
+                Ok(Expr::Str {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::Char(value) => {
+                self.bump();
+                Ok(Expr::Char {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::Bytes(value) => {
+                self.bump();
+                Ok(Expr::Bytes {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::True | TokenKind::False => {
+                let value = matches!(token.kind, TokenKind::True);
+                self.bump();
+                Ok(Expr::Bool {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::Ident(name) => {
+                self.bump();
+                let ident = Ident::new(name, token.span);
+
+                if self.check(&TokenKind::Arrow) {
+                    self.bump();
+                    self.skip_newlines();
+                    let body = self.parse_expr()?;
+                    let span = Span::new(ident.span.start, body.span().end);
+                    return Ok(Expr::Lambda {
+                        params: vec![ident],
+                        body: Box::new(body),
+                        span,
+                    });
+                }
+
+                let mut segments = vec![ident];
+                while self.eat(&TokenKind::ColonColon).is_some() {
+                    segments.push(self.expect_ident("сегмент пути")?);
+                }
+
+                if segments.len() == 1 {
+                    Ok(Expr::Ident(segments.remove(0)))
+                } else {
+                    let span = segments
+                        .first()
+                        .unwrap()
+                        .span
+                        .join(segments.last().unwrap().span);
+                    Ok(Expr::Path { segments, span })
+                }
+            }
+            TokenKind::Backslash => {
+                self.bump();
+                let name = self.expect_ident("имя слова после `\\`")?;
+                let span = Span::new(token.span.start, name.span.end);
+                Ok(Expr::Quote { name, span })
+            }
+            TokenKind::LParen => self.parse_paren(),
+            TokenKind::LBracket => self.parse_list(),
+            TokenKind::PercentLBrace => self.parse_record(),
+            TokenKind::LBrace => {
+                let block = self.parse_block()?;
+                Ok(Expr::Block(block))
+            }
+            TokenKind::If => self.parse_if(),
+            TokenKind::Match => self.parse_match(),
+            other => Err(self.error(format!(
+                "ожидалось выражение, получено {}",
+                other.describe()
+            ))),
+        }
+    }
+
+    fn parse_paren(&mut self) -> Result<Expr, ParseError> {
+        let start = self.peek_span().start;
+
+        if self.lambda_ahead().is_some() {
+            self.expect(&TokenKind::LParen, "`(`")?;
+            self.skip_newlines();
+            let mut params = Vec::new();
+            if !self.check(&TokenKind::RParen) {
+                loop {
+                    params.push(self.expect_ident("параметр лямбды")?);
+                    self.skip_newlines();
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    self.skip_newlines();
+                    if self.check(&TokenKind::RParen) {
+                        break;
+                    }
+                }
+            }
+            self.expect(&TokenKind::RParen, "`)` после параметров лямбды")?;
+            self.expect(&TokenKind::Arrow, "`->` после параметров лямбды")?;
+            self.skip_newlines();
+            let body = self.parse_expr()?;
+            let span = Span::new(start, body.span().end);
+            return Ok(Expr::Lambda {
+                params,
+                body: Box::new(body),
+                span,
+            });
+        }
+
+        self.expect(&TokenKind::LParen, "`(`")?;
+        self.skip_newlines();
+
+        if self.check(&TokenKind::RParen) {
+            let close = self.bump();
+            return Ok(Expr::Unit {
+                span: Span::new(start, close.span.end),
+            });
+        }
+
+        // Правая секция: `(* 2)`.
+        if let Some(op) = current_binop(self.peek()) {
+            if !self.peek_at_is(1, &TokenKind::RParen) {
+                let is_prefix_minus = matches!(self.peek(), TokenKind::Minus)
+                    && self.tokens[self.pos].span.end == self.tokens[self.pos + 1].span.start;
+                if !is_prefix_minus {
+                    self.bump();
+                    self.skip_newlines();
+                    let rhs = self.parse_expr()?;
+                    let close = self.expect(&TokenKind::RParen, "`)` после секции")?;
+                    return Ok(Expr::SectionRight {
+                        op,
+                        rhs: Box::new(rhs),
+                        span: Span::new(start, close.span.end),
+                    });
+                }
+            }
+        }
+
+        let first = self.parse_expr()?;
+        self.skip_newlines();
+
+        if self.eat(&TokenKind::Comma).is_some() {
+            let mut items = vec![first];
+            self.skip_newlines();
+            if !self.check(&TokenKind::RParen) {
+                loop {
+                    items.push(self.parse_expr()?);
+                    self.skip_newlines();
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    self.skip_newlines();
+                    if self.check(&TokenKind::RParen) {
+                        break;
+                    }
+                }
+            }
+            let close = self.expect(&TokenKind::RParen, "`)` после кортежа")?;
+            return Ok(Expr::Tuple {
+                items,
+                span: Span::new(start, close.span.end),
+            });
+        }
+
+        // Левая секция: `(2 *)`.
+        if let Some(op) = current_binop(self.peek()) {
+            if self.peek_at_is(1, &TokenKind::RParen) {
+                self.bump();
+                let close = self.expect(&TokenKind::RParen, "`)` после секции")?;
+                return Ok(Expr::SectionLeft {
+                    op,
+                    lhs: Box::new(first),
+                    span: Span::new(start, close.span.end),
+                });
+            }
+        }
+
+        self.expect(&TokenKind::RParen, "`)`")?;
+        Ok(first)
+    }
+
+    fn lambda_ahead(&self) -> Option<usize> {
+        let mut index = self.pos;
+        if !self.token_at_is(index, &TokenKind::LParen) {
+            return None;
+        }
+        index += 1;
+        while self.token_at_is(index, &TokenKind::Newline) {
+            index += 1;
+        }
+
+        if self.token_at_is(index, &TokenKind::RParen) {
+            index += 1;
+            while self.token_at_is(index, &TokenKind::Newline) {
+                index += 1;
+            }
+            return self.token_at_is(index, &TokenKind::Arrow).then_some(index);
+        }
+
+        loop {
+            if !matches!(self.tokens.get(index), Some(token) if matches!(token.kind, TokenKind::Ident(_)))
+            {
+                return None;
+            }
+            index += 1;
+            while self.token_at_is(index, &TokenKind::Newline) {
+                index += 1;
+            }
+
+            if self.token_at_is(index, &TokenKind::Comma) {
+                index += 1;
+                while self.token_at_is(index, &TokenKind::Newline) {
+                    index += 1;
+                }
+                if self.token_at_is(index, &TokenKind::RParen) {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+
+        if !self.token_at_is(index, &TokenKind::RParen) {
+            return None;
+        }
+        index += 1;
+        while self.token_at_is(index, &TokenKind::Newline) {
+            index += 1;
+        }
+        self.token_at_is(index, &TokenKind::Arrow).then_some(index)
+    }
+
+    fn token_at_is(&self, index: usize, kind: &TokenKind) -> bool {
+        self.tokens
+            .get(index)
+            .is_some_and(|token| token.kind.same_variant(kind))
+    }
+
+    fn parse_list(&mut self) -> Result<Expr, ParseError> {
+        let open = self.expect(&TokenKind::LBracket, "`[`")?;
+        self.skip_newlines();
+
+        let mut items = Vec::new();
+        if !self.check(&TokenKind::RBracket) {
+            loop {
+                items.push(self.parse_expr()?);
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+                if self.check(&TokenKind::RBracket) {
+                    break;
+                }
+            }
+        }
+
+        let close = self.expect(&TokenKind::RBracket, "`]` в конце списка")?;
+        Ok(Expr::List {
+            items,
+            span: Span::new(open.span.start, close.span.end),
+        })
+    }
+
+    fn parse_record(&mut self) -> Result<Expr, ParseError> {
+        let open = self.expect(&TokenKind::PercentLBrace, "`%{`")?;
+        self.skip_newlines();
+
+        let mut fields = Vec::new();
+        if !self.check(&TokenKind::RBrace) {
+            loop {
+                let name = self.expect_ident("имя поля записи")?;
+                let value = if self.eat(&TokenKind::Colon).is_some() {
+                    self.skip_newlines();
+                    self.parse_expr()?
+                } else {
+                    Expr::Ident(name.clone())
+                };
+                fields.push((name, value));
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+                if self.check(&TokenKind::RBrace) {
+                    break;
+                }
+            }
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}` в конце записи")?;
+        Ok(Expr::Record {
+            fields,
+            span: Span::new(open.span.start, close.span.end),
+        })
+    }
+
+    fn parse_if(&mut self) -> Result<Expr, ParseError> {
+        let start = self.expect(&TokenKind::If, "`if`")?.span.start;
+        self.skip_newlines();
+        let cond = self.parse_expr()?;
+        self.skip_newlines();
+        let then_block = self.parse_block()?;
+
+        let else_branch = if self.eat(&TokenKind::Else).is_some() {
+            self.skip_newlines();
+            if self.check(&TokenKind::If) {
+                Some(Box::new(self.parse_if()?))
+            } else {
+                Some(Box::new(Expr::Block(self.parse_block()?)))
+            }
+        } else {
+            None
+        };
+
+        let end = else_branch
+            .as_ref()
+            .map(|expr| expr.span().end)
+            .unwrap_or(then_block.span.end);
+        Ok(Expr::If {
+            cond: Box::new(cond),
+            then_block,
+            else_branch,
+            span: Span::new(start, end),
+        })
+    }
+
+    fn parse_match(&mut self) -> Result<Expr, ParseError> {
+        let start = self.expect(&TokenKind::Match, "`match`")?.span.start;
+        self.skip_newlines();
+        let scrutinee = self.parse_expr()?;
+        self.skip_newlines();
+        self.expect(&TokenKind::LBrace, "`{` после `match`")?;
+
+        let mut arms = Vec::new();
+        loop {
+            self.skip_separators();
+            if self.check(&TokenKind::RBrace) {
+                break;
+            }
+
+            let pattern = self.parse_pattern()?;
+            self.skip_newlines();
+            let guard = if self.eat(&TokenKind::If).is_some() {
+                self.skip_newlines();
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
+
+            self.skip_newlines();
+            self.expect(&TokenKind::FatArrow, "`=>` в ветке `match`")?;
+            self.skip_newlines();
+            let body = self.parse_expr()?;
+            let span = pattern.span().join(body.span());
+            arms.push(MatchArm {
+                pattern,
+                guard,
+                body,
+                span,
+            });
+
+            self.skip_newlines();
+            let _ = self.eat(&TokenKind::Comma);
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}` в конце `match`")?;
+        Ok(Expr::Match {
+            scrutinee: Box::new(scrutinee),
+            arms,
+            span: Span::new(start, close.span.end),
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // Паттерны
+    // ------------------------------------------------------------------
+
+    fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
+        let first = self.parse_pattern_atom()?;
+        if !self.check(&TokenKind::Pipe) {
+            return Ok(first);
+        }
+
+        let mut pattern = first;
+        while self.eat(&TokenKind::Pipe).is_some() {
+            self.skip_newlines();
+            let right = self.parse_pattern_atom()?;
+            let span = pattern.span().join(right.span());
+            pattern = Pattern::Or {
+                left: Box::new(pattern),
+                right: Box::new(right),
+                span,
+            };
+        }
+        Ok(pattern)
+    }
+
+    fn parse_pattern_atom(&mut self) -> Result<Pattern, ParseError> {
+        let token = self.tokens[self.pos].clone();
+
+        match token.kind {
+            TokenKind::Ident(name) => {
+                self.bump();
+                if name == "_" {
+                    return Ok(Pattern::Wildcard { span: token.span });
+                }
+
+                let ident = Ident::new(name, token.span);
+                let mut path = vec![ident];
+                while self.eat(&TokenKind::ColonColon).is_some() {
+                    path.push(self.expect_ident("сегмент конструктора")?);
+                }
+
+                if self.eat(&TokenKind::LParen).is_some() {
+                    self.skip_newlines();
+                    let mut args = Vec::new();
+                    if !self.check(&TokenKind::RParen) {
+                        loop {
+                            args.push(self.parse_pattern()?);
+                            self.skip_newlines();
+                            if self.eat(&TokenKind::Comma).is_none() {
+                                break;
+                            }
+                            self.skip_newlines();
+                            if self.check(&TokenKind::RParen) {
+                                break;
+                            }
+                        }
+                    }
+                    let close =
+                        self.expect(&TokenKind::RParen, "`)` после аргументов конструктора")?;
+                    return Ok(Pattern::Constructor {
+                        path,
+                        args,
+                        span: Span::new(token.span.start, close.span.end),
+                    });
+                }
+
+                if path.len() == 1 {
+                    Ok(Pattern::Ident(path.remove(0)))
+                } else {
+                    let span = path.first().unwrap().span.join(path.last().unwrap().span);
+                    Ok(Pattern::Constructor {
+                        path,
+                        args: Vec::new(),
+                        span,
+                    })
+                }
+            }
+            TokenKind::Int(value) => {
+                self.bump();
+                Ok(Pattern::Literal {
+                    value: Literal::Int(value),
+                    span: token.span,
+                })
+            }
+            TokenKind::True | TokenKind::False => {
+                let value = matches!(token.kind, TokenKind::True);
+                self.bump();
+                Ok(Pattern::Literal {
+                    value: Literal::Bool(value),
+                    span: token.span,
+                })
+            }
+            TokenKind::Str(value) => {
+                self.bump();
+                Ok(Pattern::Literal {
+                    value: Literal::Str(value),
+                    span: token.span,
+                })
+            }
+            TokenKind::Char(value) => {
+                self.bump();
+                Ok(Pattern::Literal {
+                    value: Literal::Char(value),
+                    span: token.span,
+                })
+            }
+            TokenKind::LBracket => self.parse_list_pattern(),
+            TokenKind::PercentLBrace => self.parse_record_pattern(),
+            TokenKind::LParen => self.parse_tuple_pattern(),
+            other => Err(self.error(format!("ожидался паттерн, получено {}", other.describe()))),
+        }
+    }
+
+    fn parse_list_pattern(&mut self) -> Result<Pattern, ParseError> {
+        let open = self.expect(&TokenKind::LBracket, "`[`")?;
+        self.skip_newlines();
+
+        let mut items = Vec::new();
+        let mut rest = None;
+
+        loop {
+            self.skip_newlines();
+            if self.check(&TokenKind::RBracket) {
+                break;
+            }
+
+            if self.eat(&TokenKind::DotDot).is_some() {
+                self.skip_newlines();
+                if self.is_ident() {
+                    rest = Some(Box::new(Pattern::Ident(
+                        self.expect_ident("имя rest-паттерна")?,
+                    )));
+                } else {
+                    rest = Some(Box::new(Pattern::Wildcard {
+                        span: self.peek_span(),
+                    }));
+                }
+                self.skip_newlines();
+                break;
+            }
+
+            items.push(self.parse_pattern()?);
+            self.skip_newlines();
+
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+
+        let close = self.expect(&TokenKind::RBracket, "`]` в паттерне списка")?;
+        Ok(Pattern::List {
+            items,
+            rest,
+            span: Span::new(open.span.start, close.span.end),
+        })
+    }
+
+    fn parse_record_pattern(&mut self) -> Result<Pattern, ParseError> {
+        let open = self.expect(&TokenKind::PercentLBrace, "`%{`")?;
+        self.skip_newlines();
+
+        let mut fields = Vec::new();
+        if !self.check(&TokenKind::RBrace) {
+            loop {
+                let name = self.expect_ident("имя поля в паттерне")?;
+                let pattern = if self.eat(&TokenKind::Colon).is_some() {
+                    self.skip_newlines();
+                    Some(self.parse_pattern()?)
+                } else {
+                    None
+                };
+                fields.push((name, pattern));
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+                if self.check(&TokenKind::RBrace) {
+                    break;
+                }
+            }
+        }
+
+        let close = self.expect(&TokenKind::RBrace, "`}` в паттерне записи")?;
+        Ok(Pattern::Record {
+            fields,
+            span: Span::new(open.span.start, close.span.end),
+        })
+    }
+
+    fn parse_tuple_pattern(&mut self) -> Result<Pattern, ParseError> {
+        let open = self.expect(&TokenKind::LParen, "`(`")?;
+        self.skip_newlines();
+
+        let mut items = Vec::new();
+        let mut trailing_comma = false;
+
+        if !self.check(&TokenKind::RParen) {
+            loop {
+                items.push(self.parse_pattern()?);
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_some() {
+                    trailing_comma = true;
+                    self.skip_newlines();
+                    if self.check(&TokenKind::RParen) {
+                        break;
+                    }
+                } else {
+                    trailing_comma = false;
+                    break;
+                }
+            }
+        }
+
+        let close = self.expect(&TokenKind::RParen, "`)` в паттерне")?;
+
+        if items.len() == 1 && !trailing_comma {
+            Ok(items.remove(0))
+        } else {
+            Ok(Pattern::Tuple {
+                items,
+                span: Span::new(open.span.start, close.span.end),
+            })
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Типы
+    // ------------------------------------------------------------------
+
+    fn parse_type(&mut self) -> Result<TypeExpr, ParseError> {
+        self.skip_newlines();
+        let first = self.parse_type_ref()?;
+        if !self.check(&TokenKind::Pipe) {
+            return Ok(first);
+        }
+
+        let start = first.span().start;
+        let mut variants = vec![first];
+        while self.eat(&TokenKind::Pipe).is_some() {
+            self.skip_newlines();
+            variants.push(self.parse_type_ref()?);
+        }
+        let end = variants.last().unwrap().span().end;
+        Ok(TypeExpr::Sum {
+            variants,
+            span: Span::new(start, end),
+        })
+    }
+
+    fn parse_type_ref(&mut self) -> Result<TypeExpr, ParseError> {
+        let start = self.peek_span().start;
+        if self.eat(&TokenKind::Amp).is_some() {
+            let mutable = self.eat(&TokenKind::Mut).is_some();
+            self.skip_newlines();
+            let inner = self.parse_type_ref()?;
+            let end = inner.span().end;
+            return Ok(TypeExpr::Ref {
+                mutable,
+                inner: Box::new(inner),
+                span: Span::new(start, end),
+            });
+        }
+        self.parse_type_primary()
+    }
+
+    fn parse_type_primary(&mut self) -> Result<TypeExpr, ParseError> {
+        self.skip_newlines();
+        let token = self.tokens[self.pos].clone();
+
+        match token.kind {
+            TokenKind::LBracket => {
+                self.bump();
+                self.skip_newlines();
+                let inner = self.parse_type()?;
+                self.skip_newlines();
+                let close = self.expect(&TokenKind::RBracket, "`]` в типе списка")?;
+                Ok(TypeExpr::List {
+                    inner: Box::new(inner),
+                    span: Span::new(token.span.start, close.span.end),
+                })
+            }
+            TokenKind::PercentLBrace => {
+                self.bump();
+                self.skip_newlines();
+                let mut fields = Vec::new();
+                if !self.check(&TokenKind::RBrace) {
+                    loop {
+                        let name = self.expect_ident("имя поля типа")?;
+                        self.expect(&TokenKind::Colon, "`:` после имени поля")?;
+                        self.skip_newlines();
+                        let ty = self.parse_type()?;
+                        fields.push((name, ty));
+                        self.skip_newlines();
+                        if self.eat(&TokenKind::Comma).is_none() {
+                            break;
+                        }
+                        self.skip_newlines();
+                        if self.check(&TokenKind::RBrace) {
+                            break;
+                        }
+                    }
+                }
+                let close = self.expect(&TokenKind::RBrace, "`}` в типе записи")?;
+                Ok(TypeExpr::Record {
+                    fields,
+                    span: Span::new(token.span.start, close.span.end),
+                })
+            }
+            TokenKind::LParen => {
+                self.bump();
+                self.skip_newlines();
+                if self.check(&TokenKind::RParen) {
+                    let close = self.bump();
+                    return Ok(TypeExpr::Unit {
+                        span: Span::new(token.span.start, close.span.end),
+                    });
+                }
+
+                let mut items = vec![self.parse_type()?];
+                self.skip_newlines();
+                let mut tuple = false;
+                while self.eat(&TokenKind::Comma).is_some() {
+                    tuple = true;
+                    self.skip_newlines();
+                    if self.check(&TokenKind::RParen) {
+                        break;
+                    }
+                    items.push(self.parse_type()?);
+                    self.skip_newlines();
+                }
+                let close = self.expect(&TokenKind::RParen, "`)` в типе")?;
+
+                if items.len() == 1 && !tuple {
+                    Ok(items.remove(0))
+                } else {
+                    Ok(TypeExpr::Tuple {
+                        items,
+                        span: Span::new(token.span.start, close.span.end),
+                    })
+                }
+            }
+            TokenKind::Ident(name) => {
+                self.bump();
+                let mut path = vec![Ident::new(name, token.span)];
+                while self.eat(&TokenKind::ColonColon).is_some() {
+                    path.push(self.expect_ident("сегмент типа")?);
+                }
+
+                let mut args = Vec::new();
+                if self.eat(&TokenKind::LBracket).is_some() {
+                    self.skip_newlines();
+                    if !self.check(&TokenKind::RBracket) {
+                        loop {
+                            args.push(self.parse_type()?);
+                            self.skip_newlines();
+                            if self.eat(&TokenKind::Comma).is_none() {
+                                break;
+                            }
+                            self.skip_newlines();
+                            if self.check(&TokenKind::RBracket) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&TokenKind::RBracket, "`]` после аргументов типа")?;
+                } else if self.eat(&TokenKind::LParen).is_some() {
+                    // Вариант ADT: `Some(T)`.
+                    self.skip_newlines();
+                    if !self.check(&TokenKind::RParen) {
+                        loop {
+                            args.push(self.parse_type()?);
+                            self.skip_newlines();
+                            if self.eat(&TokenKind::Comma).is_none() {
+                                break;
+                            }
+                            self.skip_newlines();
+                            if self.check(&TokenKind::RParen) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect(&TokenKind::RParen, "`)` после аргументов варианта")?;
+                }
+
+                let span = path.first().unwrap().span.join(path.last().unwrap().span);
+                Ok(TypeExpr::Named { path, args, span })
+            }
+            other => Err(self.error(format!("ожидался тип, получено {}", other.describe()))),
+        }
+    }
+}
+
+fn current_binop(kind: &TokenKind) -> Option<BinOp> {
+    Some(match kind {
+        TokenKind::Plus => BinOp::Add,
+        TokenKind::Minus => BinOp::Sub,
+        TokenKind::Star => BinOp::Mul,
+        TokenKind::Slash => BinOp::Div,
+        TokenKind::Percent => BinOp::Mod,
+        TokenKind::EqEq => BinOp::Eq,
+        TokenKind::NotEq => BinOp::NotEq,
+        TokenKind::Lt => BinOp::Lt,
+        TokenKind::Gt => BinOp::Gt,
+        TokenKind::Le => BinOp::Le,
+        TokenKind::Ge => BinOp::Ge,
+        TokenKind::Amp => BinOp::BitAnd,
+        TokenKind::Shl => BinOp::Shl,
+        TokenKind::Shr => BinOp::Shr,
+        TokenKind::And => BinOp::And,
+        TokenKind::Or => BinOp::Or,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_src(src: &str) -> Program {
+        parse_source(src).unwrap_or_else(|error| panic!("parse error: {error:?}\n{src}"))
+    }
+
+    #[test]
+    fn parses_function_and_pipeline() {
+        let program = parse_src(
+            "fn main(args: [Str]) -> Result[(), Error] {\n\
+             \x20 let xs = [1, 2, 3]\n\
+             \x20 xs | map (2 *) | sum\n\
+             }",
+        );
+
+        assert_eq!(program.items.len(), 1);
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("ожидалась функция");
+        };
+        assert_eq!(function.name.name, "main");
+        assert_eq!(function.params.len(), 1);
+        assert!(function.ret.is_some());
+        assert_eq!(function.body.stmts.len(), 2);
+
+        let Stmt::Expr(Expr::Pipeline { stages, .. }) = &function.body.stmts[1] else {
+            panic!("ожидался пайплайн");
+        };
+        assert_eq!(stages.len(), 3);
+        assert!(matches!(&stages[1], Expr::Call { .. }));
+        assert!(matches!(
+            &stages[1],
+            Expr::Call { args, .. } if matches!(&args[0], Expr::SectionLeft { op: BinOp::Mul, .. })
+        ));
+    }
+
+    #[test]
+    fn parses_pipeline_across_newlines() {
+        let program = parse_src(
+            "fn total(xs: [Int]) -> Int {\n\
+             \x20 xs\n\
+             \x20   | where \\odd\n\
+             \x20   | map (2 *)\n\
+             \x20   | sum\n\
+             }",
+        );
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("ожидалась функция");
+        };
+        let Stmt::Expr(Expr::Pipeline { stages, .. }) = &function.body.stmts[0] else {
+            panic!("ожидался многострочный пайплайн");
+        };
+        assert_eq!(stages.len(), 4);
+    }
+
+    #[test]
+    fn parses_lambdas_and_sections() {
+        let program = parse_src(
+            "fn f() {\n\
+             \x20 xs | map (x -> x * 2) | where (2 *)\n\
+             }",
+        );
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("ожидалась функция");
+        };
+        let Stmt::Expr(Expr::Pipeline { stages, .. }) = &function.body.stmts[0] else {
+            panic!("ожидался пайплайн");
+        };
+        assert!(matches!(
+            &stages[1],
+            Expr::Call { args, .. } if matches!(&args[0], Expr::Lambda { .. })
+        ));
+        assert!(matches!(
+            &stages[2],
+            Expr::Call { args, .. } if matches!(&args[0], Expr::SectionLeft { op: BinOp::Mul, .. })
+        ));
+    }
+
+    #[test]
+    fn parses_match() {
+        let program = parse_src(
+            "fn classify(n: Int) -> Str {\n\
+             \x20 match n {\n\
+             \x20   0 => \"zero\"\n\
+             \x20   x if x < 0 => \"negative\"\n\
+             \x20   _ => \"positive\"\n\
+             \x20 }\n\
+             }",
+        );
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("ожидалась функция");
+        };
+        let Stmt::Expr(Expr::Match { arms, .. }) = &function.body.stmts[0] else {
+            panic!("ожидался match");
+        };
+        assert_eq!(arms.len(), 3);
+        assert!(arms[1].guard.is_some());
+        assert!(matches!(arms[2].pattern, Pattern::Wildcard { .. }));
+    }
+
+    #[test]
+    fn parses_adts_and_records() {
+        let program = parse_src(
+            "type Option[T] = None | Some(T)\n\
+             type Header = %{ magic: u32, version: u16 }\n\
+             linear type Transaction = %{ id: u64 }",
+        );
+        assert_eq!(program.items.len(), 3);
+
+        let Item::Type(option) = &program.items[0] else {
+            panic!("ожидался тип");
+        };
+        assert_eq!(option.params.len(), 1);
+        assert!(matches!(option.value, TypeExpr::Sum { .. }));
+
+        let Item::Type(header) = &program.items[1] else {
+            panic!("ожидался тип");
+        };
+        assert!(matches!(header.value, TypeExpr::Record { .. }));
+
+        let Item::Type(transaction) = &program.items[2] else {
+            panic!("ожидался тип");
+        };
+        assert!(transaction.is_linear);
+    }
+
+    #[test]
+    fn parses_records_and_lists() {
+        let program = parse_src(
+            "fn main() {\n\
+             \x20 let xs = [1, 2, 3]\n\
+             \x20 let h = %{ name: \"x\", age: 3 }\n\
+             \x20 xs[0]\n\
+             }",
+        );
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("ожидалась функция");
+        };
+        assert_eq!(function.body.stmts.len(), 3);
+        assert!(matches!(
+            &function.body.stmts[0],
+            Stmt::Let { value: Expr::List { items, .. }, .. } if items.len() == 3
+        ));
+        assert!(matches!(
+            &function.body.stmts[1],
+            Stmt::Let { value: Expr::Record { fields, .. }, .. } if fields.len() == 2
+        ));
+        assert!(matches!(
+            &function.body.stmts[2],
+            Stmt::Expr(Expr::Index { .. })
+        ));
+    }
+
+    #[test]
+    fn parses_modules_and_uses() {
+        let program = parse_src(
+            "mod elf {\n\
+             \x20 pub fn header() -> Header { %{ magic: 0 } }\n\
+             }\n\
+             use elf::header\n\
+             use elf::*",
+        );
+        assert_eq!(program.items.len(), 3);
+        assert!(matches!(program.items[0], Item::Mod(_)));
+        assert!(matches!(&program.items[1], Item::Use(use_decl) if !use_decl.glob));
+        assert!(matches!(&program.items[2], Item::Use(use_decl) if use_decl.glob));
+    }
+
+    #[test]
+    fn rejects_unclosed_block() {
+        let error = parse_source("fn main() { let x = 1").unwrap_err();
+        assert!(error.message.contains("незавершённый блок"));
+    }
+}

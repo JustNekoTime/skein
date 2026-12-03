@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pl-lexer",
+    "crates/pl-ast",
+    "crates/pl-parser",
+    "crates/pl-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+pl-lexer = { path = "crates/pl-lexer" }
+pl-ast = { path = "crates/pl-ast" }
+pl-parser = { path = "crates/pl-parser" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

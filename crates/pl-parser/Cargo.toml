@@ -1,0 +1,10 @@
+[package]
+name = "pl-parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pl-lexer.workspace = true
+pl-ast.workspace = true
