@@ -112,6 +112,8 @@ pub enum TypeExpr {
     },
     Record {
         fields: Vec<(Ident, TypeExpr)>,
+        open: bool,
+        tail: Option<Ident>,
         span: Span,
     },
     Tuple {

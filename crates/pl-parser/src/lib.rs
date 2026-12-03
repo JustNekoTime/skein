@@ -1588,8 +1588,23 @@ impl Parser {
                 self.bump();
                 self.skip_newlines();
                 let mut fields = Vec::new();
+                let mut open = false;
+                let mut tail = None;
                 if !self.check(&TokenKind::RBrace) {
                     loop {
+                        self.skip_newlines();
+                        if self.check(&TokenKind::RBrace) {
+                            break;
+                        }
+                        if self.eat(&TokenKind::DotDot).is_some() {
+                            open = true;
+                            self.skip_newlines();
+                            if self.is_ident() {
+                                tail = Some(self.expect_ident("row-переменная")?);
+                            }
+                            self.skip_newlines();
+                            break;
+                        }
                         let name = self.expect_ident("имя поля типа")?;
                         self.expect(&TokenKind::Colon, "`:` после имени поля")?;
                         self.skip_newlines();
@@ -1608,6 +1623,8 @@ impl Parser {
                 let close = self.expect(&TokenKind::RBrace, "`}` в типе записи")?;
                 Ok(TypeExpr::Record {
                     fields,
+                    open,
+                    tail,
                     span: Span::new(token.span.start, close.span.end),
                 })
             }
@@ -1794,6 +1811,19 @@ mod tests {
             &stages[2],
             Expr::Call { args, .. } if matches!(&args[0], Expr::SectionLeft { op: BinOp::Mul, .. })
         ));
+    }
+
+    #[test]
+    fn parses_open_record_types() {
+        let program = parse_src("fn name_of[R](r: %{name: Str, ..R}) -> Str { r.name }");
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("ожидалась функция");
+        };
+        let TypeExpr::Record { open, tail, .. } = &function.params[0].ty else {
+            panic!("ожидалась запись");
+        };
+        assert!(*open);
+        assert_eq!(tail.as_ref().unwrap().name, "R");
     }
 
     #[test]

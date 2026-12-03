@@ -9,7 +9,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use pl_ast::{BinOp, Block, Expr, FnDecl, Item, Literal, Pattern, Program, Stmt, TypeExpr, UnOp};
+use pl_ast::{
+    BinOp, Block, Expr, FnDecl, Item, Literal, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp,
+};
 use pl_lexer::{IntSuffix, Span};
 
 // ----------------------------------------------------------------------
@@ -72,7 +74,11 @@ pub enum Type {
     Never,
     List(Box<Type>),
     Tuple(Vec<Type>),
-    Record(Vec<(String, Type)>),
+    Record {
+        fields: Vec<(String, Type)>,
+        /// `Some(var)` — открытая запись с row-переменной.
+        tail: Option<TypeVar>,
+    },
     Function(Vec<Type>, Box<Type>),
     Adt(String, Vec<Type>),
 }
@@ -89,9 +95,12 @@ impl Type {
                     item.free_vars(out);
                 }
             }
-            Type::Record(fields) => {
+            Type::Record { fields, tail } => {
                 for (_, ty) in fields {
                     ty.free_vars(out);
+                }
+                if let Some(var) = tail {
+                    out.insert(*var);
                 }
             }
             Type::Function(args, result) => {
@@ -133,13 +142,19 @@ impl fmt::Display for Type {
                 }
                 write!(f, ")")
             }
-            Type::Record(fields) => {
+            Type::Record { fields, tail } => {
                 write!(f, "%{{")?;
                 for (index, (name, ty)) in fields.iter().enumerate() {
                     if index > 0 {
                         write!(f, ", ")?;
                     }
                     write!(f, "{name}: {ty}")?;
+                }
+                if let Some(tail) = tail {
+                    if !fields.is_empty() {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "..t{}", tail.0)?;
                 }
                 write!(f, "}}")
             }
@@ -240,7 +255,10 @@ enum TypeKind {
 enum TypeBody {
     Pending,
     Alias(Type),
-    Record(Vec<(String, Type)>),
+    Record {
+        fields: Vec<(String, Type)>,
+        tail: Option<TypeVar>,
+    },
     Adt(Vec<VariantDef>),
 }
 
@@ -257,6 +275,17 @@ struct TypeDef {
     kind: TypeKind,
     body: TypeBody,
     expr: Option<TypeExpr>,
+}
+
+#[derive(Default)]
+struct Coverage {
+    wildcard: bool,
+    bool_true: bool,
+    bool_false: bool,
+    variants: HashSet<String>,
+    list_empty: bool,
+    list_nonempty: bool,
+    list_any: bool,
 }
 
 #[derive(Clone)]
@@ -393,14 +422,20 @@ impl Checker {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Type::Record(fields) => format!(
-                "%{{{}}}",
-                fields
+            Type::Record { fields, tail } => {
+                let mut parts = fields
                     .iter()
                     .map(|(name, ty)| format!("{name}: {}", self.display_type(ty, names)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+                    .collect::<Vec<_>>();
+                if let Some(tail) = tail {
+                    let label = names
+                        .get(tail)
+                        .cloned()
+                        .unwrap_or_else(|| format!("t{}", tail.0));
+                    parts.push(format!("..{label}"));
+                }
+                format!("%{{{}}}", parts.join(", "))
+            }
             Type::Function(args, result) => format!(
                 "({}) -> {}",
                 args.iter()
@@ -495,7 +530,9 @@ impl Checker {
         match cached {
             TypeBody::Pending => {}
             TypeBody::Alias(ty) => return Ok(ty),
-            TypeBody::Record(fields) => return Ok(Type::Record(fields)),
+            TypeBody::Record { fields, tail } => {
+                return Ok(Type::Record { fields, tail });
+            }
             TypeBody::Adt(_) => {
                 return Ok(Type::Adt(
                     name.to_string(),
@@ -563,7 +600,10 @@ impl Checker {
                 )
             }
             TypeKind::Record => {
-                let TypeExpr::Record { fields, .. } = &expr else {
+                let TypeExpr::Record {
+                    fields, open, tail, ..
+                } = &expr
+                else {
                     self.resolving_types.remove(name);
                     return Err(TypeError::new("ожидалась запись", expr.span()));
                 };
@@ -571,8 +611,27 @@ impl Checker {
                 for (field, ty) in fields {
                     resolved.push((field.name.clone(), self.resolve_type_expr(ty, &param_map)?));
                 }
-                self.type_defs.get_mut(name).unwrap().body = TypeBody::Record(resolved.clone());
-                Type::Record(resolved)
+                let tail = if *open {
+                    match tail {
+                        Some(ident) => Some(*param_map.get(&ident.name).ok_or_else(|| {
+                            TypeError::new(
+                                format!("row-переменная `{}` не объявлена", ident.name),
+                                ident.span,
+                            )
+                        })?),
+                        None => Some(self.fresh_var()),
+                    }
+                } else {
+                    None
+                };
+                self.type_defs.get_mut(name).unwrap().body = TypeBody::Record {
+                    fields: resolved.clone(),
+                    tail,
+                };
+                Type::Record {
+                    fields: resolved,
+                    tail,
+                }
             }
             TypeKind::Alias => {
                 let ty = self.resolve_type_expr(&expr, &param_map)?;
@@ -670,12 +729,30 @@ impl Checker {
             TypeExpr::List { inner, .. } => {
                 Ok(Type::List(Box::new(self.resolve_type_expr(inner, params)?)))
             }
-            TypeExpr::Record { fields, .. } => {
+            TypeExpr::Record {
+                fields, open, tail, ..
+            } => {
                 let mut resolved = Vec::new();
                 for (name, ty) in fields {
                     resolved.push((name.name.clone(), self.resolve_type_expr(ty, params)?));
                 }
-                Ok(Type::Record(resolved))
+                let tail = if *open {
+                    match tail {
+                        Some(ident) => Some(*params.get(&ident.name).ok_or_else(|| {
+                            TypeError::new(
+                                format!("row-переменная `{}` не объявлена", ident.name),
+                                ident.span,
+                            )
+                        })?),
+                        None => Some(self.fresh_var()),
+                    }
+                } else {
+                    None
+                };
+                Ok(Type::Record {
+                    fields: resolved,
+                    tail,
+                })
             }
             TypeExpr::Tuple { items, .. } => {
                 let mut resolved = Vec::new();
@@ -1203,12 +1280,34 @@ impl Checker {
             Type::Tuple(items) => {
                 Type::Tuple(items.iter().map(|item| self.resolve(item)).collect())
             }
-            Type::Record(fields) => Type::Record(
-                fields
+            Type::Record { fields, tail } => {
+                let mut resolved: Vec<(String, Type)> = fields
                     .iter()
                     .map(|(name, ty)| (name.clone(), self.resolve(ty)))
-                    .collect(),
-            ),
+                    .collect();
+                let mut tail = *tail;
+                if let Some(var) = tail {
+                    match self.resolve(&Type::Var(var)) {
+                        Type::Record {
+                            fields: more,
+                            tail: more_tail,
+                        } => {
+                            for (name, ty) in more {
+                                if !resolved.iter().any(|(field, _)| field == &name) {
+                                    resolved.push((name, ty));
+                                }
+                            }
+                            tail = more_tail;
+                        }
+                        Type::Var(next) => tail = Some(next),
+                        _ => tail = Some(var),
+                    }
+                }
+                Type::Record {
+                    fields: resolved,
+                    tail,
+                }
+            }
             Type::Function(args, result) => Type::Function(
                 args.iter().map(|arg| self.resolve(arg)).collect(),
                 Box::new(self.resolve(result)),
@@ -1226,7 +1325,9 @@ impl Checker {
             Type::Var(other) => var == other,
             Type::List(inner) => self.occurs(var, &inner),
             Type::Tuple(items) => items.iter().any(|item| self.occurs(var, item)),
-            Type::Record(fields) => fields.iter().any(|(_, ty)| self.occurs(var, ty)),
+            Type::Record { fields, tail } => {
+                tail == Some(var) || fields.iter().any(|(_, ty)| self.occurs(var, ty))
+            }
             Type::Function(args, result) => {
                 args.iter().any(|arg| self.occurs(var, arg)) || self.occurs(var, &result)
             }
@@ -1306,18 +1407,16 @@ impl Checker {
                 }
                 Ok(())
             }
-            (Type::Record(a), Type::Record(b)) => {
-                if a.len() != b.len() {
-                    return Err(format!("разные записи: {left} и {right}"));
-                }
-                for (name, ty) in a {
-                    let Some((_, other)) = b.iter().find(|(field, _)| field == name) else {
-                        return Err(format!("в записи нет поля `{name}`"));
-                    };
-                    self.unify(ty, other)?;
-                }
-                Ok(())
-            }
+            (
+                Type::Record {
+                    fields: a_fields,
+                    tail: a_tail,
+                },
+                Type::Record {
+                    fields: b_fields,
+                    tail: b_tail,
+                },
+            ) => self.unify_records(a_fields, *a_tail, b_fields, *b_tail),
             (Type::Function(a_args, a_ret), Type::Function(b_args, b_ret)) => {
                 if a_args.len() != b_args.len() {
                     return Err(format!("разная арность функций: {left} и {right}"));
@@ -1337,6 +1436,71 @@ impl Checker {
                 Ok(())
             }
             _ => Err(format!("несовместимые типы: {left} и {right}")),
+        }
+    }
+
+    fn unify_records(
+        &mut self,
+        a_fields: &[(String, Type)],
+        a_tail: Option<TypeVar>,
+        b_fields: &[(String, Type)],
+        b_tail: Option<TypeVar>,
+    ) -> Result<(), String> {
+        for (name, ty) in a_fields {
+            if let Some((_, other)) = b_fields.iter().find(|(field, _)| field == name) {
+                self.unify(ty, other)?;
+            }
+        }
+
+        let extra_a: Vec<(String, Type)> = a_fields
+            .iter()
+            .filter(|(name, _)| !b_fields.iter().any(|(other, _)| other == name))
+            .cloned()
+            .collect();
+        let extra_b: Vec<(String, Type)> = b_fields
+            .iter()
+            .filter(|(name, _)| !a_fields.iter().any(|(other, _)| other == name))
+            .cloned()
+            .collect();
+
+        match (a_tail, b_tail) {
+            (None, None) => {
+                if extra_a.is_empty() && extra_b.is_empty() {
+                    Ok(())
+                } else {
+                    Err("несовместимые закрытые записи".into())
+                }
+            }
+            (Some(var), None) => {
+                if !extra_a.is_empty() {
+                    return Err("открытая запись не содержит поля закрытой".into());
+                }
+                self.unify(
+                    &Type::Var(var),
+                    &Type::Record {
+                        fields: extra_b,
+                        tail: None,
+                    },
+                )
+            }
+            (None, Some(var)) => {
+                if !extra_b.is_empty() {
+                    return Err("открытая запись не содержит поля закрытой".into());
+                }
+                self.unify(
+                    &Type::Var(var),
+                    &Type::Record {
+                        fields: extra_a,
+                        tail: None,
+                    },
+                )
+            }
+            (Some(a), Some(b)) => {
+                if !extra_a.is_empty() || !extra_b.is_empty() {
+                    return Err("пока нельзя объединить открытые записи с разными полями".into());
+                }
+                self.unify(&Type::Var(a), &Type::Var(b))
+            }
         }
     }
 
@@ -1573,7 +1737,10 @@ impl Checker {
                 for (name, value) in fields {
                     types.push((name.name.clone(), self.infer_expr(value)?));
                 }
-                Ok(Type::Record(types))
+                Ok(Type::Record {
+                    fields: types,
+                    tail: None,
+                })
             }
             Expr::Unary { op, expr, span } => {
                 let ty = self.infer_expr(expr)?;
@@ -1597,7 +1764,7 @@ impl Checker {
                 let base_ty = self.infer_expr(base)?;
                 let resolved = self.resolve(&base_ty);
                 match resolved {
-                    Type::Record(fields) => fields
+                    Type::Record { fields, .. } => fields
                         .into_iter()
                         .find(|(name, _)| name == &field.name)
                         .map(|(_, ty)| ty)
@@ -1727,6 +1894,7 @@ impl Checker {
                     }
                 }
 
+                self.check_match_exhaustive(&subject_ty, arms, *span)?;
                 Ok(result_ty.unwrap_or(Type::Never))
             }
             Expr::Block(block) => self.infer_block(block),
@@ -1826,6 +1994,190 @@ impl Checker {
         }
     }
 
+    fn check_match_exhaustive(
+        &self,
+        subject: &Type,
+        arms: &[MatchArm],
+        span: Span,
+    ) -> Result<(), TypeError> {
+        let resolved = self.resolve(subject);
+        if matches!(resolved, Type::Var(_) | Type::Never) {
+            return Ok(());
+        }
+
+        let mut coverage = Coverage::default();
+        for arm in arms {
+            if arm.guard.is_some() {
+                continue;
+            }
+            self.collect_coverage(&arm.pattern, &mut coverage);
+        }
+
+        if coverage.wildcard {
+            return Ok(());
+        }
+
+        match &resolved {
+            Type::Bool => {
+                let mut missing = Vec::new();
+                if !coverage.bool_true {
+                    missing.push("`true`");
+                }
+                if !coverage.bool_false {
+                    missing.push("`false`");
+                }
+                if missing.is_empty() {
+                    Ok(())
+                } else {
+                    Err(TypeError::new(
+                        format!("неисчерпывающий match: не хватает {}", missing.join(", ")),
+                        span,
+                    ))
+                }
+            }
+            Type::Adt(name, _) => {
+                let variants = self.adt_variant_names(name);
+                if variants.is_empty() {
+                    return Err(TypeError::new(
+                        "неисчерпывающий match: добавь `_` или ветку для всех вариантов",
+                        span,
+                    ));
+                }
+                let missing: Vec<_> = variants
+                    .into_iter()
+                    .filter(|variant| !coverage.variants.contains(variant))
+                    .collect();
+                if missing.is_empty() {
+                    Ok(())
+                } else {
+                    Err(TypeError::new(
+                        format!(
+                            "неисчерпывающий match: не хватает варианта {}",
+                            missing
+                                .iter()
+                                .map(|name| format!("`{name}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        span,
+                    ))
+                }
+            }
+            Type::List(_) => {
+                if coverage.list_any {
+                    return Ok(());
+                }
+                let mut missing = Vec::new();
+                if !coverage.list_empty {
+                    missing.push("`[]`");
+                }
+                if !coverage.list_nonempty {
+                    missing.push("непустого списка (`[h, ..t]`)");
+                }
+                if missing.is_empty() {
+                    Ok(())
+                } else {
+                    Err(TypeError::new(
+                        format!("неисчерпывающий match: не хватает {}", missing.join(", ")),
+                        span,
+                    ))
+                }
+            }
+            _ => Err(TypeError::new(
+                "неисчерпывающий match: добавь ветку `_`",
+                span,
+            )),
+        }
+    }
+
+    fn collect_coverage(&self, pattern: &Pattern, coverage: &mut Coverage) {
+        match pattern {
+            Pattern::Wildcard { .. } => coverage.wildcard = true,
+            Pattern::Ident(ident) => {
+                let uppercase = ident
+                    .name
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_uppercase());
+                if uppercase && self.lookup(&ident.name).is_some() {
+                    coverage.variants.insert(ident.name.clone());
+                } else {
+                    coverage.wildcard = true;
+                }
+            }
+            Pattern::Literal {
+                value: Literal::Bool(value),
+                ..
+            } => {
+                if *value {
+                    coverage.bool_true = true;
+                } else {
+                    coverage.bool_false = true;
+                }
+            }
+            Pattern::Literal { .. } => {}
+            Pattern::Constructor { path, args, .. } => {
+                if args.iter().all(|arg| self.is_irrefutable(arg)) {
+                    if let Some(name) = path.last() {
+                        coverage.variants.insert(name.name.clone());
+                    }
+                }
+            }
+            Pattern::List { items, rest, .. } => match rest {
+                Some(_) if items.is_empty() => coverage.list_any = true,
+                Some(_) if items.len() == 1 => coverage.list_nonempty = true,
+                Some(_) => {}
+                None if items.is_empty() => coverage.list_empty = true,
+                None => {}
+            },
+            Pattern::Or { left, right, .. } => {
+                self.collect_coverage(left, coverage);
+                self.collect_coverage(right, coverage);
+            }
+            Pattern::Tuple { .. } | Pattern::Record { .. } => {}
+        }
+    }
+
+    fn is_irrefutable(&self, pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Wildcard { .. } => true,
+            Pattern::Ident(ident) => {
+                let uppercase = ident
+                    .name
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_uppercase());
+                !(uppercase && self.lookup(&ident.name).is_some())
+            }
+            Pattern::Tuple { items, .. } => items.iter().all(|item| self.is_irrefutable(item)),
+            Pattern::Record { fields, .. } => fields.iter().all(|(_, pattern)| {
+                pattern
+                    .as_ref()
+                    .is_none_or(|pattern| self.is_irrefutable(pattern))
+            }),
+            Pattern::Or { left, right, .. } => {
+                self.is_irrefutable(left) || self.is_irrefutable(right)
+            }
+            _ => false,
+        }
+    }
+
+    fn adt_variant_names(&self, name: &str) -> Vec<String> {
+        if let Some(def) = self.type_defs.get(name) {
+            if let TypeBody::Adt(variants) = &def.body {
+                return variants
+                    .iter()
+                    .map(|variant| variant.name.clone())
+                    .collect();
+            }
+        }
+        match name {
+            "Option" => vec!["None".into(), "Some".into()],
+            "Result" => vec!["Ok".into(), "Err".into()],
+            _ => Vec::new(),
+        }
+    }
+
     fn infer_pattern(&mut self, pattern: &Pattern, expected: &Type) -> Result<(), TypeError> {
         match pattern {
             Pattern::Wildcard { .. } => Ok(()),
@@ -1904,15 +2256,20 @@ impl Checker {
             Pattern::Record { fields, span } => {
                 let resolved = self.resolve(expected);
                 let field_types = match resolved {
-                    Type::Record(fields) => fields,
+                    Type::Record { fields, .. } => fields,
                     Type::Var(_) => {
-                        // Пока не поддерживаем открытые записи: связываем с
-                        // записью из перечисленных полей.
                         let mut types = Vec::new();
                         for (name, _) in fields {
                             types.push((name.name.clone(), self.fresh()));
                         }
-                        self.unify_or(expected, &Type::Record(types.clone()), *span)?;
+                        self.unify_or(
+                            expected,
+                            &Type::Record {
+                                fields: types.clone(),
+                                tail: None,
+                            },
+                            *span,
+                        )?;
                         types
                     }
                     other => {
@@ -2140,12 +2497,16 @@ fn subst_type(ty: &Type, map: &HashMap<TypeVar, Type>) -> Type {
         Type::Var(var) => map.get(var).cloned().unwrap_or(Type::Var(*var)),
         Type::List(inner) => Type::List(Box::new(subst_type(inner, map))),
         Type::Tuple(items) => Type::Tuple(items.iter().map(|item| subst_type(item, map)).collect()),
-        Type::Record(fields) => Type::Record(
-            fields
+        Type::Record { fields, tail } => Type::Record {
+            fields: fields
                 .iter()
                 .map(|(name, ty)| (name.clone(), subst_type(ty, map)))
                 .collect(),
-        ),
+            tail: tail.map(|var| match map.get(&var) {
+                Some(Type::Var(next)) => *next,
+                _ => var,
+            }),
+        },
         Type::Function(args, result) => Type::Function(
             args.iter().map(|arg| subst_type(arg, map)).collect(),
             Box::new(subst_type(result, map)),
@@ -2178,7 +2539,7 @@ fn type_supports_trait(ty: &Type, trait_name: &str) -> bool {
             | Type::Unit => true,
             Type::List(inner) => type_supports_trait(inner, "Eq"),
             Type::Tuple(items) => items.iter().all(|item| type_supports_trait(item, "Eq")),
-            Type::Record(fields) => fields
+            Type::Record { fields, .. } => fields
                 .iter()
                 .all(|(_, field)| type_supports_trait(field, "Eq")),
             Type::Adt(_, args) => args.iter().all(|arg| type_supports_trait(arg, "Eq")),
@@ -2437,5 +2798,97 @@ mod tests {
     fn rejects_unknown_trait() {
         let error = check_src("fn f[T: Nope](x: T) -> T { x }").unwrap_err();
         assert!(error.message.contains("неизвестный типаж"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_open_records() {
+        let output = expect_ok(
+            "fn name_of[R](r: %{name: Str, ..R}) -> Str { r.name }\n\
+             fn main() {\n\
+             \x20 println(name_of(%{name: \"Ada\", age: 36}))\n\
+             \x20 println(name_of(%{name: \"Bob\"}))\n\
+             \x20 }",
+        );
+        assert!(
+            output.functions[0].1.contains("..R"),
+            "{:?}",
+            output.functions[0]
+        );
+    }
+
+    #[test]
+    fn rejects_open_record_missing_field() {
+        let error = check_src(
+            "fn name_of[R](r: %{name: Str, ..R}) -> Str { r.name }\n\
+             fn main() { println(name_of(%{age: 36})) }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("запис"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_non_exhaustive_option() {
+        let error = check_src(
+            "fn f(value: Option[Int]) -> Int {\n\
+             \x20 match value {\n\
+             \x20   Some(number) => number\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("неисчерпывающий"), "{error:?}");
+        assert!(error.message.contains("None"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_non_exhaustive_bool() {
+        let error = check_src(
+            "fn f(value: Bool) -> Int {\n\
+             \x20 match value {\n\
+             \x20   true => 1\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("false"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_non_exhaustive_list() {
+        let error = check_src(
+            "fn f(xs: [Int]) -> Int {\n\
+             \x20 match xs {\n\
+             \x20   [] => 0\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("непустого"), "{error:?}");
+    }
+
+    #[test]
+    fn accepts_exhaustive_list_match() {
+        expect_ok(
+            "fn f(xs: [Int]) -> Int {\n\
+             \x20 match xs {\n\
+             \x20   [] => 0\n\
+             \x20   [head, ..tail] => head\n\
+             \x20 }\n\
+             }",
+        );
+    }
+
+    #[test]
+    fn guards_do_not_make_match_exhaustive() {
+        let error = check_src(
+            "fn f(value: Bool) -> Int {\n\
+             \x20 match value {\n\
+             \x20   true if true => 1\n\
+             \x20   false => 0\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("true"), "{error:?}");
     }
 }
