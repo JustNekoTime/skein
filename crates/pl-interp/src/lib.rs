@@ -10,19 +10,34 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-use pl_ast::{BinOp, Block, Expr, Item, Literal, MatchArm, Pattern, Program, Stmt, UnOp};
+use pl_ast::{BinOp, Block, Expr, Item, Literal, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp};
 
 const MAX_CALL_DEPTH: usize = 512;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct RuntimeError {
     pub message: String,
+    early_return: Option<Value>,
+}
+
+impl fmt::Debug for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RuntimeError({})", self.message)
+    }
 }
 
 impl RuntimeError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            early_return: None,
+        }
+    }
+
+    fn early_return(value: Value) -> Self {
+        Self {
+            message: "ранний возврат из функции".into(),
+            early_return: Some(value),
         }
     }
 }
@@ -60,6 +75,11 @@ impl Interpreter {
         for (name, builtin) in BUILTINS {
             global.define(*name, Value::Builtin(*builtin));
         }
+        // Result/Option доступны без явных объявлений типов.
+        global.define("None", Value::Variant("None".into(), Vec::new()));
+        global.define("Some", constructor("Some", 1));
+        global.define("Ok", constructor("Ok", 1));
+        global.define("Err", constructor("Err", 1));
         Self {
             output: String::new(),
             global,
@@ -68,6 +88,7 @@ impl Interpreter {
     }
 
     pub fn run_program(&mut self, program: &Program, args: &[String]) -> Result<(), RuntimeError> {
+        define_constructors(&program.items, &self.global);
         define_functions(&program.items, &self.global);
 
         let main = self
@@ -92,7 +113,15 @@ impl Interpreter {
             }
         };
 
-        self.call_value(main, call_args)?;
+        let result = self.call_value(main, call_args)?;
+        if let Value::Variant(name, args) = &result {
+            if name == "Err" && args.len() == 1 {
+                return Err(RuntimeError::new(format!("main вернул Err: {}", args[0])));
+            }
+            if name == "None" {
+                return Err(RuntimeError::new("main вернул None"));
+            }
+        }
         Ok(())
     }
 
@@ -197,9 +226,7 @@ impl Interpreter {
                 };
                 Ok(Flow::Value(Value::Function(Rc::new(function))))
             }
-            Expr::Question { .. } => Err(RuntimeError::new(
-                "оператор `?` появится вместе с `Result` (M2/M3)",
-            )),
+            Expr::Question { expr, .. } => self.eval_question(expr, env),
             Expr::If {
                 cond,
                 then_block,
@@ -405,7 +432,7 @@ impl Interpreter {
 
         for arm in arms {
             let mut bindings = Vec::new();
-            if self.match_pattern(&arm.pattern, &value, &mut bindings)? {
+            if self.match_pattern(&arm.pattern, &value, &mut bindings, env)? {
                 let arm_env = env.child();
                 for (name, value) in bindings {
                     arm_env.define(name, value);
@@ -432,15 +459,66 @@ impl Interpreter {
         )))
     }
 
+    fn eval_question(&mut self, expr: &Expr, env: &Env) -> Eval {
+        let value = self.eval_value(expr, env)?;
+        match value {
+            Value::Variant(name, mut args) if name == "Ok" || name == "Some" => {
+                if args.len() != 1 {
+                    return Err(RuntimeError::new(format!(
+                        "`?`: {name} должен содержать одно значение"
+                    )));
+                }
+                Ok(Flow::Value(args.remove(0)))
+            }
+            Value::Variant(name, args) if name == "Err" => {
+                if args.len() != 1 {
+                    return Err(RuntimeError::new("`?`: Err должен содержать одну ошибку"));
+                }
+                Err(RuntimeError::early_return(Value::Variant(name, args)))
+            }
+            Value::Variant(name, args) if name == "None" && args.is_empty() => {
+                Err(RuntimeError::early_return(Value::Variant(name, args)))
+            }
+            other => Err(RuntimeError::new(format!(
+                "`?` применим только к Result или Option, получено {other}"
+            ))),
+        }
+    }
+
     fn match_pattern(
         &self,
         pattern: &Pattern,
         value: &Value,
         bindings: &mut Vec<(String, Value)>,
+        env: &Env,
     ) -> Result<bool, RuntimeError> {
         match pattern {
             Pattern::Wildcard { .. } => Ok(true),
             Pattern::Ident(ident) => {
+                // Nullary-конструкторы пишутся как `None`/`Red`, а не `None()`.
+                // Соглашение: имена конструкторов начинаются с заглавной буквы.
+                let uppercase = ident
+                    .name
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_uppercase());
+                if uppercase {
+                    if let Some(Value::Variant(name, _)) = env.get(&ident.name) {
+                        if name == ident.name {
+                            return Ok(matches!(
+                                value,
+                                Value::Variant(value_name, values)
+                                    if value_name == &name && values.is_empty()
+                            ));
+                        }
+                    }
+                    if let Some(Value::Constructor(constructor)) = env.get(&ident.name) {
+                        return Err(RuntimeError::new(format!(
+                            "конструктор `{}` требует {} аргументов",
+                            ident.name, constructor.arity
+                        )));
+                    }
+                }
                 bindings.push((ident.name.clone(), value.clone()));
                 Ok(true)
             }
@@ -455,7 +533,7 @@ impl Interpreter {
                     return Ok(false);
                 }
                 for (pattern, value) in items.iter().zip(list.iter()) {
-                    if !self.match_pattern(pattern, value, bindings)? {
+                    if !self.match_pattern(pattern, value, bindings, env)? {
                         return Ok(false);
                     }
                 }
@@ -469,9 +547,12 @@ impl Interpreter {
                             bindings.push((ident.name.clone(), Value::List(remaining.to_vec())));
                             Ok(true)
                         }
-                        other => {
-                            self.match_pattern(other, &Value::List(remaining.to_vec()), bindings)
-                        }
+                        other => self.match_pattern(
+                            other,
+                            &Value::List(remaining.to_vec()),
+                            bindings,
+                            env,
+                        ),
                     },
                 }
             }
@@ -483,7 +564,7 @@ impl Interpreter {
                     return Ok(false);
                 }
                 for (pattern, value) in items.iter().zip(tuple.iter()) {
-                    if !self.match_pattern(pattern, value, bindings)? {
+                    if !self.match_pattern(pattern, value, bindings, env)? {
                         return Ok(false);
                     }
                 }
@@ -501,7 +582,7 @@ impl Interpreter {
                     };
                     match pattern {
                         Some(pattern) => {
-                            if !self.match_pattern(pattern, field_value, bindings)? {
+                            if !self.match_pattern(pattern, field_value, bindings, env)? {
                                 return Ok(false);
                             }
                         }
@@ -514,16 +595,15 @@ impl Interpreter {
                 let Value::Variant(name, values) = value else {
                     return Ok(false);
                 };
-                let full = path
-                    .iter()
+                let variant_name = path
+                    .last()
                     .map(|segment| segment.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("::");
-                if &full != name || args.len() != values.len() {
+                    .unwrap_or_default();
+                if variant_name != name || args.len() != values.len() {
                     return Ok(false);
                 }
                 for (pattern, value) in args.iter().zip(values.iter()) {
-                    if !self.match_pattern(pattern, value, bindings)? {
+                    if !self.match_pattern(pattern, value, bindings, env)? {
                         return Ok(false);
                     }
                 }
@@ -531,11 +611,11 @@ impl Interpreter {
             }
             Pattern::Or { left, right, .. } => {
                 let checkpoint = bindings.len();
-                if self.match_pattern(left, value, bindings)? {
+                if self.match_pattern(left, value, bindings, env)? {
                     return Ok(true);
                 }
                 bindings.truncate(checkpoint);
-                self.match_pattern(right, value, bindings)
+                self.match_pattern(right, value, bindings, env)
             }
         }
     }
@@ -600,6 +680,61 @@ impl Interpreter {
             }
             Stmt::Break { .. } => Ok(Flow::Break),
             Stmt::Continue { .. } => Ok(Flow::Continue),
+            Stmt::While { cond, body, .. } => {
+                loop {
+                    match self.eval_value(cond, env)? {
+                        Value::Bool(true) => {}
+                        Value::Bool(false) => break,
+                        other => {
+                            return Err(RuntimeError::new(format!(
+                                "условие `while` должно быть Bool, получено {other}"
+                            )));
+                        }
+                    }
+
+                    let iteration = env.child();
+                    match self.eval_block(body, &iteration)? {
+                        Flow::Value(_) => {}
+                        Flow::Break => break,
+                        Flow::Continue => continue,
+                        Flow::Return(value) => return Ok(Flow::Return(value)),
+                    }
+                }
+                Ok(Flow::Value(Value::Unit))
+            }
+            Stmt::For {
+                name,
+                iterable,
+                body,
+                ..
+            } => {
+                let value = self.eval_value(iterable, env)?;
+                let items = match value {
+                    Value::List(items) | Value::Tuple(items) => items,
+                    Value::Str(text) => text.chars().map(Value::Char).collect(),
+                    Value::Bytes(bytes) => bytes
+                        .into_iter()
+                        .map(|byte| Value::Int(byte as i64))
+                        .collect(),
+                    other => {
+                        return Err(RuntimeError::new(format!(
+                            "`for` ожидает список, строку или Bytes, получено {other}"
+                        )));
+                    }
+                };
+
+                for item in items {
+                    let iteration = env.child();
+                    iteration.define(name.name.clone(), item);
+                    match self.eval_block(body, &iteration)? {
+                        Flow::Value(_) => {}
+                        Flow::Break => break,
+                        Flow::Continue => continue,
+                        Flow::Return(value) => return Ok(Flow::Return(value)),
+                    }
+                }
+                Ok(Flow::Value(Value::Unit))
+            }
         }
     }
 
@@ -612,6 +747,17 @@ impl Interpreter {
             Value::Function(function) => self.call_user(function, args),
             Value::Builtin(builtin) => self.call_builtin(builtin, args),
             Value::Section(section) => self.call_section(section, args),
+            Value::Constructor(constructor) => {
+                if args.len() != constructor.arity {
+                    return Err(RuntimeError::new(format!(
+                        "конструктор `{}` ожидает {} аргументов, получено {}",
+                        constructor.name,
+                        constructor.arity,
+                        args.len()
+                    )));
+                }
+                Ok(Value::Variant(constructor.name.clone(), args))
+            }
             other => Err(RuntimeError::new(format!(
                 "значение {other} не является функцией"
             ))),
@@ -638,7 +784,14 @@ impl Interpreter {
         self.call_depth += 1;
         let result = self.call_user_inner(&function, args);
         self.call_depth -= 1;
-        result
+
+        match result {
+            Ok(value) => Ok(value),
+            Err(mut error) => match error.early_return.take() {
+                Some(value) => Ok(value),
+                None => Err(error),
+            },
+        }
     }
 
     fn call_user_inner(
@@ -1239,7 +1392,7 @@ enum Value {
     Function(Rc<UserFunction>),
     Builtin(Builtin),
     Section(Rc<SectionValue>),
-    #[allow(dead_code)]
+    Constructor(Rc<Constructor>),
     Variant(String, Vec<Value>),
 }
 
@@ -1259,6 +1412,7 @@ impl Value {
             Value::Function(_) => "Function",
             Value::Builtin(_) => "Builtin",
             Value::Section(_) => "Section",
+            Value::Constructor(_) => "Constructor",
             Value::Variant(_, _) => "Variant",
         }
     }
@@ -1318,6 +1472,13 @@ impl fmt::Display for Value {
             Value::Function(function) => write!(f, "<fn {}>", function.name),
             Value::Builtin(builtin) => write!(f, "<builtin {}>", builtin.name()),
             Value::Section(_) => write!(f, "<section>"),
+            Value::Constructor(constructor) => {
+                write!(
+                    f,
+                    "<constructor {}/{}>",
+                    constructor.name, constructor.arity
+                )
+            }
             Value::Variant(name, values) => {
                 write!(f, "{name}(")?;
                 for (index, value) in values.iter().enumerate() {
@@ -1342,6 +1503,11 @@ struct UserFunction {
 enum FnBody {
     Expr(Expr),
     Block(Block),
+}
+
+struct Constructor {
+    name: String,
+    arity: usize,
 }
 
 #[derive(Clone)]
@@ -1467,6 +1633,40 @@ enum Flow {
 
 type Eval = Result<Flow, RuntimeError>;
 
+fn constructor(name: &str, arity: usize) -> Value {
+    Value::Constructor(Rc::new(Constructor {
+        name: name.to_string(),
+        arity,
+    }))
+}
+
+fn define_constructors(items: &[Item], global: &Env) {
+    for item in items {
+        match item {
+            Item::Type(decl) => {
+                let TypeExpr::Sum { variants, .. } = &decl.value else {
+                    continue;
+                };
+                for variant in variants {
+                    let TypeExpr::Named { path, args, .. } = variant else {
+                        continue;
+                    };
+                    let Some(name) = path.last().map(|segment| segment.name.clone()) else {
+                        continue;
+                    };
+                    if args.is_empty() {
+                        global.define(name.clone(), Value::Variant(name, Vec::new()));
+                    } else {
+                        global.define(name.clone(), constructor(&name, args.len()));
+                    }
+                }
+            }
+            Item::Mod(module) => define_constructors(&module.items, global),
+            Item::Use(_) | Item::Fn(_) => {}
+        }
+    }
+}
+
 fn define_functions(items: &[Item], global: &Env) {
     for item in items {
         match item {
@@ -1572,6 +1772,9 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         }
         (Value::Function(a), Value::Function(b)) => Rc::ptr_eq(a, b),
         (Value::Builtin(a), Value::Builtin(b)) => a == b,
+        (Value::Constructor(a), Value::Constructor(b)) => {
+            Rc::ptr_eq(a, b) || (a.name == b.name && a.arity == b.arity)
+        }
         (Value::Variant(name_a, args_a), Value::Variant(name_b, args_b)) => {
             name_a == name_b
                 && args_a.len() == args_b.len()
@@ -1776,6 +1979,151 @@ mod tests {
         .unwrap();
         let output = run(&program, &["a".into(), "b".into()]).unwrap();
         assert_eq!(output, "2\n");
+    }
+
+    #[test]
+    fn runs_for_and_while() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let mut total = 0\n\
+             \x20 for x in [1, 2, 3, 4] {\n\
+             \x20   total := total + x\n\
+             \x20 }\n\
+             \x20 println(total)\n\
+             \x20 let mut n = 2\n\
+             \x20 while n > 0 {\n\
+             \x20   println(n)\n\
+             \x20   n := n - 1\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "10\n2\n1\n");
+    }
+
+    #[test]
+    fn runs_break_and_continue() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 for x in [1, 2, 3, 4] {\n\
+             \x20   if x == 2 { continue }\n\
+             \x20   if x == 4 { break }\n\
+             \x20   println(x)\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "1\n3\n");
+    }
+
+    #[test]
+    fn runs_adts_and_constructors() {
+        let output = run_src(
+            "type Shape = Circle(Int) | Rect(Int, Int)\n\
+             fn area(shape: Shape) -> Int {\n\
+             \x20 match shape {\n\
+             \x20   Circle(r) => 3 * r * r\n\
+             \x20   Rect(w, h) => w * h\n\
+             \x20 }\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(area(Circle(2)))\n\
+             \x20 println(area(Rect(3, 4)))\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "12\n12\n");
+    }
+
+    #[test]
+    fn runs_nullary_constructors() {
+        let output = run_src(
+            "type Color = Red | Green\n\
+             fn main() {\n\
+             \x20 let color = Red\n\
+             \x20 match color {\n\
+             \x20   Red => println(\"red\")\n\
+             \x20   Green => println(\"green\")\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "red\n");
+    }
+
+    #[test]
+    fn question_propagates_result() {
+        let output = run_src(
+            "type Result[T, E] = Ok(T) | Err(E)\n\
+             fn parse(n: Int) -> Result[Int, Str] {\n\
+             \x20 if n < 0 { Err(\"negative\") } else { Ok(n) }\n\
+             }\n\
+             fn doubled(n: Int) -> Result[Int, Str] {\n\
+             \x20 let x = parse(n)?\n\
+             \x20 Ok(x * 2)\n\
+             }\n\
+             fn main() {\n\
+             \x20 match doubled(5) {\n\
+             \x20   Ok(value) => println(value)\n\
+             \x20   Err(error) => println(\"error: {error}\")\n\
+             \x20 }\n\
+             \x20 match doubled(-1) {\n\
+             \x20   Ok(value) => println(value)\n\
+             \x20   Err(error) => println(\"error: {error}\")\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "10\nerror: negative\n");
+    }
+
+    #[test]
+    fn question_propagates_option() {
+        let output = run_src(
+            "type Option[T] = None | Some(T)\n\
+             fn find(xs: [Int], target: Int) -> Option[Int] {\n\
+             \x20 for x in xs {\n\
+             \x20   if x == target { return Some(x) }\n\
+             \x20 }\n\
+             \x20 None\n\
+             }\n\
+             fn main() {\n\
+             \x20 match find([1, 2, 3], 2) {\n\
+             \x20   Some(value) => println(value)\n\
+             \x20   None => println(\"not found\")\n\
+             \x20 }\n\
+             \x20 match find([1, 2, 3], 9) {\n\
+             \x20   Some(value) => println(value)\n\
+             \x20   None => println(\"not found\")\n\
+             \x20 }\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "2\nnot found\n");
+    }
+
+    #[test]
+    fn question_on_builtin_result() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let value = Ok(7)?\n\
+             \x20 println(value)\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "7\n");
+    }
+
+    #[test]
+    fn question_returns_err_from_main() {
+        let error = run_src(
+            "fn main() {\n\
+             \x20 let value = Err(\"bad\")?\n\
+             \x20 println(value)\n\
+             }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("bad"), "{error:?}");
     }
 
     #[test]

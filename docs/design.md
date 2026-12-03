@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.4 (черновик)
+**Версия:** 0.5 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -289,6 +289,8 @@ type Expr =
 ```
 
 - ADT — номинальные, с параметрами.
+- Конструкторы пишутся с заглавной буквы (`Some`, `Ok`, `Red`);
+  nullary-конструктор в паттерне — просто `None` или `Red`, без скобок.
 - Записи — структурные; literals `%{...}`.
 - Алиасы: `type Name = ...`.
 - Дженерики: `[T]`.
@@ -427,12 +429,15 @@ stmt        = let_stmt | assign_stmt | expr | if_expr
             | while_stmt | for_stmt | return_stmt
 let_stmt    = "let" "mut"? ident "=" expr
 assign_stmt = ident ":=" expr
+while_stmt  = "while" expr block
+for_stmt    = "for" ident "in" expr block
+return_stmt = "return" expr?
 
 expr        = pipeline
 pipeline    = infix ("|" infix)*
 infix       = unary (binop unary)*
-unary       = ("-" | "not") unary | postfix
-postfix     = primary ("?" | "." ident | "(" args? ")")*
+unary       = ("-" | "not" | "await") unary | "spawn" block | postfix
+postfix     = primary ("?" | "." ident | "(" args? ")" | "[" expr "]")*
 primary     = literal | ident | "\\" ident | "(" expr ")"
             | "[" list "]" | "%{" record "}" | "{" block "}"
             | "match" expr "{" arms "}" | "if" expr block ("else" block)?
@@ -749,7 +754,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.4 (`@send`/`@sync`, M1).
+- [x] Дизайн-док v0.5 (`@send`/`@sync`, M1, M1.5).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -762,6 +767,14 @@ pl repl
 - Acceptance: `hello world`, пайплайны, факториал, match на списках.
 - Реализовано: `crates/pl-interp`, 27 тестов, `hello.pl` и `pipeline.pl`
   выполняются.
+
+### M1.5 — Языковые удобства (готово)
+
+- `for`, `while`, `break`, `continue`.
+- ADT-конструкторы из `type`-объявлений; nullary-конструкторы
+  (`None`, `Red`) и pattern matching.
+- `Result`/`Option` и оператор `?` с ранним возвратом из функции.
+- 36 тестов; примеры `loops.pl`, `adt.pl`, `result.pl`, `option.pl`.
 
 ### M2 — Типы
 
@@ -952,6 +965,7 @@ fn main() -> Result[(), Error] {
 ## 13. Что дальше
 
 - [x] **M1:** tree-walking интерпретатор, `hello.pl` и `pipeline.pl`.
+- [x] **M1.5:** `for`/`while`, ADT-конструкторы, `Result`/`Option` + `?`.
 - [ ] **M2:** числовые суффиксы в лексере/AST, вывод стек-эффектов и
   HM-типов.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.

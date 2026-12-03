@@ -401,6 +401,31 @@ impl Parser {
     fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
         let start = self.peek_span().start;
 
+        if self.eat(&TokenKind::While).is_some() {
+            self.skip_newlines();
+            let cond = self.parse_expr()?;
+            self.skip_newlines();
+            let body = self.parse_block()?;
+            let span = Span::new(start, body.span.end);
+            return Ok(Stmt::While { cond, body, span });
+        }
+
+        if self.eat(&TokenKind::For).is_some() {
+            let name = self.expect_ident("переменная цикла")?;
+            self.expect(&TokenKind::In, "`in` в `for`")?;
+            self.skip_newlines();
+            let iterable = self.parse_expr()?;
+            self.skip_newlines();
+            let body = self.parse_block()?;
+            let span = Span::new(start, body.span.end);
+            return Ok(Stmt::For {
+                name,
+                iterable,
+                body,
+                span,
+            });
+        }
+
         if self.eat(&TokenKind::Let).is_some() {
             let mutable = self.eat(&TokenKind::Mut).is_some();
             let name = self.expect_ident("имя в `let`")?;
@@ -1706,6 +1731,25 @@ mod tests {
             &stages[2],
             Expr::Call { args, .. } if matches!(&args[0], Expr::SectionLeft { op: BinOp::Mul, .. })
         ));
+    }
+
+    #[test]
+    fn parses_loops() {
+        let program = parse_src(
+            "fn main() {\n\
+             \x20 for x in [1, 2] {\n\
+             \x20   println(x)\n\
+             \x20 }\n\
+             \x20 while true {\n\
+             \x20   break\n\
+             \x20 }\n\
+             }",
+        );
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("ожидалась функция");
+        };
+        assert!(matches!(function.body.stmts[0], Stmt::For { .. }));
+        assert!(matches!(function.body.stmts[1], Stmt::While { .. }));
     }
 
     #[test]

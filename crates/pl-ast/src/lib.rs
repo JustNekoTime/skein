@@ -163,6 +163,17 @@ pub enum Stmt {
     Continue {
         span: Span,
     },
+    While {
+        cond: Expr,
+        body: Block,
+        span: Span,
+    },
+    For {
+        name: Ident,
+        iterable: Expr,
+        body: Block,
+        span: Span,
+    },
 }
 
 impl Stmt {
@@ -172,7 +183,9 @@ impl Stmt {
             | Stmt::Assign { span, .. }
             | Stmt::Return { span, .. }
             | Stmt::Break { span }
-            | Stmt::Continue { span } => *span,
+            | Stmt::Continue { span }
+            | Stmt::While { span, .. }
+            | Stmt::For { span, .. } => *span,
             Stmt::Expr(expr) => expr.span(),
         }
     }
