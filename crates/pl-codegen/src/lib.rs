@@ -23,6 +23,16 @@ use object::read::{Object as _, ObjectSection as _, ObjectSymbol as _};
 use object::{RelocationKind, RelocationTarget, SectionIndex, SectionKind, SymbolIndex};
 use pl_ir::{AdtLayout, BinaryOp, ElemType, Inst, RecordLayout, Type, UnaryOp};
 
+mod dwarf;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebugFunction {
+    pub name: String,
+    pub file: String,
+    pub line: u64,
+    pub column: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct CodegenError {
     message: String,
@@ -74,6 +84,8 @@ pub struct Options {
     pub target: Target,
     /// Человекочитаемые имена кадров для native backtrace.
     pub trace_names: HashMap<String, String>,
+    /// Функции, для которых нужно сгенерировать DWARF line info.
+    pub debug_functions: Vec<DebugFunction>,
 }
 
 /// Скомпилировать IR в статический ELF x86-64.
@@ -83,7 +95,7 @@ pub fn compile(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
 
 pub fn compile_with(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, CodegenError> {
     let object = emit_object(module, &options)?;
-    link_object(&object, options.target)
+    link_object(&object, options.target, &options.debug_functions)
 }
 
 fn cl_type(ty: Type) -> Option<cl::Type> {
@@ -1117,7 +1129,11 @@ struct LinkSection {
     undefined: bool,
 }
 
-fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenError> {
+fn link_object(
+    object_bytes: &[u8],
+    target: Target,
+    debug_functions: &[DebugFunction],
+) -> Result<Vec<u8>, CodegenError> {
     let file = object::File::parse(object_bytes)
         .map_err(|error| CodegenError::new(format!("object parse: {error}")))?;
 
@@ -1313,6 +1329,18 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
         }
     }
 
+    let mut debug_addresses = HashMap::new();
+    for symbol in file.symbols() {
+        let Ok(name) = symbol.name() else {
+            continue;
+        };
+        let Some(address) = symbol_addresses.get(&symbol.index()).copied() else {
+            continue;
+        };
+        debug_addresses.insert(name.to_string(), (address, symbol.size()));
+    }
+    let debug = dwarf::build(debug_functions, &debug_addresses).map_err(CodegenError::new)?;
+
     let mut section_addresses = HashMap::new();
     for section in &sections {
         section_addresses.insert(section.index, section.address);
@@ -1418,6 +1446,17 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
     let strtab_offset = output.len();
     output.extend_from_slice(&strtab);
 
+    let debug_info_offset = align_output(&mut output, 1);
+    output.extend_from_slice(&debug.info);
+    let debug_abbrev_offset = align_output(&mut output, 1);
+    output.extend_from_slice(&debug.abbrev);
+    let debug_line_offset = align_output(&mut output, 1);
+    output.extend_from_slice(&debug.line);
+    let debug_line_str_offset = align_output(&mut output, 1);
+    output.extend_from_slice(&debug.line_str);
+    let debug_str_offset = align_output(&mut output, 1);
+    output.extend_from_slice(&debug.str);
+
     let mut shstrtab = vec![0u8];
     let text_name = add_section_name(&mut shstrtab, ".text");
     let data_name = add_section_name(&mut shstrtab, ".data");
@@ -1426,6 +1465,11 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
     let heap_name = add_section_name(&mut shstrtab, ".heap");
     let symtab_name = add_section_name(&mut shstrtab, ".symtab");
     let strtab_name = add_section_name(&mut shstrtab, ".strtab");
+    let debug_info_name = add_section_name(&mut shstrtab, ".debug_info");
+    let debug_abbrev_name = add_section_name(&mut shstrtab, ".debug_abbrev");
+    let debug_line_name = add_section_name(&mut shstrtab, ".debug_line");
+    let debug_line_str_name = add_section_name(&mut shstrtab, ".debug_line_str");
+    let debug_str_name = add_section_name(&mut shstrtab, ".debug_str");
     let shstrtab_name = add_section_name(&mut shstrtab, ".shstrtab");
     let shstrtab_offset = output.len();
     output.extend_from_slice(&shstrtab);
@@ -1433,9 +1477,11 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
 
     let bss_size = bss_end.saturating_sub(bss_start_addr);
     // Порядок фиксирован: 0 null, 1 .text, 2 .data, 3 .bss,
-    // 4 .runtime, 5 .heap, 6 .symtab, 7 .strtab, 8 .shstrtab.
+    // 4 .runtime, 5 .heap, 6 .symtab, 7 .strtab,
+    // 8 .debug_info, 9 .debug_abbrev, 10 .debug_line,
+    // 11 .debug_line_str, 12 .debug_str, 13 .shstrtab.
     let strtab_section_index = 7u32;
-    let shstrtab_section_index = 8u16;
+    let shstrtab_section_index = 13u16;
     let headers = [
         SectionHeader {
             name: 0,
@@ -1528,6 +1574,66 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
             addr: 0,
             offset: strtab_offset as u64,
             size: strtab.len() as u64,
+            link: 0,
+            info: 0,
+            align: 1,
+            entsize: 0,
+        },
+        SectionHeader {
+            name: debug_info_name,
+            sh_type: 1,
+            flags: 0,
+            addr: 0,
+            offset: debug_info_offset as u64,
+            size: debug.info.len() as u64,
+            link: 0,
+            info: 0,
+            align: 1,
+            entsize: 0,
+        },
+        SectionHeader {
+            name: debug_abbrev_name,
+            sh_type: 1,
+            flags: 0,
+            addr: 0,
+            offset: debug_abbrev_offset as u64,
+            size: debug.abbrev.len() as u64,
+            link: 0,
+            info: 0,
+            align: 1,
+            entsize: 0,
+        },
+        SectionHeader {
+            name: debug_line_name,
+            sh_type: 1,
+            flags: 0,
+            addr: 0,
+            offset: debug_line_offset as u64,
+            size: debug.line.len() as u64,
+            link: 0,
+            info: 0,
+            align: 1,
+            entsize: 0,
+        },
+        SectionHeader {
+            name: debug_line_str_name,
+            sh_type: 1,
+            flags: 0,
+            addr: 0,
+            offset: debug_line_str_offset as u64,
+            size: debug.line_str.len() as u64,
+            link: 0,
+            info: 0,
+            align: 1,
+            entsize: 0,
+        },
+        SectionHeader {
+            name: debug_str_name,
+            sh_type: 1,
+            flags: 0,
+            addr: 0,
+            offset: debug_str_offset as u64,
+            size: debug.str.len() as u64,
             link: 0,
             info: 0,
             align: 1,
@@ -1914,6 +2020,7 @@ mod tests {
                 optimize: false,
                 target,
                 trace_names,
+                ..Options::default()
             },
         )
         .expect("compile")
@@ -1962,6 +2069,36 @@ mod tests {
         let output = run_command(Command::new(&path));
         let _ = std::fs::remove_file(path);
         output
+    }
+
+    #[test]
+    fn emits_dwarf_line_info() {
+        let program =
+            pl_parser::parse_source("fn main() {\n  println(\"debug\")\n}\n").expect("parse");
+        let module = pl_ir::lower(&program).expect("lower");
+        let elf = compile_with(
+            &module,
+            Options {
+                debug_functions: vec![DebugFunction {
+                    name: "main".into(),
+                    file: "demo.pl".into(),
+                    line: 1,
+                    column: 1,
+                }],
+                ..Options::default()
+            },
+        )
+        .expect("compile");
+        let file = object::File::parse(&*elf).expect("valid ELF");
+        let sizes: HashMap<&str, u64> = file
+            .sections()
+            .filter_map(|section| section.name().ok().map(|name| (name, section.size())))
+            .collect();
+        assert!(sizes.get(".debug_info").copied().unwrap_or(0) > 0);
+        assert!(sizes.get(".debug_abbrev").copied().unwrap_or(0) > 0);
+        assert!(sizes.get(".debug_line").copied().unwrap_or(0) > 0);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "debug\n");
     }
 
     #[test]

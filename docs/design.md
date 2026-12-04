@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.36 (черновик)
+**Версия:** 0.37 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.36 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит ограничений).
+- [x] Дизайн-док v0.37 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–c).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1154,16 +1154,36 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита ограничений — 217.
+- 206 тестов на момент M9; после аудита — 217, после M10a–c — 223.
 - Остаточное (M10): DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
-### M10 — Native async, DWARF и модули
+### M10 — Modules, async I/O и DWARF
 
-- DWARF line tables и debug info.
-- Native lowering async/logic/stdlib.
-- Модульная видимость `mod`/`use`/`pub`.
-- epoll/nonblocking, отмена задач.
+**M10a (готово): модульная видимость функций.**
+- `mod`/`use`/`pub` для функций: private доступны внутри модуля,
+  `pub` — по qualified-пути, `use name`/`use *` дают alias/импорт.
+- `pl run` по умолчанию делает type check, `--no-check` отключает.
+
+**M10b (готово): отмена и nonblocking TCP.**
+- `cancel(task)` ставит cooperative-флаг и join'ит задачу; проверки
+  в блоках, циклах и `sleep`.
+- `tcp_listener_nonblocking`/`tcp_stream_nonblocking`,
+  `tcp_accept_opt`/`tcp_read_opt`; `WouldBlock` -> `None`.
+
+**M10c (готово): DWARF v4 line info.**
+- `gimli` + `DebugFunction`; `.debug_info/.debug_abbrev/.debug_line/
+  .debug_line_str/.debug_str`; `addr2line`/`readelf` работают.
+- Размечаются начала функций, не каждая инструкция.
+
+**M10d (открыто):**
+- native lowering async/logic/stdlib;
+- epoll-реактор, cancellation blocking I/O, blocking pool;
+- типы/типажи/варианты в модулях;
+- envp/auxv, TLS, сигналы;
+- полная SLG suspension;
+- native Float/Char/Bytes, вложенные ADT, интерполяция.
+- 223 теста после M10a–c.
 
 ---
 
@@ -1346,17 +1366,22 @@ fn main() {
 - [x] **M4c.2a:** `pl build --release`, Cranelift opt_level=speed.
 - [x] **M4c.2b:** ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] **M4:** acceptance достигнут на x86-64 и ARM64.
-- [ ] **M4-polish:** native DWARF, envp/auxv, TLS, сигналы.
+- [x] **M4-polish/DWARF:** line info для native (M10c).
+- [ ] **M4-polish:** envp/auxv, TLS, сигналы.
 - [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
 - [ ] **M5-polish:** полная SLG suspension, `query` sugar, modules.
 - [x] **M6a:** spawn/await, async fn, пул воркеров, --threads N, sleep.
 - [x] **M6b:** Chan/Mutex/RwLock/Shared между задачами.
 - [x] **M6-polish:** work-stealing, TCP echo-сервер.
-- [ ] **M6-runtime-polish:** epoll/nonblocking, отмена, native async.
+- [x] **M6-runtime-polish:** nonblocking TCP и отмена задач (M10b).
+- [ ] **M6-runtime-polish:** epoll-реактор, native async, blocking pool.
 - [x] **M7:** fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
 - [x] **M8:** release-polish — symtab, backtrace, диагностики, `pl --version`.
 - [x] **M9:** native backtrace через shadow stack, source-имена кадров.
-- [ ] **M10:** DWARF/line tables, native async/stdlib, модули, epoll.
+- [x] **M10a:** модульная видимость функций (`mod`/`use`/`pub`).
+- [x] **M10b:** отмена задач и nonblocking TCP.
+- [x] **M10c:** DWARF v4 line info для native.
+- [ ] **M10d:** native async/stdlib, epoll, типы/типажи в модулях, envp/TLS, SLG.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

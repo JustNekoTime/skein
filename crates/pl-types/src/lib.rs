@@ -384,8 +384,16 @@ struct Coverage {
 }
 
 #[derive(Clone)]
+struct FunctionVisibility {
+    module: Vec<String>,
+    qualified: String,
+    is_pub: bool,
+}
+
+#[derive(Clone)]
 struct FunctionInfo {
     name: String,
+    module: Vec<String>,
     type_vars: Vec<TypeVar>,
     bounds: Vec<(usize, Vec<String>)>,
     params: Vec<Type>,
@@ -416,6 +424,10 @@ struct Checker {
     owners: Vec<HashMap<String, OwnedVar>>,
     borrows: Vec<Vec<BorrowRecord>>,
     current_ref_params: Vec<Vec<RefParam>>,
+    function_modules: HashMap<String, FunctionVisibility>,
+    qualified_functions: HashMap<String, FunctionVisibility>,
+    module_imports: HashMap<Vec<String>, HashMap<String, String>>,
+    current_module: Vec<String>,
     current_block_tail: Vec<Stmt>,
     next_borrow_id: u64,
     last_borrow_id: Option<u64>,
@@ -449,6 +461,10 @@ impl Checker {
             owners: Vec::new(),
             borrows: Vec::new(),
             current_ref_params: Vec::new(),
+            function_modules: HashMap::new(),
+            qualified_functions: HashMap::new(),
+            module_imports: HashMap::new(),
+            current_module: Vec::new(),
             current_block_tail: Vec::new(),
             next_borrow_id: 1,
             last_borrow_id: None,
@@ -1074,6 +1090,12 @@ impl Checker {
                 Box::new(Type::Unit),
             )
         });
+        self.install_poly("cancel", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Adt("Task".into(), vec![Type::Var(vars[0])])],
+                Box::new(Type::Unit),
+            )
+        });
         self.install_poly("chan", 1, |_, vars| {
             Type::Function(
                 Vec::new(),
@@ -1188,6 +1210,29 @@ impl Checker {
                 "tcp_local_addr",
                 vec![Type::Adt("TcpListener".into(), Vec::new())],
                 Type::Str,
+            ),
+            (
+                "tcp_listener_nonblocking",
+                vec![Type::Adt("TcpListener".into(), Vec::new()), Type::Bool],
+                Type::Unit,
+            ),
+            (
+                "tcp_stream_nonblocking",
+                vec![Type::Adt("TcpStream".into(), Vec::new()), Type::Bool],
+                Type::Unit,
+            ),
+            (
+                "tcp_accept_opt",
+                vec![Type::Adt("TcpListener".into(), Vec::new())],
+                Type::Adt(
+                    "Option".into(),
+                    vec![Type::Adt("TcpStream".into(), Vec::new())],
+                ),
+            ),
+            (
+                "tcp_read_opt",
+                vec![Type::Adt("TcpStream".into(), Vec::new())],
+                Type::Adt("Option".into(), vec![Type::Str]),
             ),
         ] {
             self.install_poly(name, 0, |_, _| {
@@ -2306,9 +2351,11 @@ impl Checker {
 
     fn collect_functions(&mut self, program: &Program) -> Result<(), TypeError> {
         let mut decls = Vec::new();
-        collect_fn_decls(&program.items, &mut decls);
+        collect_fn_decls_with_modules(&program.items, &mut Vec::new(), &mut decls);
+        let mut uses = HashMap::new();
+        collect_use_decls(&program.items, &mut Vec::new(), &mut uses);
 
-        for decl in decls {
+        for (decl, module) in decls {
             let type_vars = decl
                 .type_params
                 .iter()
@@ -2378,8 +2425,34 @@ impl Checker {
                 bounds: bounds.clone(),
             };
             self.globals.insert(decl.name.name.clone(), scheme);
+            let qualified = if module.is_empty() {
+                decl.name.name.clone()
+            } else {
+                format!("{}::{}", module.join("::"), decl.name.name)
+            };
+            let visibility = FunctionVisibility {
+                module: module.clone(),
+                qualified: qualified.clone(),
+                is_pub: decl.is_pub,
+            };
+            if let Some(previous) = self.function_modules.get(&decl.name.name) {
+                if previous.module != module {
+                    return Err(TypeError::new(
+                        format!(
+                            "функция `{}` объявлена и как `{}`, и как `{}`",
+                            decl.name.name, previous.qualified, qualified
+                        ),
+                        decl.name.span,
+                    ));
+                }
+            }
+            self.function_modules
+                .insert(decl.name.name.clone(), visibility.clone());
+            self.qualified_functions.insert(qualified, visibility);
+
             self.functions.push(FunctionInfo {
                 name: decl.name.name.clone(),
+                module,
                 type_vars,
                 bounds,
                 params,
@@ -2389,11 +2462,82 @@ impl Checker {
             });
         }
 
+        self.resolve_module_uses(uses)?;
         Ok(())
+    }
+
+    fn resolve_module_uses(
+        &mut self,
+        uses: HashMap<Vec<String>, Vec<pl_ast::UseDecl>>,
+    ) -> Result<(), TypeError> {
+        for (module, declarations) in uses {
+            let mut imports = HashMap::new();
+            for use_decl in declarations {
+                let segments: Vec<String> = use_decl
+                    .path
+                    .iter()
+                    .map(|segment| segment.name.clone())
+                    .collect();
+                if use_decl.glob {
+                    let target_module = segments;
+                    for (qualified, item) in &self.qualified_functions {
+                        if item.module == target_module && item.is_pub {
+                            let alias = qualified
+                                .rsplit("::")
+                                .next()
+                                .unwrap_or(qualified)
+                                .to_string();
+                            imports.insert(alias, qualified.clone());
+                        }
+                    }
+                    continue;
+                }
+                let Some((name, _)) = segments.split_last() else {
+                    continue;
+                };
+                let qualified = segments.join("::");
+                let Some(item) = self.qualified_functions.get(&qualified) else {
+                    // Это может быть тип/типаж/отношение; функции проверяются здесь,
+                    // остальные namespace-проверки появятся отдельно.
+                    continue;
+                };
+                if !item.is_pub && item.module != module {
+                    return Err(TypeError::new(
+                        format!("`{qualified}` не является публичной функцией"),
+                        use_decl.span,
+                    ));
+                }
+                imports.insert(name.clone(), qualified);
+            }
+            self.module_imports.insert(module, imports);
+        }
+        Ok(())
+    }
+
+    fn function_visible_from(&self, visibility: &FunctionVisibility) -> bool {
+        if visibility.module.is_empty() {
+            return true;
+        }
+        if visibility.module == self.current_module
+            || self.current_module.starts_with(&visibility.module)
+        {
+            return true;
+        }
+        if !visibility.is_pub {
+            return false;
+        }
+        self.module_imports
+            .get(&self.current_module)
+            .is_some_and(|imports| {
+                imports
+                    .values()
+                    .any(|qualified| qualified == &visibility.qualified)
+            })
     }
 
     fn check_functions(&mut self) -> Result<(), TypeError> {
         for function in self.functions.clone() {
+            self.current_module = function.module.clone();
             if function.name == "main" {
                 if function.params.len() > 1 {
                     return Err(TypeError::new(
@@ -3924,6 +4068,29 @@ impl Checker {
             Expr::Bytes { .. } => Ok(Type::Bytes),
             Expr::Unit { .. } => Ok(Type::Unit),
             Expr::Ident(ident) => {
+                let is_local = self
+                    .locals
+                    .iter()
+                    .rev()
+                    .any(|scope| scope.contains_key(&ident.name));
+                if !is_local {
+                    if let Some(visibility) = self.function_modules.get(&ident.name) {
+                        if !self.function_visible_from(visibility) {
+                            let from = if self.current_module.is_empty() {
+                                "верхнего уровня".to_string()
+                            } else {
+                                format!("модуля `{}`", self.current_module.join("::"))
+                            };
+                            return Err(TypeError::new(
+                                format!(
+                                    "функция `{}` не видна из {from}; добавьте `use {}`",
+                                    ident.name, visibility.qualified
+                                ),
+                                ident.span,
+                            ));
+                        }
+                    }
+                }
                 self.use_owner(&ident.name, ident.span)?;
                 let scheme = self.lookup(&ident.name).ok_or_else(|| {
                     let mut message = format!("неизвестное имя `{}`", ident.name);
@@ -3940,6 +4107,17 @@ impl Checker {
                     .map(|segment| segment.name.as_str())
                     .collect::<Vec<_>>()
                     .join("::");
+                if let Some(visibility) = self.qualified_functions.get(&full) {
+                    if !visibility.is_pub
+                        && visibility.module != self.current_module
+                        && !self.current_module.starts_with(&visibility.module)
+                    {
+                        return Err(TypeError::new(
+                            format!("функция `{full}` не является публичной"),
+                            *span,
+                        ));
+                    }
+                }
                 if let Some(scheme) = self.lookup(&full) {
                     return Ok(self.instantiate(&scheme));
                 }
@@ -4983,11 +5161,40 @@ fn collect_type_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::TypeDecl>
     }
 }
 
-fn collect_fn_decls<'a>(items: &'a [Item], out: &mut Vec<&'a FnDecl>) {
+fn collect_fn_decls_with_modules<'a>(
+    items: &'a [Item],
+    module: &mut Vec<String>,
+    out: &mut Vec<(&'a FnDecl, Vec<String>)>,
+) {
     for item in items {
         match item {
-            Item::Fn(decl) => out.push(decl),
-            Item::Mod(module) => collect_fn_decls(&module.items, out),
+            Item::Fn(decl) => out.push((decl, module.clone())),
+            Item::Mod(decl) => {
+                module.push(decl.name.name.clone());
+                collect_fn_decls_with_modules(&decl.items, module, out);
+                module.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_use_decls(
+    items: &[Item],
+    module: &mut Vec<String>,
+    out: &mut HashMap<Vec<String>, Vec<pl_ast::UseDecl>>,
+) {
+    for item in items {
+        match item {
+            Item::Use(use_decl) => out
+                .entry(module.clone())
+                .or_default()
+                .push(use_decl.clone()),
+            Item::Mod(decl) => {
+                module.push(decl.name.name.clone());
+                collect_use_decls(&decl.items, module, out);
+                module.pop();
+            }
             _ => {}
         }
     }
@@ -5724,6 +5931,46 @@ mod tests {
     }
 
     #[test]
+    fn checks_module_visibility_and_use() {
+        expect_ok(
+            r#"mod elf {
+  fn secret() -> Int { 2 }
+  pub fn public() -> Int { secret() }
+}
+use elf::*
+fn main() {
+  println(public())
+  println(elf::public())
+}"#,
+        );
+
+        let error = check_src(
+            r#"mod elf { fn secret() -> Int { 2 } }
+fn main() { println(elf::secret()) }"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не является публичной"), "{error:?}");
+
+        let error = check_src(
+            r#"mod elf { pub fn public() -> Int { 1 } }
+fn main() { println(public()) }"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("не видна из верхнего уровня"),
+            "{error:?}"
+        );
+
+        let error = check_src(
+            r#"mod elf { fn secret() -> Int { 2 } }
+use elf::secret
+fn main() { println(secret()) }"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не является публичной"), "{error:?}");
+    }
+
+    #[test]
     fn checks_or_pattern_bindings() {
         expect_ok(
             r#"fn main() {
@@ -5886,6 +6133,47 @@ mod tests {
              \x20 println(shared_get(s))\n\
              \x20 }",
         );
+    }
+
+    #[test]
+    fn checks_nonblocking_tcp() {
+        expect_ok(
+            r#"fn main() {
+  let listener = tcp_listen("127.0.0.1:0")
+  tcp_listener_nonblocking(listener, true)
+  match tcp_accept_opt(listener) {
+    Some(stream) => {
+      tcp_stream_nonblocking(stream, true)
+      match tcp_read_opt(stream) {
+        Some(text) => println(text)
+        None => println("none")
+      }
+      tcp_close(stream)
+    }
+    None => println("none")
+  }
+  tcp_close(listener)
+}"#,
+        );
+    }
+
+    #[test]
+    fn checks_task_cancellation() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let t = spawn { 42 }\n\
+             \x20 cancel(t)\n\
+             \x20 }",
+        );
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let t = spawn { 42 }\n\
+             \x20 cancel(t)\n\
+             \x20 println(await t)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("перемещено"), "{error:?}");
     }
 
     #[test]

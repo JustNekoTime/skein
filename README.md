@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M9 (native debug) + аудит ограничений; M2e/M4/M5/M6/M7/M8 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10 (modules, cancellation, nonblocking TCP, DWARF); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -57,20 +57,28 @@ call stack интерпретатора при runtime-ошибке, подсв�
 и [docs/release.md](docs/release.md).
 M9 добавляет native backtrace: теневой стек имён функций в runtime,
 `pl_trace_enter`/`pl_trace_leave`, символы и `file:line:column` в кадрах;
-работает на x86-64 и ARM64. 217 тестов; DWARF, native async, модульная
-видимость и epoll остаются в M10.
+работает на x86-64 и ARM64.
+M10 добавляет module visibility для функций (`mod`/`use`/`pub`),
+кооперативную отмену задач (`cancel`), nonblocking TCP
+(`tcp_accept_opt`/`tcp_read_opt`) и DWARF v4 line info
+(`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
+проверяет типы; `--no-check` отключает это. 223 теста; native async/stdlib,
+полный epoll, типы/типажи в модулях и envp/TLS остаются в M10d.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
 заимствование; async + multicore work-stealing с явными `Send`/`Sync`;
 логика с cut и табилизацией; `Task`/`spawn`/`await`, пул воркеров,
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
-ELF/text/fmt, release-polish, ELF-символы и native backtrace уже работают.
-Дальше — M10: DWARF, native async, модули и epoll.
+ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
+отмена, nonblocking TCP и DWARF уже работают.
+Дальше — M10d: native async/stdlib, epoll-реактор, типы/типажи в модулях,
+envp/TLS и полная SLG.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
 - Аудит ограничений: [docs/limitations-audit.md](docs/limitations-audit.md)
+- Журнал M10: [docs/m10-log.md](docs/m10-log.md)
 - Рабочее имя: PL (будет заменено)
 
 ## Сборка
@@ -196,6 +204,8 @@ pl --version
 
 pl build examples/native_hello.pl -o /tmp/pl-native-hello
 # build ok: /tmp/pl-native-hello
+readelf --debug-dump=decodedline /tmp/pl-native-hello
+addr2line -e /tmp/pl-native-hello 0x4014f6
 pl build examples/native_arith.pl --release -o /tmp/pl-native-arith
 # build ok: /tmp/pl-native-arith
 
@@ -265,7 +275,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   `.text/.data/.bss/.runtime/.heap/.symtab/.strtab/.shstrtab` уже есть.
 - ARM64 поддержан для всего текущего нативного подмножества (проверяется
   через qemu-aarch64).
-- DWARF, envp/auxv, TLS и сигналы ещё не сделаны.
+- DWARF/line info уже есть; envp/auxv, TLS и сигналы ещё не сделаны.
 - Аллокатор — bump-only на 16 MiB без освобождения; `Drop`/free появятся
   вместе с полноценным runtime.
 - Рантайм — `_start`, `write`, `exit`, печать, heap, argv и `panic`;
@@ -293,7 +303,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - `Task` линейный: handle нужно `await`-ить; задача без await — ошибка.
 - `Mutex`/`RwLock` API упрощён: `get`/`set`/`update`, без guard-объектов;
   `Shared` неизменяемый.
-- TCP API блокирующий, без epoll-реактора, nonblocking и отмены задач.
+- Базовый TCP блокирующий; есть nonblocking-примитивы и `cancel`, но нет epoll-реактора и полной отмены blocking I/O.
 - Native async/Task ещё не кодогенерируется; всё работает в интерпретаторе.
 - `--threads N` задаёт число воркеров; по умолчанию — available_parallelism.
 
@@ -320,14 +330,14 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 ## Ограничения M8
 
 - ELF-символы (`.symtab`/`.strtab`) дают имена функций для `nm`/`readelf`;
-  DWARF/line tables ещё не сделаны.
+  DWARF/line tables добавлены в M10c.
 - Backtrace интерпретатора указывает на объявление функции, а не на
   точную инструкцию.
 - Диагностика показывает первый span и suggestion, но не собирает
   несколько независимых ошибок за один `pl check`.
 - Модульная видимость (`mod`/`use`/`pub`) всё ещё не enforced.
 - Native async, stdlib fs/bytes/ELF/text и логика не lowering'ятся.
-- TCP блокирующий, без epoll/nonblocking и отмены задач.
+- TCP: базовый блокирующий API; nonblocking-примитивы и `cancel` добавлены в M10b, epoll-реактора нет.
 
 ## Ограничения M9
 
@@ -337,8 +347,20 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   кадры молча не добавляются.
 - Имена кадров передаёт `pl build`; при прямом вызове codegen без
   `trace_names` печатаются только имена функций.
-- DWARF line tables, native async/stdlib, модульная видимость и epoll
-  остаются в M10.
+- DWARF line tables добавлены в M10c; native async/stdlib, типы/типажи
+  в модулях и epoll остаются в M10d.
+
+## Ограничения M10
+
+- Модульная видимость enforced для функций; типы, типажи и варианты
+  пока остаются плоскими.
+- `cancel` кооперативная: блокирующий TCP/fs не прерывается.
+- `tcp_accept_opt`/`tcp_read_opt` — nonblocking-примитивы, не epoll-
+  реактор; `tcp_write` остаётся блокирующим.
+- DWARF размечает начала функций, а не каждую инструкцию; variable
+  locations и DWARF expressions отсутствуют.
+- Native async/stdlib/логика, типы/типажи в модулях, epoll, envp/TLS
+  и полная SLG остаются в M10d.
 
 ## Структура
 
@@ -350,12 +372,13 @@ crates/
   pl-types/    # M2–M8: HM, ADT, traits, records, move/linear/borrow/NLL, stdlib
   pl-interp/   # M1–M8 tree-walking интерпретатор, async, logic, stdlib, trace
   pl-ir/       # M4a: core IR и lowering из AST
-  pl-codegen/  # Cranelift, x86-64/ARM64 syscall/backtrace, ELF-линкер
+  pl-codegen/  # Cranelift, x86-64/ARM64 syscall/backtrace, DWARF, ELF-линкер
   pl-cli/      # CLI: lex / parse / check / run / build
 docs/
   design.md    # дизайн языка и архитектура
   release.md   # release checklist 0.1
   limitations-audit.md  # найденные ограничения и фиксы
+  m10-log.md   # журнал M10: что/зачем/что дало/время
 examples/
   hello.pl
   pipeline.pl
@@ -434,13 +457,18 @@ crates/pl-parser/tests/
 - [x] M4c.2a: `pl build --release`, Cranelift opt_level=speed.
 - [x] M4c.2b: ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] M4: acceptance достигнут на x86-64 и ARM64.
-- [ ] M4-polish: native DWARF, envp/auxv, TLS, сигналы.
+- [x] M4-polish/DWARF: line info для native (M10c).
+- [ ] M4-polish: envp/auxv, TLS, сигналы.
 - [x] M5: логика с cut, typed solutions и таблизацией.
 - [x] M6a: `spawn`/`await`, `async fn`, пул воркеров, `--threads N`, sleep.
 - [x] M6b: `Chan[T]`/`send`/`recv` между задачами.
 - [x] M6-polish: work-stealing, `Mutex`/`RwLock`/`Shared`, TCP echo-сервер.
-- [ ] M6-runtime-polish: epoll/nonblocking, отмена, native async.
+- [x] M6-runtime-polish: nonblocking TCP и отмена задач (M10b).
+- [ ] M6-runtime-polish: epoll-реактор, native async, blocking pool.
 - [x] M7: fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
 - [x] M8: release-polish — symtab, backtrace, диагностики, `pl --version`.
 - [x] M9: native backtrace через shadow stack, source-имена кадров.
-- [ ] M10: DWARF/line tables, native async/stdlib, модули, epoll.
+- [x] M10a: модульная видимость функций (`mod`/`use`/`pub`).
+- [x] M10b: отмена задач, nonblocking TCP.
+- [x] M10c: DWARF v4 line info для native.
+- [ ] M10d: native async/stdlib, epoll, типы/типажи в модулях, envp/TLS, SLG.

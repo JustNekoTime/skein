@@ -43,16 +43,17 @@
 - **M5:** наивная таблизация, без полной SLG suspension.
 - **Диагностика:** один span/ошибка за запуск; multi-error не собирается.
 
-## Крупные roadmap-пункты (M10)
+## M10 — прогресс
 
-Они требуют отдельных слоёв и не являются локальными фиксами:
+M10a–c закрыты (см. [m10-log.md](m10-log.md)):
 
-- Модульная видимость `mod`/`use`/`pub` и namespaces.
-- Native async/stdlib/логика.
-- DWARF line tables и debug info.
-- epoll/nonblocking, отмена задач, blocking pool.
-- TLS, envp/auxv, сигналы, native unwind.
-- Полная SLG suspension и `query`-оптимизации.
+- функциональная видимость `mod`/`use`/`pub`, `pl run` с type check;
+- cooperative `cancel`, nonblocking TCP;
+- DWARF v4 line info.
+
+Осталось в M10d: native async/stdlib/логика, epoll-реактор, типы/типажи/
+варианты в модулях, TLS/envp/auxv/сигналы, полная SLG, native
+Float/Char/Bytes и интерполяция.
 
 ## Итог
 

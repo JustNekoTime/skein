@@ -146,12 +146,16 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
     let mut threads = std::thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(1);
-    let mut check = false;
+    let mut check = true;
     let mut index = 0;
     while let Some(argument) = args.get(index).map(String::as_str) {
         match argument {
             "--check" => {
                 check = true;
+                index += 1;
+            }
+            "--no-check" => {
+                check = false;
                 index += 1;
             }
             "--threads" => {
@@ -247,6 +251,7 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
     };
 
     let mut trace_names = HashMap::new();
+    let mut debug_functions = Vec::new();
     for item in &program.items {
         if let pl_ast::Item::Fn(function) = item {
             let info = line_info(&src, function.span.start);
@@ -257,6 +262,12 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
                     function.name.name, path, info.line, info.column
                 ),
             );
+            debug_functions.push(pl_codegen::DebugFunction {
+                name: function.name.name.clone(),
+                file: path.to_string(),
+                line: info.line as u64,
+                column: info.column as u64,
+            });
         }
     }
 
@@ -266,6 +277,7 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
             optimize: build.release,
             target: build.target,
             trace_names,
+            debug_functions,
         },
     ) {
         Ok(elf) => elf,

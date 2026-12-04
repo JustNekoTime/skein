@@ -3,6 +3,38 @@
 Время указано локально (UTC+05). Записи добавляются по мере работы;
 в каждой — что изменено и зачем.
 
+## 2026-12-04 23:22–23:37 — M10a–c: модули, отмена, nonblocking TCP, DWARF
+
+- **23:22 — модульная видимость функций.** `function_modules`,
+  `qualified_functions`, `module_imports`, `current_module`; `mod`/`use`/
+  `pub` работают для функций, `pl run` по умолчанию type-check'ает
+  (`--no-check` отключает). Зачем: private/pub раньше игнорировались.
+  Дало: `elf::header()`/`use elf::*` работают, private снаружи и
+  `use elf::secret` отвергаются. Ограничение: только функции.
+- **23:26 — cooperative cancellation.** `TaskState` + `Arc<AtomicBool>`,
+  builtin `cancel(task)`, проверки в `eval_block`/`while`/`for`/`sleep`.
+  Зачем: задачи нельзя было остановить. Дало: busy-loop и долгий sleep
+  отменяются; `cancel(t); await t` — use-after-move. Ограничение:
+  blocking I/O не прерывается.
+- **23:29 — nonblocking TCP.** `tcp_listener_nonblocking`,
+  `tcp_stream_nonblocking`, `tcp_accept_opt`, `tcp_read_opt`;
+  `WouldBlock` -> `None`. Зачем: блокирующий API не даёт event-loop.
+  Дало: listener/stream опрашиваются без блокировки. Ограничение:
+  это не epoll и не отмена read/write.
+- **23:32 — DWARF v4.** `gimli`, `DebugFunction`, `.debug_info/
+  .debug_abbrev/.debug_line/.debug_line_str/.debug_str`; `pl build`
+  передаёт file/line/column. Зачем: shadow-stack backtrace не заменяет
+  debug info. Дало: `readelf --debug-dump` и `addr2line` работают без
+  предупреждений; разметка по началам функций.
+- **23:35–23:37 — проверка.** 223 теста, clippy чист, все примеры,
+  native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
+- M10d: native async/stdlib/логика, epoll, типы/типажи в модулях,
+  envp/TLS, SLG.
+
+**Зачем:** M10 закрывает три крупных слоя: namespaces/visibility,
+управление задачами и nonblocking I/O, стандартный debug info.
+Разделение на M10a–d сохраняет проверяемые инкременты.
+
 ## 2026-12-04 22:43–23:00 — аудит ограничений и точечные фиксы
 
 - **22:44:** интерпретатор терял stdout при `exit`/`panic`. `RuntimeError`

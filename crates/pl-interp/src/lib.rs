@@ -9,9 +9,10 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -141,6 +142,7 @@ pub struct Interpreter {
     logic: LogicProgram,
     program: Option<Program>,
     executor: Arc<Executor>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for Interpreter {
@@ -190,6 +192,7 @@ impl Interpreter {
             logic: LogicProgram::default(),
             program: None,
             executor,
+            cancel: None,
         }
     }
 
@@ -833,6 +836,7 @@ impl Interpreter {
     fn eval_block(&mut self, block: &Block, env: &Env) -> Eval {
         let mut last = Value::Unit;
         for stmt in &block.stmts {
+            self.check_cancelled()?;
             match self.eval_stmt(stmt, env)? {
                 Flow::Value(value) => last = value,
                 other => return Ok(other),
@@ -874,6 +878,7 @@ impl Interpreter {
             Stmt::Continue { .. } => Ok(Flow::Continue),
             Stmt::While { cond, body, .. } => {
                 loop {
+                    self.check_cancelled()?;
                     match self.eval_value(cond, env)? {
                         Value::Bool(true) => {}
                         Value::Bool(false) => break,
@@ -916,6 +921,7 @@ impl Interpreter {
                 };
 
                 for item in items {
+                    self.check_cancelled()?;
                     let iteration = env.child();
                     iteration.define(name.name.clone(), item);
                     match self.eval_block(body, &iteration)? {
@@ -1017,8 +1023,11 @@ impl Interpreter {
         let captures = env.sendable_captures();
         let block = block.clone();
         let executor = self.executor.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let child_cancel = cancel.clone();
         let handle = self.executor.spawn(move || {
             let mut interpreter = Interpreter::with_executor(executor);
+            interpreter.cancel = Some(child_cancel);
             interpreter
                 .load_program(&program)
                 .map_err(|error| error.message)?;
@@ -1038,6 +1047,7 @@ impl Interpreter {
         });
         Ok(Value::Task(Rc::new(TaskState {
             handle: RefCell::new(Some(handle)),
+            cancel,
         })))
     }
 
@@ -1074,8 +1084,11 @@ impl Interpreter {
             send_args.push((name, SendValue::from_value(&value)?));
         }
         let executor = self.executor.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let child_cancel = cancel.clone();
         let handle = self.executor.spawn(move || {
             let mut interpreter = Interpreter::with_executor(executor);
+            interpreter.cancel = Some(child_cancel);
             interpreter
                 .load_program(&program)
                 .map_err(|error| error.message)?;
@@ -1105,7 +1118,20 @@ impl Interpreter {
         });
         Ok(Value::Task(Rc::new(TaskState {
             handle: RefCell::new(Some(handle)),
+            cancel,
         })))
+    }
+
+    fn check_cancelled(&self) -> Result<(), RuntimeError> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(AtomicOrdering::Relaxed))
+        {
+            Err(RuntimeError::new("задача отменена"))
+        } else {
+            Ok(())
+        }
     }
 
     fn call_value(&mut self, callee: Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
@@ -1303,6 +1329,19 @@ impl Interpreter {
                     .recv()
                     .map_err(|_| RuntimeError::new("канал закрыт"))?;
                 value.into_value()
+            }
+            Builtin::Cancel => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::Task(task) = value else {
+                    return Err(RuntimeError::new("`cancel` ожидает Task"));
+                };
+                task.cancel.store(true, AtomicOrdering::Relaxed);
+                let handle = task.handle.borrow_mut().take();
+                if let Some(handle) = handle {
+                    let _ = handle.join();
+                }
+                Ok(Value::Unit)
             }
             Builtin::Mutex => {
                 expect_arity(name, &args, 1)?;
@@ -1505,6 +1544,83 @@ impl Interpreter {
                     other => Err(RuntimeError::new(format!(
                         "`tcp_close` ожидает TcpListener или TcpStream, получено {other}"
                     ))),
+                }
+            }
+            Builtin::TcpListenerNonblocking => {
+                expect_arity(name, &args, 2)?;
+                let listener = args.remove(0);
+                let flag = args.remove(0);
+                let Value::TcpListener(listener) = listener else {
+                    return Err(RuntimeError::new(
+                        "`tcp_listener_nonblocking` ожидает TcpListener",
+                    ));
+                };
+                let Value::Bool(flag) = flag else {
+                    return Err(RuntimeError::new("`tcp_listener_nonblocking` ожидает Bool"));
+                };
+                listener.set_nonblocking(flag).map_err(|error| {
+                    RuntimeError::new(format!("tcp_listener_nonblocking: {error}"))
+                })?;
+                Ok(Value::Unit)
+            }
+            Builtin::TcpStreamNonblocking => {
+                expect_arity(name, &args, 2)?;
+                let stream = args.remove(0);
+                let flag = args.remove(0);
+                let Value::TcpStream(stream) = stream else {
+                    return Err(RuntimeError::new(
+                        "`tcp_stream_nonblocking` ожидает TcpStream",
+                    ));
+                };
+                let Value::Bool(flag) = flag else {
+                    return Err(RuntimeError::new("`tcp_stream_nonblocking` ожидает Bool"));
+                };
+                let guard = stream
+                    .lock()
+                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                guard.set_nonblocking(flag).map_err(|error| {
+                    RuntimeError::new(format!("tcp_stream_nonblocking: {error}"))
+                })?;
+                Ok(Value::Unit)
+            }
+            Builtin::TcpAcceptOpt => {
+                expect_arity(name, &args, 1)?;
+                let listener = args.remove(0);
+                let Value::TcpListener(listener) = listener else {
+                    return Err(RuntimeError::new("`tcp_accept_opt` ожидает TcpListener"));
+                };
+                match listener.accept() {
+                    Ok((stream, _)) => Ok(Value::Variant(
+                        "Some".into(),
+                        vec![Value::TcpStream(Arc::new(Mutex::new(stream)))],
+                    )),
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        Ok(Value::Variant("None".into(), Vec::new()))
+                    }
+                    Err(error) => Err(RuntimeError::new(format!("tcp_accept_opt: {error}"))),
+                }
+            }
+            Builtin::TcpReadOpt => {
+                expect_arity(name, &args, 1)?;
+                let stream = args.remove(0);
+                let Value::TcpStream(stream) = stream else {
+                    return Err(RuntimeError::new("`tcp_read_opt` ожидает TcpStream"));
+                };
+                let mut buffer = [0u8; 4096];
+                let mut guard = stream
+                    .lock()
+                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                match guard.read(&mut buffer) {
+                    Ok(read) => Ok(Value::Variant(
+                        "Some".into(),
+                        vec![Value::Str(
+                            String::from_utf8_lossy(&buffer[..read]).into_owned(),
+                        )],
+                    )),
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        Ok(Value::Variant("None".into(), Vec::new()))
+                    }
+                    Err(error) => Err(RuntimeError::new(format!("tcp_read_opt: {error}"))),
                 }
             }
             Builtin::ReadFileBytes => {
@@ -1806,8 +1922,12 @@ impl Interpreter {
                 let Value::Int(ms) = value else {
                     return Err(RuntimeError::new("`sleep` ожидает Int (мс)"));
                 };
-                if ms > 0 {
-                    std::thread::sleep(Duration::from_millis(ms as u64));
+                let mut remaining = ms.max(0) as u64;
+                while remaining > 0 {
+                    self.check_cancelled()?;
+                    let step = remaining.min(50);
+                    std::thread::sleep(Duration::from_millis(step));
+                    remaining -= step;
                 }
                 Ok(Value::Unit)
             }
@@ -2771,6 +2891,7 @@ struct ChanShared {
 
 struct TaskState {
     handle: RefCell<Option<TaskHandle<TaskOutcome>>>,
+    cancel: Arc<AtomicBool>,
 }
 
 struct TaskOutcome {
@@ -3108,6 +3229,7 @@ enum Builtin {
     Chan,
     Send,
     Recv,
+    Cancel,
     Mutex,
     MutexGet,
     MutexSet,
@@ -3124,6 +3246,10 @@ enum Builtin {
     TcpWrite,
     TcpLocalAddr,
     TcpClose,
+    TcpListenerNonblocking,
+    TcpStreamNonblocking,
+    TcpAcceptOpt,
+    TcpReadOpt,
     ReadFileBytes,
     WriteFileBytes,
     ReadFile,
@@ -3213,6 +3339,7 @@ impl Builtin {
             Builtin::Chan => "chan",
             Builtin::Send => "send",
             Builtin::Recv => "recv",
+            Builtin::Cancel => "cancel",
             Builtin::Mutex => "mutex",
             Builtin::MutexGet => "mutex_get",
             Builtin::MutexSet => "mutex_set",
@@ -3229,6 +3356,10 @@ impl Builtin {
             Builtin::TcpWrite => "tcp_write",
             Builtin::TcpLocalAddr => "tcp_local_addr",
             Builtin::TcpClose => "tcp_close",
+            Builtin::TcpListenerNonblocking => "tcp_listener_nonblocking",
+            Builtin::TcpStreamNonblocking => "tcp_stream_nonblocking",
+            Builtin::TcpAcceptOpt => "tcp_accept_opt",
+            Builtin::TcpReadOpt => "tcp_read_opt",
             Builtin::ReadFileBytes => "read_file_bytes",
             Builtin::WriteFileBytes => "write_file_bytes",
             Builtin::ReadFile => "read_file",
@@ -3360,7 +3491,7 @@ impl Builtin {
             Builtin::Fold => 3,
             Builtin::Chan => 0,
             Builtin::Send => 2,
-            Builtin::Recv => 1,
+            Builtin::Recv | Builtin::Cancel => 1,
             Builtin::Mutex | Builtin::RwLock | Builtin::Shared => 1,
             Builtin::MutexGet | Builtin::RwRead | Builtin::SharedGet => 1,
             Builtin::MutexSet | Builtin::MutexUpdate | Builtin::RwWrite => 2,
@@ -3369,8 +3500,12 @@ impl Builtin {
             | Builtin::TcpRead
             | Builtin::TcpReadLine
             | Builtin::TcpLocalAddr
-            | Builtin::TcpClose => 1,
-            Builtin::TcpWrite => 2,
+            | Builtin::TcpClose
+            | Builtin::TcpAcceptOpt
+            | Builtin::TcpReadOpt => 1,
+            Builtin::TcpWrite | Builtin::TcpListenerNonblocking | Builtin::TcpStreamNonblocking => {
+                2
+            }
             Builtin::ReadFileBytes
             | Builtin::ReadFile
             | Builtin::FileExists
@@ -3417,6 +3552,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("chan", Builtin::Chan),
     ("send", Builtin::Send),
     ("recv", Builtin::Recv),
+    ("cancel", Builtin::Cancel),
     ("mutex", Builtin::Mutex),
     ("mutex_get", Builtin::MutexGet),
     ("mutex_set", Builtin::MutexSet),
@@ -3433,6 +3569,10 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("tcp_write", Builtin::TcpWrite),
     ("tcp_local_addr", Builtin::TcpLocalAddr),
     ("tcp_close", Builtin::TcpClose),
+    ("tcp_listener_nonblocking", Builtin::TcpListenerNonblocking),
+    ("tcp_stream_nonblocking", Builtin::TcpStreamNonblocking),
+    ("tcp_accept_opt", Builtin::TcpAcceptOpt),
+    ("tcp_read_opt", Builtin::TcpReadOpt),
     ("read_file_bytes", Builtin::ReadFileBytes),
     ("write_file_bytes", Builtin::WriteFileBytes),
     ("read_file", Builtin::ReadFile),
@@ -4341,6 +4481,47 @@ mod tests {
     }
 
     #[test]
+    fn runs_nonblocking_tcp() {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe port");
+        let port = probe.local_addr().expect("local addr").port();
+        drop(probe);
+        let source = format!(
+            r#"fn main() {{
+  let listener = tcp_listen("127.0.0.1:{port}")
+  tcp_listener_nonblocking(listener, true)
+  match tcp_accept_opt(listener) {{
+    None => println("none")
+    Some(_) => println("unexpected")
+  }}
+  sleep(100)
+  match tcp_accept_opt(listener) {{
+    Some(stream) => {{
+      tcp_stream_nonblocking(stream, true)
+      sleep(50)
+      match tcp_read_opt(stream) {{
+        Some(text) => println(trim(&text))
+        None => println("no data")
+      }}
+      tcp_close(stream)
+    }}
+    None => println("missing")
+  }}
+  tcp_close(listener)
+}}"#
+        );
+        let client = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            use std::io::Write;
+            stream.write_all(b"ping\n").expect("write");
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        let output = run_src(&source).unwrap();
+        client.join().expect("client thread");
+        assert_eq!(output, "none\nping\n");
+    }
+
+    #[test]
     fn runs_mutex_rwlock_and_shared() {
         let output = run_src(
             "fn main() {\n\
@@ -4359,6 +4540,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "2\nb\nc\n");
+    }
+
+    #[test]
+    fn runs_task_cancellation() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let worker = spawn {\n\
+             \x20   let mut i = 0\n\
+             \x20   while true { i := i + 1 }\n\
+             \x20 }\n\
+             \x20 sleep(20)\n\
+             \x20 cancel(worker)\n\
+             \x20 println(\"cancelled\")\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "cancelled\n");
     }
 
     #[test]

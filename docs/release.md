@@ -19,7 +19,12 @@
 - Call stack интерпретатора при runtime-ошибке.
 - Native list/or-паттерны, пустые списки с типом, checked add/sub/mul/
   div/mod/shift.
-- `pl run --check` для type-check перед запуском.
+- Модульная видимость функций: `mod`/`use`/`pub`; `pl run` проверяет
+  типы по умолчанию (`--no-check` отключает).
+- Cooperative `cancel(task)` и nonblocking TCP
+  (`tcp_accept_opt`/`tcp_read_opt`).
+- DWARF v4 line info (`.debug_info/.debug_abbrev/.debug_line`),
+  `readelf`/`addr2line` работают.
 - Демо: калькулятор, ELF-патчер, async, TCP echo, логика.
 
 ## Проверка перед релизом
@@ -55,10 +60,12 @@ cargo build --release -p pl-cli
   stdlib fs/bytes/ELF/text, модулей, Float/Char/Bytes и интерполяции
   строк.
 - Нативный backtrace есть: shadow stack имён функций, panic печатает
-  кадры с `file:line:column`. DWARF/line tables ещё не реализованы;
-  есть `.symtab`/`.strtab`.
-- Модульная видимость (`mod`/`use`/`pub`) пока не enforced.
+  кадры с `file:line:column`. Есть DWARF v4 line info и `.symtab`/
+  `.strtab`; разметка — по началам функций.
+- Модульная видимость enforced для функций; типы/типажи/варианты
+  остаются плоскими.
 - `pl run` работает через интерпретатор; `pl build` — нативный путь.
-- TCP API блокирующий, без epoll/nonblocking и отмены задач.
+- TCP: есть nonblocking-примитивы и cooperative cancel, но нет
+  epoll-реактора и отмены blocking I/O.
 - stdlib реализован встроенными функциями, без пакетов/namespace.
 - Глубина вызовов интерпретатора ограничена `MAX_CALL_DEPTH = 512`.
