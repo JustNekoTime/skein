@@ -11,7 +11,7 @@ use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types as cl;
 use cranelift_codegen::ir::{
-    AbiParam, Function as ClFunction, InstBuilder, Signature, UserFuncName, Value,
+    AbiParam, Function as ClFunction, InstBuilder, MemFlags, Signature, UserFuncName, Value,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
@@ -20,7 +20,7 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use object::read::{Object as _, ObjectSection as _, ObjectSymbol as _};
 use object::{RelocationKind, RelocationTarget, SectionIndex, SectionKind, SymbolIndex};
-use pl_ir::{BinaryOp, Inst, Type, UnaryOp};
+use pl_ir::{BinaryOp, ElemType, Inst, Type, UnaryOp};
 
 #[derive(Clone, Debug)]
 pub struct CodegenError {
@@ -51,7 +51,7 @@ pub fn compile(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
 
 fn cl_type(ty: Type) -> Option<cl::Type> {
     match ty {
-        Type::Int | Type::Str => Some(cl::I64),
+        Type::Int | Type::Str | Type::List(_) => Some(cl::I64),
         Type::Bool => Some(cl::I8),
         Type::Unit => None,
     }
@@ -84,6 +84,9 @@ struct CompiledModule {
     str_concat_id: FuncId,
     str_eq_id: FuncId,
     str_len_id: FuncId,
+    alloc_id: FuncId,
+    list_get_id: FuncId,
+    list_concat_id: FuncId,
     data_ids: HashMap<String, DataId>,
 }
 
@@ -155,6 +158,15 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
     let str_len_id = object_module
         .declare_function("pl_str_len", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_str_len: {error}")))?;
+    let alloc_id = object_module
+        .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
+    let list_get_id = object_module
+        .declare_function("pl_list_get", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_get: {error}")))?;
+    let list_concat_id = object_module
+        .declare_function("pl_list_concat", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_concat: {error}")))?;
 
     let mut func_ids = HashMap::new();
     for function in &module.functions {
@@ -217,6 +229,9 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
         str_concat_id,
         str_eq_id,
         str_len_id,
+        alloc_id,
+        list_get_id,
+        list_concat_id,
         data_ids,
     };
 
@@ -378,6 +393,64 @@ fn compile_function(
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
+            Inst::ListMake { dst, elem, elems } => {
+                let size = builder.ins().iconst(cl::I64, 8 + (elems.len() as i64) * 8);
+                let alloc = compiled
+                    .module
+                    .declare_func_in_func(compiled.alloc_id, builder.func);
+                let call = builder.ins().call(alloc, &[size]);
+                let ptr = builder.inst_results(call)[0];
+                let len = builder.ins().iconst(cl::I64, elems.len() as i64);
+                builder.ins().store(MemFlags::new(), len, ptr, 0);
+                for (index, reg) in elems.iter().enumerate() {
+                    let mut value = builder.use_var(variables[reg.0 as usize]);
+                    if *elem == ElemType::Bool {
+                        value = builder.ins().uextend(cl::I64, value);
+                    }
+                    builder
+                        .ins()
+                        .store(MemFlags::new(), value, ptr, 8 + (index as i32) * 8);
+                }
+                builder.def_var(variables[dst.0 as usize], ptr);
+            }
+            Inst::ListLen { dst, src } => {
+                let ptr = builder.use_var(variables[src.0 as usize]);
+                let value = builder.ins().load(cl::I64, MemFlags::new(), ptr, 0);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ListIndex {
+                dst,
+                list,
+                index,
+                elem,
+            } => {
+                let list = builder.use_var(variables[list.0 as usize]);
+                let index = builder.use_var(variables[index.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.list_get_id, builder.func);
+                let call = builder.ins().call(callee, &[list, index]);
+                let mut value = builder.inst_results(call)[0];
+                if *elem == ElemType::Bool {
+                    value = builder.ins().ireduce(cl::I8, value);
+                }
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ListConcat {
+                dst,
+                lhs,
+                rhs,
+                elem: _,
+            } => {
+                let lhs = builder.use_var(variables[lhs.0 as usize]);
+                let rhs = builder.use_var(variables[rhs.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.list_concat_id, builder.func);
+                let call = builder.ins().call(callee, &[lhs, rhs]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
             Inst::Call {
                 dst,
                 function: name,
@@ -533,6 +606,9 @@ const STUB_PRINTLN_STR_OFFSET: usize = 0xcb;
 const STUB_STR_CONCAT_OFFSET: usize = 0xfa;
 const STUB_STR_EQ_OFFSET: usize = 0x18b;
 const STUB_STR_LEN_OFFSET: usize = 0x1ba;
+const STUB_ALLOC_OFFSET: usize = 0x96;
+const STUB_LIST_GET_OFFSET: usize = 0x1be;
+const STUB_LIST_CONCAT_OFFSET: usize = 0x1d8;
 
 struct LinkSection {
     index: SectionIndex,
@@ -589,6 +665,9 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
     let str_concat_address = start_address + STUB_STR_CONCAT_OFFSET as u64;
     let str_eq_address = start_address + STUB_STR_EQ_OFFSET as u64;
     let str_len_address = start_address + STUB_STR_LEN_OFFSET as u64;
+    let alloc_address = start_address + STUB_ALLOC_OFFSET as u64;
+    let list_get_address = start_address + STUB_LIST_GET_OFFSET as u64;
+    let list_concat_address = start_address + STUB_LIST_CONCAT_OFFSET as u64;
 
     for section in sections
         .iter_mut()
@@ -667,6 +746,9 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
     externals.insert("pl_str_concat".to_string(), str_concat_address);
     externals.insert("pl_str_eq".to_string(), str_eq_address);
     externals.insert("pl_str_len".to_string(), str_len_address);
+    externals.insert("pl_alloc".to_string(), alloc_address);
+    externals.insert("pl_list_get".to_string(), list_get_address);
+    externals.insert("pl_list_concat".to_string(), list_concat_address);
     let main_address = file
         .symbols()
         .find(|symbol| symbol.name().ok() == Some("main"))
@@ -1027,6 +1109,37 @@ mod tests {
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
             "hello world\n11\ntrue\ntrue\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_lists() {
+        let elf = compile_src(
+            "fn sum(xs: [Int]) -> Int {\n\
+             \x20 let total = 0\n\
+             \x20 for x in xs { total := total + x }\n\
+             \x20 total\n\
+             \x20 }\n\
+             fn main() -> Int {\n\
+             \x20 println(sum([1, 2, 3, 4]))\n\
+             \x20 let xs = [10, 20, 30]\n\
+             \x20 println(xs[1])\n\
+             \x20 let ys = [10, 20, 30]\n\
+             \x20 println(len(ys))\n\
+             \x20 let zs = [1, 2] + [3, 4]\n\
+             \x20 println(len(zs))\n\
+             \x20 let names = [\"Ada\", \"Bob\"]\n\
+             \x20 for name in names { println(name) }\n\
+             \x20 let flags = [true, false]\n\
+             \x20 for flag in flags { println(flag) }\n\
+             \x20 0\n\
+             \x20 }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "10\n20\n3\n4\nAda\nBob\ntrue\nfalse\n"
         );
         assert_eq!(output.status.code(), Some(0));
     }

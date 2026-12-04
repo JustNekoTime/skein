@@ -10,22 +10,46 @@ use std::fmt;
 use pl_ast::{BinOp as AstBinOp, Block, Expr, Item, Program, Stmt, TypeExpr, UnOp};
 use pl_lexer::Span;
 
-/// Скалярный тип, который умеет M4a.
+/// Скалярный тип элемента списка.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElemType {
+    Int,
+    Bool,
+    Str,
+}
+
+impl ElemType {
+    pub fn ty(self) -> Type {
+        match self {
+            ElemType::Int => Type::Int,
+            ElemType::Bool => Type::Bool,
+            ElemType::Str => Type::Str,
+        }
+    }
+
+    pub fn name(self) -> String {
+        self.ty().name()
+    }
+}
+
+/// Тип значения в core IR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     Int,
     Bool,
     Str,
     Unit,
+    List(ElemType),
 }
 
 impl Type {
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Type::Int => "Int",
-            Type::Bool => "Bool",
-            Type::Str => "Str",
-            Type::Unit => "()",
+            Type::Int => "Int".to_string(),
+            Type::Bool => "Bool".to_string(),
+            Type::Str => "Str".to_string(),
+            Type::Unit => "()".to_string(),
+            Type::List(elem) => format!("[{}]", elem.name()),
         }
     }
 }
@@ -105,6 +129,27 @@ pub enum Inst {
     StrLen {
         dst: Reg,
         src: Reg,
+    },
+    ListMake {
+        dst: Reg,
+        elem: ElemType,
+        elems: Vec<Reg>,
+    },
+    ListLen {
+        dst: Reg,
+        src: Reg,
+    },
+    ListIndex {
+        dst: Reg,
+        list: Reg,
+        index: Reg,
+        elem: ElemType,
+    },
+    ListConcat {
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+        elem: ElemType,
     },
     Call {
         dst: Option<Reg>,
@@ -278,6 +323,11 @@ fn lower_function(
                         dst: reg,
                         value: String::new(),
                     }),
+                    Type::List(elem) => lowerer.emit(Inst::ListMake {
+                        dst: reg,
+                        elem,
+                        elems: Vec::new(),
+                    }),
                     Type::Unit => {}
                 }
                 Some(reg)
@@ -316,6 +366,24 @@ fn type_from_expr(ty: &TypeExpr) -> Result<Type, LowerError> {
         }
         TypeExpr::Unit { .. } => Ok(Type::Unit),
         TypeExpr::Tuple { items, .. } if items.is_empty() => Ok(Type::Unit),
+        TypeExpr::List { inner, span } => {
+            let elem = type_from_expr(inner)?;
+            let elem = match elem {
+                Type::Int => ElemType::Int,
+                Type::Bool => ElemType::Bool,
+                Type::Str => ElemType::Str,
+                other => {
+                    return Err(LowerError::new(
+                        format!(
+                            "нативный бэкенд M4b пока не поддерживает список из {}",
+                            other.name()
+                        ),
+                        *span,
+                    ));
+                }
+            };
+            Ok(Type::List(elem))
+        }
         other => Err(LowerError::new(
             "нативный бэкенд M4b пока поддерживает только Int, Bool, Str и ()",
             other.span(),
@@ -479,10 +547,15 @@ impl<'a> FunctionLowerer<'a> {
                 self.lower_while(cond, body, *span)?;
                 Ok(Value::unit())
             }
-            Stmt::For { span, .. } => Err(LowerError::new(
-                "нативный бэкенд M4a пока не поддерживает `for`",
-                *span,
-            )),
+            Stmt::For {
+                name,
+                iterable,
+                body,
+                span,
+            } => {
+                self.lower_for(name, iterable, body, *span)?;
+                Ok(Value::unit())
+            }
         }
     }
 
@@ -538,6 +611,9 @@ impl<'a> FunctionLowerer<'a> {
                 if left.ty == Type::Str || right.ty == Type::Str {
                     return self.lower_string_binary(*op, left, right, *span);
                 }
+                if matches!(left.ty, Type::List(_)) || matches!(right.ty, Type::List(_)) {
+                    return self.lower_list_binary(*op, left, right, *span);
+                }
                 let (op, ty) = binary_type(*op, left.ty, right.ty, *span)?;
                 let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
                     return Err(LowerError::new("операнд без регистра", *span));
@@ -572,8 +648,16 @@ impl<'a> FunctionLowerer<'a> {
                         self.emit(Inst::StrLen { dst, src });
                         return Ok(Value::scalar(Type::Int, dst));
                     }
+                    if matches!(value.ty, Type::List(_)) {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("список без регистра", args[0].span()));
+                        };
+                        let dst = self.alloc_reg(Type::Int);
+                        self.emit(Inst::ListLen { dst, src });
+                        return Ok(Value::scalar(Type::Int, dst));
+                    }
                     return Err(LowerError::new(
-                        "нативный `len` пока поддерживает только Str",
+                        "нативный `len` пока поддерживает Str и List",
                         args[0].span(),
                     ));
                 }
@@ -628,6 +712,8 @@ impl<'a> FunctionLowerer<'a> {
                     None => Value::unit(),
                 })
             }
+            Expr::List { items, span } => self.lower_list(items, *span),
+            Expr::Index { base, index, span } => self.lower_index(base, index, *span),
             Expr::Block(block) => self.lower_block(block),
             other => Err(LowerError::new(
                 "нативный бэкенд M4a пока не поддерживает это выражение",
@@ -751,6 +837,125 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn lower_list(&mut self, items: &[Expr], span: Span) -> Result<Value, LowerError> {
+        let Some(first) = items.first() else {
+            return Err(LowerError::new(
+                "пустой список в native требует явной аннотации (M4b.2b)",
+                span,
+            ));
+        };
+        let first = self.lower_expr(first)?;
+        let elem = match first.ty {
+            Type::Int => ElemType::Int,
+            Type::Bool => ElemType::Bool,
+            Type::Str => ElemType::Str,
+            other => {
+                return Err(LowerError::new(
+                    format!("список из {} пока не поддерживается", other.name()),
+                    span,
+                ));
+            }
+        };
+        let mut elems = Vec::new();
+        let Some(reg) = first.reg else {
+            return Err(LowerError::new("элемент списка без регистра", span));
+        };
+        elems.push(reg);
+        for item in &items[1..] {
+            let value = self.lower_expr(item)?;
+            if value.ty != elem.ty() {
+                return Err(LowerError::new(
+                    format!(
+                        "элементы списка имеют разные типы: {} и {}",
+                        elem.ty().name(),
+                        value.ty.name()
+                    ),
+                    item.span(),
+                ));
+            }
+            let Some(reg) = value.reg else {
+                return Err(LowerError::new("элемент списка без регистра", item.span()));
+            };
+            elems.push(reg);
+        }
+        let dst = self.alloc_reg(Type::List(elem));
+        self.emit(Inst::ListMake { dst, elem, elems });
+        Ok(Value::scalar(Type::List(elem), dst))
+    }
+
+    fn lower_index(&mut self, base: &Expr, index: &Expr, span: Span) -> Result<Value, LowerError> {
+        let base = self.lower_expr(base)?;
+        let Type::List(elem) = base.ty else {
+            return Err(LowerError::new(
+                "нативная индексация пока поддерживает только списки",
+                span,
+            ));
+        };
+        let Some(list) = base.reg else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        let index_value = self.lower_expr(index)?;
+        if index_value.ty != Type::Int {
+            return Err(LowerError::new(
+                "индекс списка должен быть Int",
+                index.span(),
+            ));
+        }
+        let Some(index_reg) = index_value.reg else {
+            return Err(LowerError::new("индекс без регистра", index.span()));
+        };
+        let ty = elem.ty();
+        let dst = self.alloc_reg(ty);
+        self.emit(Inst::ListIndex {
+            dst,
+            list,
+            index: index_reg,
+            elem,
+        });
+        Ok(Value::scalar(ty, dst))
+    }
+
+    fn lower_list_binary(
+        &mut self,
+        op: AstBinOp,
+        left: Value,
+        right: Value,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let (Type::List(left_elem), Type::List(right_elem)) = (left.ty, right.ty) else {
+            return Err(LowerError::new("оба операнда должны быть списками", span));
+        };
+        if left_elem != right_elem {
+            return Err(LowerError::new(
+                format!(
+                    "списки разных типов: [{}] и [{}]",
+                    left_elem.name(),
+                    right_elem.name()
+                ),
+                span,
+            ));
+        }
+        let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        match op {
+            AstBinOp::Add => {
+                let dst = self.alloc_reg(Type::List(left_elem));
+                self.emit(Inst::ListConcat {
+                    dst,
+                    lhs,
+                    rhs,
+                    elem: left_elem,
+                });
+                Ok(Value::scalar(Type::List(left_elem), dst))
+            }
+            _ => Err(LowerError::new(
+                "для списков в native поддерживается только `+`",
+                span,
+            )),
+        }
+    }
+
     fn lower_string_binary(
         &mut self,
         op: AstBinOp,
@@ -867,6 +1072,84 @@ impl<'a> FunctionLowerer<'a> {
 
         self.emit(Inst::Label(end_label));
         Ok(Value::scalar(Type::Bool, dst))
+    }
+
+    fn lower_for(
+        &mut self,
+        name: &pl_ast::Ident,
+        iterable: &Expr,
+        body: &Block,
+        span: Span,
+    ) -> Result<(), LowerError> {
+        let iterable = self.lower_expr(iterable)?;
+        let Type::List(elem) = iterable.ty else {
+            return Err(LowerError::new(
+                "нативный `for` пока поддерживает только списки",
+                span,
+            ));
+        };
+        let Some(list) = iterable.reg else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        let len = self.alloc_reg(Type::Int);
+        self.emit(Inst::ListLen {
+            dst: len,
+            src: list,
+        });
+        let index = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: index,
+            value: 0,
+        });
+        let one = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt { dst: one, value: 1 });
+
+        let head = self.fresh_label();
+        let body_label = self.fresh_label();
+        let increment = self.fresh_label();
+        let end = self.fresh_label();
+        self.emit(Inst::Jump(head));
+        self.emit(Inst::Label(head));
+        let cond = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: cond,
+            op: BinaryOp::Lt,
+            lhs: index,
+            rhs: len,
+        });
+        self.emit(Inst::BrIf {
+            cond,
+            then_label: body_label,
+            else_label: end,
+        });
+
+        self.emit(Inst::Label(body_label));
+        self.locals.push(HashMap::new());
+        let elem_ty = elem.ty();
+        let elem_reg = self.alloc_reg(elem_ty);
+        self.emit(Inst::ListIndex {
+            dst: elem_reg,
+            list,
+            index,
+            elem,
+        });
+        self.define(name.name.clone(), Value::scalar(elem_ty, elem_reg));
+        self.loops.push((end, increment));
+        let body_result = self.lower_block(body);
+        self.loops.pop();
+        self.locals.pop();
+        body_result?;
+
+        self.emit(Inst::Label(increment));
+        self.emit(Inst::Binary {
+            dst: index,
+            op: BinaryOp::Add,
+            lhs: index,
+            rhs: one,
+        });
+        self.emit(Inst::Jump(head));
+        self.emit(Inst::Label(end));
+        Ok(())
     }
 
     fn lower_while(&mut self, cond: &Expr, body: &Block, span: Span) -> Result<(), LowerError> {
@@ -1033,10 +1316,24 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_for_loop() {
-        let program =
-            parse_source("fn main() {\n  for i in [1, 2] { println(i) }\n}").expect("parse");
-        let error = lower(&program).unwrap_err();
-        assert!(error.message.contains("for"), "{error:?}");
+    fn lowers_list_literal_for_and_index() {
+        let module = lower_src(
+            "fn main() {\n\
+             \x20 let xs = [1, 2, 3]\n\
+             \x20 for x in xs { println(x) }\n\
+             \x20 let ys = [4, 5]\n\
+             \x20 println(ys[0])\n\
+             \x20 }",
+        );
+        let main = &module.functions[0];
+        assert!(main.body.iter().any(|inst| matches!(
+            inst,
+            Inst::ListMake { elem: ElemType::Int, elems, .. } if elems.len() == 3
+        )));
+        assert!(
+            main.body
+                .iter()
+                .any(|inst| matches!(inst, Inst::ListIndex { .. }))
+        );
     }
 }

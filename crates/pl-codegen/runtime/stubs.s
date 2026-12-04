@@ -170,3 +170,57 @@ pl_str_eq:
 pl_str_len:
     mov rax, [rdi]
     ret
+
+# pl_list_get(list, index) -> i64; выход за границы завершает процесс.
+.global pl_list_get
+pl_list_get:
+    mov rax, [rdi]
+    cmp rsi, rax
+    jae .list_get_bad
+    mov rax, [rdi+rsi*8+8]
+    ret
+.list_get_bad:
+    mov edi, 1
+    mov eax, 60          # exit
+    syscall
+
+# pl_list_concat(a, b) -> новый list*.
+.global pl_list_concat
+pl_list_concat:
+    sub rsp, 32
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    mov rax, [rdi]
+    mov rcx, [rsi]
+    mov [rsp+16], rax
+    mov [rsp+24], rcx
+    lea rdx, [rax+rcx]
+    lea rdi, [rdx*8+8]
+    add rdi, 15
+    and rdi, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, rdi
+    cmp rcx, qword ptr [HEAP_END]
+    ja .list_concat_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r8, rax
+    mov rdx, [rsp+16]
+    add rdx, [rsp+24]
+    mov [r8], rdx
+    mov rsi, [rsp]
+    add rsi, 8
+    lea rdi, [r8+8]
+    mov rcx, [rsp+16]
+    rep movsq
+    mov rsi, [rsp+8]
+    add rsi, 8
+    mov rcx, [rsp+24]
+    rep movsq
+    mov rax, r8
+    add rsp, 32
+    ret
+.list_concat_oom:
+    mov edi, 1
+    mov eax, 60          # exit
+    syscall
