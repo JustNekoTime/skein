@@ -1,4 +1,4 @@
-//! Cranelift backend и минимальный ELF-линкер для M4a.
+//! Cranelift backend и минимальный ELF-линкер для M4b.
 //!
 //! Наружу отдаётся готовый статический ELF для x86-64 Linux. Код не
 //! использует libc: `_start`, `write` и `exit` реализованы syscall-заглушками.
@@ -51,7 +51,7 @@ pub fn compile(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
 
 fn cl_type(ty: Type) -> Option<cl::Type> {
     match ty {
-        Type::Int => Some(cl::I64),
+        Type::Int | Type::Str => Some(cl::I64),
         Type::Bool => Some(cl::I8),
         Type::Unit => None,
     }
@@ -80,6 +80,10 @@ struct CompiledModule {
     func_ids: HashMap<String, FuncId>,
     print_id: FuncId,
     print_int_id: FuncId,
+    println_str_id: FuncId,
+    str_concat_id: FuncId,
+    str_eq_id: FuncId,
+    str_len_id: FuncId,
     data_ids: HashMap<String, DataId>,
 }
 
@@ -118,6 +122,39 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
     let print_int_id = object_module
         .declare_function("pl_println_int", Linkage::Import, &print_int_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_println_int: {error}")))?;
+    let println_str_sig = print_int_sig.clone();
+    let println_str_id = object_module
+        .declare_function("pl_println_str", Linkage::Import, &println_str_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_println_str: {error}")))?;
+    let str_binary_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let str_concat_id = object_module
+        .declare_function("pl_str_concat", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_concat: {error}")))?;
+    let str_eq_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::I8));
+        sig
+    };
+    let str_eq_id = object_module
+        .declare_function("pl_str_eq", Linkage::Import, &str_eq_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_eq: {error}")))?;
+    let str_len_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let str_len_id = object_module
+        .declare_function("pl_str_len", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_len: {error}")))?;
 
     let mut func_ids = HashMap::new();
     for function in &module.functions {
@@ -146,8 +183,11 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
     let mut strings = BTreeSet::new();
     for function in &module.functions {
         for inst in &function.body {
-            if let Inst::PrintStr(text) = inst {
-                strings.insert(text.clone());
+            match inst {
+                Inst::PrintStr(text) | Inst::ConstStr { value: text, .. } => {
+                    strings.insert(text.clone());
+                }
+                _ => {}
             }
         }
     }
@@ -157,9 +197,11 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
         let id = object_module
             .declare_data(&name, Linkage::Local, false, false)
             .map_err(|error| CodegenError::new(format!("declare {name}: {error}")))?;
+        let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(text.as_bytes());
         let mut data = DataDescription::new();
-        data.define(text.as_bytes().to_vec().into_boxed_slice());
-        data.set_align(1);
+        data.define(bytes.into_boxed_slice());
+        data.set_align(8);
         object_module
             .define_data(id, &data)
             .map_err(|error| CodegenError::new(format!("define {name}: {error}")))?;
@@ -171,6 +213,10 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
         func_ids,
         print_id,
         print_int_id,
+        println_str_id,
+        str_concat_id,
+        str_eq_id,
+        str_len_id,
         data_ids,
     };
 
@@ -270,6 +316,15 @@ fn compile_function(
                 let value = builder.ins().iconst(cl::I8, i64::from(*value));
                 builder.def_var(variables[dst.0 as usize], value);
             }
+            Inst::ConstStr { dst, value } => {
+                let data_id = *compiled
+                    .data_ids
+                    .get(value)
+                    .ok_or_else(|| CodegenError::new("строка не объявлена"))?;
+                let global = compiled.module.declare_data_in_func(data_id, builder.func);
+                let ptr = builder.ins().global_value(cl::I64, global);
+                builder.def_var(variables[dst.0 as usize], ptr);
+            }
             Inst::Copy { dst, src } => {
                 let value = builder.use_var(variables[src.0 as usize]);
                 builder.def_var(variables[dst.0 as usize], value);
@@ -292,6 +347,35 @@ fn compile_function(
                         builder.ins().bxor(value, one)
                     }
                 };
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrConcat { dst, lhs, rhs } => {
+                let lhs = builder.use_var(variables[lhs.0 as usize]);
+                let rhs = builder.use_var(variables[rhs.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_concat_id, builder.func);
+                let call = builder.ins().call(callee, &[lhs, rhs]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrEq { dst, lhs, rhs } => {
+                let lhs = builder.use_var(variables[lhs.0 as usize]);
+                let rhs = builder.use_var(variables[rhs.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_eq_id, builder.func);
+                let call = builder.ins().call(callee, &[lhs, rhs]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrLen { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_len_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::Call {
@@ -330,11 +414,19 @@ fn compile_function(
                     .ok_or_else(|| CodegenError::new("строка не объявлена"))?;
                 let global = compiled.module.declare_data_in_func(data_id, builder.func);
                 let ptr = builder.ins().global_value(cl::I64, global);
+                let ptr = builder.ins().iadd_imm(ptr, 8);
                 let len = builder.ins().iconst(cl::I64, text.len() as i64);
                 let print = compiled
                     .module
                     .declare_func_in_func(compiled.print_id, builder.func);
                 builder.ins().call(print, &[ptr, len]);
+            }
+            Inst::PrintStrValue(reg) => {
+                let value = builder.use_var(variables[reg.0 as usize]);
+                let print = compiled
+                    .module
+                    .declare_func_in_func(compiled.println_str_id, builder.func);
+                builder.ins().call(print, &[value]);
             }
             Inst::PrintInt(reg) => {
                 let value = builder.use_var(variables[reg.0 as usize]);
@@ -430,6 +522,17 @@ fn emit_binary(
 
 const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
+const RUNTIME_BASE: u64 = 0x0100_0000;
+const RUNTIME_GLOBALS_SIZE: u64 = 16;
+const HEAP_SIZE: u64 = 16 * 1024 * 1024;
+
+const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
+const STUB_PRINT_OFFSET: usize = 0x0e;
+const STUB_PRINT_INT_OFFSET: usize = 0x20;
+const STUB_PRINTLN_STR_OFFSET: usize = 0xcb;
+const STUB_STR_CONCAT_OFFSET: usize = 0xfa;
+const STUB_STR_EQ_OFFSET: usize = 0x18b;
+const STUB_STR_LEN_OFFSET: usize = 0x1ba;
 
 struct LinkSection {
     index: SectionIndex,
@@ -479,16 +582,13 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
 
     let mut output = vec![0u8; ELF_TEXT_OFFSET as usize];
     let start_address = ELF_BASE + ELF_TEXT_OFFSET;
-    let start_stub = start_stub();
-    output.extend_from_slice(&start_stub);
-
-    let print_address = align_output(&mut output, 16);
-    let print_stub = print_stub();
-    output.extend_from_slice(&print_stub);
-
-    let print_int_address = align_output(&mut output, 16);
-    let print_int_stub = print_int_stub();
-    output.extend_from_slice(&print_int_stub);
+    output.extend_from_slice(RUNTIME_STUBS);
+    let print_address = start_address + STUB_PRINT_OFFSET as u64;
+    let print_int_address = start_address + STUB_PRINT_INT_OFFSET as u64;
+    let println_str_address = start_address + STUB_PRINTLN_STR_OFFSET as u64;
+    let str_concat_address = start_address + STUB_STR_CONCAT_OFFSET as u64;
+    let str_eq_address = start_address + STUB_STR_EQ_OFFSET as u64;
+    let str_len_address = start_address + STUB_STR_LEN_OFFSET as u64;
 
     for section in sections
         .iter_mut()
@@ -534,6 +634,17 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
         bss_end = section.address + section.size;
     }
 
+    if bss_end > RUNTIME_BASE {
+        return Err(CodegenError::new(
+            "данные программы пересекаются с runtime-сегментом",
+        ));
+    }
+    let program_data_end = output.len();
+    let runtime_offset = align_output(&mut output, 0x1000);
+    let heap_start = RUNTIME_BASE + RUNTIME_GLOBALS_SIZE;
+    output.extend_from_slice(&heap_start.to_le_bytes());
+    output.extend_from_slice(&(heap_start + HEAP_SIZE).to_le_bytes());
+
     let mut symbol_addresses = HashMap::new();
     for symbol in file.symbols() {
         let Some(section_index) = symbol.section_index() else {
@@ -550,14 +661,12 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
 
     let mut externals = HashMap::new();
     externals.insert("_start".to_string(), start_address);
-    externals.insert(
-        "pl_print".to_string(),
-        (ELF_BASE + print_address as u64) as u64,
-    );
-    externals.insert(
-        "pl_println_int".to_string(),
-        ELF_BASE + print_int_address as u64,
-    );
+    externals.insert("pl_print".to_string(), print_address);
+    externals.insert("pl_println_int".to_string(), print_int_address);
+    externals.insert("pl_println_str".to_string(), println_str_address);
+    externals.insert("pl_str_concat".to_string(), str_concat_address);
+    externals.insert("pl_str_eq".to_string(), str_eq_address);
+    externals.insert("pl_str_len".to_string(), str_len_address);
     let main_address = file
         .symbols()
         .find(|symbol| symbol.name().ok() == Some("main"))
@@ -618,7 +727,6 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
         output[start..start + data.len()].copy_from_slice(&data);
     }
 
-    let file_size = output.len() as u64;
     let mut segments = vec![ProgramSegment {
         offset: 0,
         vaddr: ELF_BASE,
@@ -627,7 +735,7 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
         flags: 5, // R | X
     }];
     if has_rw {
-        let rw_file_size = file_size.saturating_sub(data_start as u64);
+        let rw_file_size = (program_data_end as u64).saturating_sub(data_start as u64);
         let rw_mem_size = bss_end
             .saturating_sub(ELF_BASE + data_start as u64)
             .max(rw_file_size);
@@ -639,6 +747,13 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
             flags: 6, // R | W
         });
     }
+    segments.push(ProgramSegment {
+        offset: runtime_offset as u64,
+        vaddr: RUNTIME_BASE,
+        file_size: RUNTIME_GLOBALS_SIZE,
+        mem_size: RUNTIME_GLOBALS_SIZE + HEAP_SIZE,
+        flags: 6, // R | W
+    });
     write_elf_header(&mut output, start_address, &segments);
     Ok(output)
 }
@@ -797,73 +912,6 @@ fn write_elf_header(output: &mut [u8], entry: u64, segments: &[ProgramSegment]) 
     }
 }
 
-fn start_stub() -> Vec<u8> {
-    // call main; mov edi, eax; mov eax, 60; syscall
-    vec![
-        0xE8, 0, 0, 0, 0, // call rel32 (patched)
-        0x89, 0xC7, // mov edi, eax
-        0xB8, 0x3C, 0x00, 0x00, 0x00, // mov eax, 60
-        0x0F, 0x05, // syscall
-    ]
-}
-
-fn print_stub() -> Vec<u8> {
-    // rdi = ptr, rsi = len
-    // mov edx, esi; mov rsi, rdi; mov edi, 1; mov eax, 1; syscall; ret
-    vec![
-        0x89, 0xF2, // mov edx, esi
-        0x48, 0x89, 0xFE, // mov rsi, rdi
-        0xBF, 0x01, 0x00, 0x00, 0x00, // mov edi, 1
-        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
-        0x0F, 0x05, // syscall
-        0xC3, // ret
-    ]
-}
-
-fn print_int_stub() -> Vec<u8> {
-    // pl_println_int(i64): печатает знаковое число в десятичном виде и '\n'.
-    // Исходник: crates/pl-codegen/runtime/print_int.s.
-    vec![
-        0x48, 0x83, 0xEC, 0x30, // sub rsp, 48
-        0x48, 0x89, 0xF8, // mov rax, rdi
-        0x45, 0x31, 0xC0, // xor r8d, r8d
-        0x48, 0x85, 0xC0, // test rax, rax
-        0x79, 0x09, // jns .positive
-        0x41, 0xB8, 0x01, 0x00, 0x00, 0x00, // mov r8d, 1
-        0x48, 0xF7, 0xD8, // neg rax
-        // .positive:
-        0x4C, 0x8D, 0x4C, 0x24, 0x28, // lea r9, [rsp+40]
-        0x4C, 0x89, 0xCE, // mov rsi, r9
-        0x49, 0xC7, 0xC2, 0x0A, 0x00, 0x00, 0x00, // mov r10, 10
-        // .convert:
-        0x31, 0xD2, // xor edx, edx
-        0x49, 0xF7, 0xF2, // div r10
-        0x80, 0xC2, 0x30, // add dl, '0'
-        0x48, 0xFF, 0xCE, // dec rsi
-        0x88, 0x16, // mov [rsi], dl
-        0x48, 0x85, 0xC0, // test rax, rax
-        0x75, 0xEE, // jnz .convert
-        0x45, 0x85, 0xC0, // test r8d, r8d
-        0x74, 0x06, // jz .write
-        0x48, 0xFF, 0xCE, // dec rsi
-        0xC6, 0x06, 0x2D, // mov byte [rsi], '-'
-        // .write:
-        0x4C, 0x89, 0xCA, // mov rdx, r9
-        0x48, 0x29, 0xF2, // sub rdx, rsi
-        0xBF, 0x01, 0x00, 0x00, 0x00, // mov edi, 1
-        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1 (write)
-        0x0F, 0x05, // syscall
-        0xC6, 0x44, 0x24, 0x28, 0x0A, // mov byte [rsp+40], '\n'
-        0x48, 0x8D, 0x74, 0x24, 0x28, // lea rsi, [rsp+40]
-        0xBA, 0x01, 0x00, 0x00, 0x00, // mov edx, 1
-        0xBF, 0x01, 0x00, 0x00, 0x00, // mov edi, 1
-        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1 (write)
-        0x0F, 0x05, // syscall
-        0x48, 0x83, 0xC4, 0x30, // add rsp, 48
-        0xC3, // ret
-    ]
-}
-
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use super::*;
@@ -915,9 +963,10 @@ mod tests {
         let file = object::File::parse(&*elf).expect("valid ELF");
         assert_eq!(file.entry(), 0x401000);
         let headers = program_headers(&elf);
-        assert_eq!(headers.len(), 2);
+        assert_eq!(headers.len(), 3);
         assert_eq!(headers[0].0, 5, "text: R|X");
         assert_eq!(headers[1].0, 6, "data: R|W");
+        assert_eq!(headers[2].0, 6, "runtime/heap: R|W");
         assert!(headers[1].2 > 0);
         assert!(headers.iter().all(|(flags, _, _)| flags & 7 != 7));
         let output = run_elf(&elf);
@@ -956,6 +1005,29 @@ mod tests {
         );
         let output = run_elf(&elf);
         assert_eq!(String::from_utf8_lossy(&output.stdout), "120\n-42\n");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_strings() {
+        let elf = compile_src(
+            "fn main() -> Int {\n\
+             \x20 let a = \"hello\"\n\
+             \x20 let b = \" world\"\n\
+             \x20 let c = a + b\n\
+             \x20 println(c)\n\
+             \x20 let d = \"hello\" + \" world\"\n\
+             \x20 println(len(d))\n\
+             \x20 println(\"hello\" == \"hello\")\n\
+             \x20 println(\"hello\" != \"world\")\n\
+             \x20 0\n\
+             \x20 }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "hello world\n11\ntrue\ntrue\n"
+        );
         assert_eq!(output.status.code(), Some(0));
     }
 

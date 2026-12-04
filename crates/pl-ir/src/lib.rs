@@ -15,6 +15,7 @@ use pl_lexer::Span;
 pub enum Type {
     Int,
     Bool,
+    Str,
     Unit,
 }
 
@@ -23,6 +24,7 @@ impl Type {
         match self {
             Type::Int => "Int",
             Type::Bool => "Bool",
+            Type::Str => "Str",
             Type::Unit => "()",
         }
     }
@@ -71,6 +73,10 @@ pub enum Inst {
         dst: Reg,
         value: bool,
     },
+    ConstStr {
+        dst: Reg,
+        value: String,
+    },
     Copy {
         dst: Reg,
         src: Reg,
@@ -86,6 +92,20 @@ pub enum Inst {
         op: UnaryOp,
         src: Reg,
     },
+    StrConcat {
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    StrEq {
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    StrLen {
+        dst: Reg,
+        src: Reg,
+    },
     Call {
         dst: Option<Reg>,
         function: String,
@@ -95,6 +115,8 @@ pub enum Inst {
     PrintStr(String),
     /// Напечатать Int и перевод строки.
     PrintInt(Reg),
+    /// Напечатать Str-значение и перевод строки.
+    PrintStrValue(Reg),
     Label(Label),
     Jump(Label),
     BrIf {
@@ -252,6 +274,10 @@ fn lower_function(
                         dst: reg,
                         value: false,
                     }),
+                    Type::Str => lowerer.emit(Inst::ConstStr {
+                        dst: reg,
+                        value: String::new(),
+                    }),
                     Type::Unit => {}
                 }
                 Some(reg)
@@ -274,6 +300,8 @@ fn type_from_expr(ty: &TypeExpr) -> Result<Type, LowerError> {
                 Ok(Type::Int)
             } else if lower == "bool" {
                 Ok(Type::Bool)
+            } else if lower == "str" {
+                Ok(Type::Str)
             } else if lower == "unit" {
                 Ok(Type::Unit)
             } else {
@@ -289,7 +317,7 @@ fn type_from_expr(ty: &TypeExpr) -> Result<Type, LowerError> {
         TypeExpr::Unit { .. } => Ok(Type::Unit),
         TypeExpr::Tuple { items, .. } if items.is_empty() => Ok(Type::Unit),
         other => Err(LowerError::new(
-            "нативный бэкенд M4a пока поддерживает только Int, Bool и ()",
+            "нативный бэкенд M4b пока поддерживает только Int, Bool, Str и ()",
             other.span(),
         )),
     }
@@ -471,6 +499,14 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(Value::scalar(Type::Bool, dst))
             }
             Expr::Unit { .. } => Ok(Value::unit()),
+            Expr::Str { value, .. } => {
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::ConstStr {
+                    dst,
+                    value: value.clone(),
+                });
+                Ok(Value::scalar(Type::Str, dst))
+            }
             Expr::Ident(ident) => self.lookup(&ident.name, ident.span),
             Expr::Unary { op, expr, span } => {
                 let value = self.lower_expr(expr)?;
@@ -499,6 +535,9 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let left = self.lower_expr(lhs)?;
                 let right = self.lower_expr(rhs)?;
+                if left.ty == Type::Str || right.ty == Type::Str {
+                    return self.lower_string_binary(*op, left, right, *span);
+                }
                 let (op, ty) = binary_type(*op, left.ty, right.ty, *span)?;
                 let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
                     return Err(LowerError::new("операнд без регистра", *span));
@@ -522,6 +561,21 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 if ident.name == "println" {
                     return self.lower_println(args, *span);
+                }
+                if ident.name == "len" && args.len() == 1 {
+                    let value = self.lower_expr(&args[0])?;
+                    if value.ty == Type::Str {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("Str без регистра", args[0].span()));
+                        };
+                        let dst = self.alloc_reg(Type::Int);
+                        self.emit(Inst::StrLen { dst, src });
+                        return Ok(Value::scalar(Type::Int, dst));
+                    }
+                    return Err(LowerError::new(
+                        "нативный `len` пока поддерживает только Str",
+                        args[0].span(),
+                    ));
                 }
                 let Some(signature) = self.signatures.get(&ident.name).cloned() else {
                     return Err(LowerError::new(
@@ -602,6 +656,9 @@ impl<'a> FunctionLowerer<'a> {
                         self.emit(Inst::PrintInt(reg));
                     }
                     (Type::Bool, Some(reg)) => self.lower_print_bool(reg),
+                    (Type::Str, Some(reg)) => {
+                        self.emit(Inst::PrintStrValue(reg));
+                    }
                     (ty, _) => {
                         return Err(LowerError::new(
                             format!("println пока не умеет печатать {}", ty.name()),
@@ -691,6 +748,51 @@ impl<'a> FunctionLowerer<'a> {
             };
             let _ = else_value;
             Ok(Value::scalar(then_value.ty, reg))
+        }
+    }
+
+    fn lower_string_binary(
+        &mut self,
+        op: AstBinOp,
+        left: Value,
+        right: Value,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if left.ty != Type::Str || right.ty != Type::Str {
+            return Err(LowerError::new(
+                format!(
+                    "строковый оператор не применим к {} и {}",
+                    left.ty.name(),
+                    right.ty.name()
+                ),
+                span,
+            ));
+        }
+        let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+            return Err(LowerError::new("Str без регистра", span));
+        };
+        match op {
+            AstBinOp::Add => {
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::StrConcat { dst, lhs, rhs });
+                Ok(Value::scalar(Type::Str, dst))
+            }
+            AstBinOp::Eq | AstBinOp::NotEq => {
+                let dst = self.alloc_reg(Type::Bool);
+                self.emit(Inst::StrEq { dst, lhs, rhs });
+                if op == AstBinOp::NotEq {
+                    self.emit(Inst::Unary {
+                        dst,
+                        op: UnaryOp::Not,
+                        src: dst,
+                    });
+                }
+                Ok(Value::scalar(Type::Bool, dst))
+            }
+            _ => Err(LowerError::new(
+                "для Str поддерживаются только `+`, `==` и `!=`",
+                span,
+            )),
         }
     }
 
@@ -895,6 +997,39 @@ mod tests {
                 .any(|inst| matches!(inst, Inst::BrIf { .. }))
         );
         assert!(main.body.iter().any(|inst| matches!(inst, Inst::Jump(_))));
+    }
+
+    #[test]
+    fn lowers_string_values_and_ops() {
+        let module = lower_src(
+            "fn main() {\n\
+             \x20 let a = \"hello\"\n\
+             \x20 let b = a + \" world\"\n\
+             \x20 println(b)\n\
+             \x20 println(len(b))\n\
+             \x20 }",
+        );
+        let main = &module.functions[0];
+        assert!(
+            main.body
+                .iter()
+                .any(|inst| matches!(inst, Inst::ConstStr { value, .. } if value == "hello"))
+        );
+        assert!(
+            main.body
+                .iter()
+                .any(|inst| matches!(inst, Inst::StrConcat { .. }))
+        );
+        assert!(
+            main.body
+                .iter()
+                .any(|inst| matches!(inst, Inst::StrLen { .. }))
+        );
+        assert!(
+            main.body
+                .iter()
+                .any(|inst| matches!(inst, Inst::PrintStrValue(_)))
+        );
     }
 
     #[test]
