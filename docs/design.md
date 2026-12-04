@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.44 (черновик)
+**Версия:** 0.45 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.44 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.14).
+- [x] Дизайн-док v0.45 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.15).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.14 — 248.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.15 — 249.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1186,7 +1186,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 248 тестов после M10a–f.14 (modules, Char/Float/Bytes/fs/env, async/text, delta-таблицация, epoll reactor, TLS/сигналы).
+- 249 тестов после M10a–f.15 (modules, Char/Float/Bytes/fs/env, async/text/endian, delta-таблицация, epoll reactor, TLS/сигналы).
 
 ---
 
@@ -1400,7 +1400,8 @@ fn main() {
 - [x] **M10f.12:** native text builtins.
 - [x] **M10f.13:** постоянный epoll reactor с eventfd.
 - [x] **M10f.14:** SLG-подобная дельта-таблицация со стратификацией.
-- [ ] **M10f:** native logic/ELF, параллельный async, блокирующий пул, suspension негрунтовых подцелей.
+- [x] **M10f.15:** native endian-операции и ELF magic.
+- [ ] **M10f:** native logic/ELF-секции/остаток text, параллельный async, блокирующий пул, suspension негрунтовых подцелей.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

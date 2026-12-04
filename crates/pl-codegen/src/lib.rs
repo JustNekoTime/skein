@@ -163,6 +163,11 @@ struct CompiledModule {
     str_ends_id: FuncId,
     str_trim_id: FuncId,
     parse_int_id: FuncId,
+    read_u32_id: FuncId,
+    read_u64_id: FuncId,
+    write_u32_id: FuncId,
+    write_u64_id: FuncId,
+    elf_is_valid_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -375,6 +380,27 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let parse_int_id = object_module
         .declare_function("pl_parse_int", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_parse_int: {error}")))?;
+    let read_u32_id = object_module
+        .declare_function("pl_read_u32", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_read_u32: {error}")))?;
+    let read_u64_id = object_module
+        .declare_function("pl_read_u64", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_read_u64: {error}")))?;
+    let write_u32_id = object_module
+        .declare_function("pl_write_u32", Linkage::Import, &bytes_three_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_write_u32: {error}")))?;
+    let write_u64_id = object_module
+        .declare_function("pl_write_u64", Linkage::Import, &bytes_three_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_write_u64: {error}")))?;
+    let elf_is_valid_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::I8));
+        sig
+    };
+    let elf_is_valid_id = object_module
+        .declare_function("pl_elf_is_valid", Linkage::Import, &elf_is_valid_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_elf_is_valid: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -530,6 +556,11 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         str_ends_id,
         str_trim_id,
         parse_int_id,
+        read_u32_id,
+        read_u64_id,
+        write_u32_id,
+        write_u64_id,
+        elf_is_valid_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -1065,6 +1096,53 @@ fn compile_function(
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
+            Inst::ElfIsValid { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.elf_is_valid_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ReadU32Le { dst, src, offset } | Inst::ReadU64Le { dst, src, offset } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let offset = builder.use_var(variables[offset.0 as usize]);
+                let id = if matches!(inst, Inst::ReadU32Le { .. }) {
+                    compiled.read_u32_id
+                } else {
+                    compiled.read_u64_id
+                };
+                let callee = compiled.module.declare_func_in_func(id, builder.func);
+                let call = builder.ins().call(callee, &[value, offset]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::WriteU32Le {
+                dst,
+                src,
+                offset,
+                value,
+            }
+            | Inst::WriteU64Le {
+                dst,
+                src,
+                offset,
+                value,
+            } => {
+                let data = builder.use_var(variables[src.0 as usize]);
+                let offset = builder.use_var(variables[offset.0 as usize]);
+                let number = builder.use_var(variables[value.0 as usize]);
+                let id = if matches!(inst, Inst::WriteU32Le { .. }) {
+                    compiled.write_u32_id
+                } else {
+                    compiled.write_u64_id
+                };
+                let callee = compiled.module.declare_func_in_func(id, builder.func);
+                let call = builder.ins().call(callee, &[data, offset, number]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
             Inst::ParseInt { dst, src } => {
                 let value = builder.use_var(variables[src.0 as usize]);
                 let callee = compiled
@@ -1582,6 +1660,11 @@ struct StubLayout {
     str_ends: usize,
     str_trim: usize,
     parse_int: usize,
+    read_u32: usize,
+    read_u64: usize,
+    write_u32: usize,
+    write_u64: usize,
+    elf_is_valid: usize,
     list_get_safe: usize,
 }
 
@@ -1776,6 +1859,11 @@ fn link_object(
         ("pl_str_ends", Some(stubs.str_ends)),
         ("pl_str_trim", Some(stubs.str_trim)),
         ("pl_parse_int", Some(stubs.parse_int)),
+        ("pl_read_u32", Some(stubs.read_u32)),
+        ("pl_read_u64", Some(stubs.read_u64)),
+        ("pl_write_u32", Some(stubs.write_u32)),
+        ("pl_write_u64", Some(stubs.write_u64)),
+        ("pl_elf_is_valid", Some(stubs.elf_is_valid)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -3383,6 +3471,48 @@ mod tests {
             let elf = compile_src_with(source, Target::Aarch64);
             let path = std::env::temp_dir().join(format!(
                 "pl_native_arm_text_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_endian_and_elf_magic() {
+        let source = "fn main() {\n\
+             \x20 println(elf_is_valid(&b\"\\x7fELF\\x02\\x01\\x01\"))\n\
+             \x20 println(elf_is_valid(&b\"not elf\"))\n\
+             \x20 println(read_u32_le(&b\"\\x7fELF\", 0))\n\
+             \x20 let patched = write_u32_le(&b\"\\x7fELF\", 0, 0x11223344)\n\
+             \x20 println(read_u32_le(&patched, 0))\n\
+             }";
+        let expected = "true\nfalse\n1179403647\n287454020\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_elf_{}_{}.elf",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

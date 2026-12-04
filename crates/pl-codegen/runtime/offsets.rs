@@ -42,6 +42,11 @@ const X86_STUBS: StubLayout = StubLayout {
     str_ends: 0x15b0,
     str_trim: 0x15f0,
     parse_int: 0x1690,
+    read_u32: 0x1770,
+    read_u64: 0x17a0,
+    write_u32: 0x17d0,
+    write_u64: 0x1860,
+    elf_is_valid: 0x1920,
     list_get_safe: 0x607,
 };
 
@@ -85,5 +90,10 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     str_ends: 0x1850,
     str_trim: 0x18a4,
     parse_int: 0x197c,
+    read_u32: 0x1a94,
+    read_u64: 0x1ab8,
+    write_u32: 0x1adc,
+    write_u64: 0x1b5c,
+    elf_is_valid: 0x1c1c,
     list_get_safe: 0x6c0,
 };

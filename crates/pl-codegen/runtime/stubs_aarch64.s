@@ -2054,3 +2054,148 @@ pl_parse_int:
 .balign 4
 .parse_int_msg_a:
     .ascii "parse_int: invalid number\n"
+
+
+# pl_read_u32(Bytes*, i64 off) -> Int.
+.balign 4
+.global pl_read_u32
+pl_read_u32:
+    ldr x9, [x0]
+    cmp x1, x9
+    b.hi .bytes_range_err_a
+    sub x10, x9, x1
+    cmp x10, #4
+    b.lo .bytes_range_err_a
+    add x10, x0, #8
+    ldr w0, [x10, x1]
+    ret
+
+# pl_read_u64(Bytes*, i64 off) -> Int.
+.balign 4
+.global pl_read_u64
+pl_read_u64:
+    ldr x9, [x0]
+    cmp x1, x9
+    b.hi .bytes_range_err_a
+    sub x10, x9, x1
+    cmp x10, #8
+    b.lo .bytes_range_err_a
+    add x10, x0, #8
+    ldr x0, [x10, x1]
+    ret
+
+# pl_write_u32(Bytes*, i64 off, i64 value) -> Bytes*.
+.balign 4
+.global pl_write_u32
+pl_write_u32:
+    ldr x9, [x0]
+    cmp x1, x9
+    b.hi .bytes_range_err_a
+    sub x10, x9, x1
+    cmp x10, #4
+    b.lo .bytes_range_err_a
+    mov x11, x2
+    mov x12, x1
+    add x13, x9, #8
+    add x13, x13, #15
+    and x13, x13, #-16
+    movz x15, #0x0100, lsl #16
+    ldr x14, [x15]
+    add x16, x14, x13
+    ldr x17, [x15, #8]
+    cmp x16, x17
+    b.hi .str_oom_a
+    str x16, [x15]
+    str x9, [x14]
+    add x16, x0, #8
+    add x17, x14, #8
+    mov x13, x9
+.bytes_write32_copy:
+    cbz x13, .bytes_write32_done
+    ldrb w10, [x16], #1
+    strb w10, [x17], #1
+    sub x13, x13, #1
+    b .bytes_write32_copy
+.bytes_write32_done:
+    add x13, x14, #8
+    add x13, x13, x12
+    str w11, [x13]
+    mov x0, x14
+    ret
+
+# pl_write_u64(Bytes*, i64 off, i64 value) -> Bytes*.
+.balign 4
+.global pl_write_u64
+pl_write_u64:
+    ldr x9, [x0]
+    cmp x1, x9
+    b.hi .bytes_range_err_a
+    sub x10, x9, x1
+    cmp x10, #8
+    b.lo .bytes_range_err_a
+    mov x11, x2
+    mov x12, x1
+    add x13, x9, #8
+    add x13, x13, #15
+    and x13, x13, #-16
+    movz x15, #0x0100, lsl #16
+    ldr x14, [x15]
+    add x16, x14, x13
+    ldr x17, [x15, #8]
+    cmp x16, x17
+    b.hi .str_oom_a
+    str x16, [x15]
+    str x9, [x14]
+    add x16, x0, #8
+    add x17, x14, #8
+    mov x13, x9
+.bytes_write64_copy:
+    cbz x13, .bytes_write64_done
+    ldrb w10, [x16], #1
+    strb w10, [x17], #1
+    sub x13, x13, #1
+    b .bytes_write64_copy
+.bytes_write64_done:
+    add x13, x14, #8
+    add x13, x13, x12
+    str x11, [x13]
+    mov x0, x14
+    ret
+.bytes_range_err_a:
+    adr x1, .bytes_range_msg_a
+    mov x2, #30
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+.balign 4
+.bytes_range_msg_a:
+    .ascii "bytes: range is out of bounds\n"
+
+
+# pl_elf_is_valid(Bytes*) -> Bool.
+.balign 4
+.global pl_elf_is_valid
+pl_elf_is_valid:
+    ldr x9, [x0]
+    cmp x9, #4
+    b.lo .elf_invalid_a
+    ldrb w10, [x0, #8]
+    cmp w10, #0x7f
+    b.ne .elf_invalid_a
+    ldrb w10, [x0, #9]
+    cmp w10, #69
+    b.ne .elf_invalid_a
+    ldrb w10, [x0, #10]
+    cmp w10, #76
+    b.ne .elf_invalid_a
+    ldrb w10, [x0, #11]
+    cmp w10, #70
+    b.ne .elf_invalid_a
+    mov x0, #1
+    ret
+.elf_invalid_a:
+    mov x0, #0
+    ret

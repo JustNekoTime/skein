@@ -1872,3 +1872,140 @@ pl_parse_int:
 .parse_int_msg:
     .ascii "parse_int: invalid number\n"
 .set .parse_int_msg_len, . - .parse_int_msg
+
+
+# pl_read_u32(Bytes*, i64 off) -> Int.
+.p2align 4
+.global pl_read_u32
+pl_read_u32:
+    mov r8, [rdi]
+    cmp rsi, r8
+    ja .bytes_range_err
+    mov r9, r8
+    sub r9, rsi
+    cmp r9, 4
+    jb .bytes_range_err
+    mov eax, [rdi+rsi+8]
+    ret
+
+# pl_read_u64(Bytes*, i64 off) -> Int.
+.p2align 4
+.global pl_read_u64
+pl_read_u64:
+    mov r8, [rdi]
+    cmp rsi, r8
+    ja .bytes_range_err
+    mov r9, r8
+    sub r9, rsi
+    cmp r9, 8
+    jb .bytes_range_err
+    mov rax, [rdi+rsi+8]
+    ret
+
+# pl_write_u32(Bytes*, i64 off, i64 value) -> Bytes*.
+.p2align 4
+.global pl_write_u32
+pl_write_u32:
+    sub rsp, 16
+    mov [rsp], rsi
+    mov [rsp+8], rdx
+    mov r8, [rdi]
+    cmp rsi, r8
+    ja .bytes_range_err
+    mov r9, r8
+    sub r9, rsi
+    cmp r9, 4
+    jb .bytes_range_err
+    mov r10, r8
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .str_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r11, rax
+    mov [r11], r8
+    lea rsi, [rdi+8]
+    lea rdi, [r11+8]
+    mov rcx, r8
+    rep movsb
+    mov r10, [rsp]
+    mov edx, [rsp+8]
+    mov [r11+8+r10], edx
+    mov rax, r11
+    add rsp, 16
+    ret
+
+# pl_write_u64(Bytes*, i64 off, i64 value) -> Bytes*.
+.p2align 4
+.global pl_write_u64
+pl_write_u64:
+    sub rsp, 16
+    mov [rsp], rsi
+    mov [rsp+8], rdx
+    mov r8, [rdi]
+    cmp rsi, r8
+    ja .bytes_range_err
+    mov r9, r8
+    sub r9, rsi
+    cmp r9, 8
+    jb .bytes_range_err
+    mov r10, r8
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .str_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r11, rax
+    mov [r11], r8
+    lea rsi, [rdi+8]
+    lea rdi, [r11+8]
+    mov rcx, r8
+    rep movsb
+    mov r10, [rsp]
+    mov rdx, [rsp+8]
+    mov [r11+8+r10], rdx
+    mov rax, r11
+    add rsp, 16
+    ret
+.bytes_range_err:
+    lea rsi, [rip + .bytes_range_msg]
+    mov edx, offset .bytes_range_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.bytes_range_msg:
+    .ascii "bytes: range is out of bounds\n"
+.set .bytes_range_msg_len, . - .bytes_range_msg
+
+
+# pl_elf_is_valid(Bytes*) -> Bool.
+.p2align 4
+.global pl_elf_is_valid
+pl_elf_is_valid:
+    mov rax, [rdi]
+    cmp rax, 4
+    jb .elf_invalid
+    cmp byte ptr [rdi+8], 0x7f
+    jne .elf_invalid
+    cmp byte ptr [rdi+9], 'E'
+    jne .elf_invalid
+    cmp byte ptr [rdi+10], 'L'
+    jne .elf_invalid
+    cmp byte ptr [rdi+11], 'F'
+    jne .elf_invalid
+    mov eax, 1
+    ret
+.elf_invalid:
+    xor eax, eax
+    ret

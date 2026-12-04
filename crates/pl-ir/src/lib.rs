@@ -289,6 +289,32 @@ pub enum Inst {
         dst: Reg,
         src: Reg,
     },
+    ReadU32Le {
+        dst: Reg,
+        src: Reg,
+        offset: Reg,
+    },
+    ReadU64Le {
+        dst: Reg,
+        src: Reg,
+        offset: Reg,
+    },
+    WriteU32Le {
+        dst: Reg,
+        src: Reg,
+        offset: Reg,
+        value: Reg,
+    },
+    WriteU64Le {
+        dst: Reg,
+        src: Reg,
+        offset: Reg,
+        value: Reg,
+    },
+    ElfIsValid {
+        dst: Reg,
+        src: Reg,
+    },
     IntToStrFmt {
         dst: Reg,
         src: Reg,
@@ -1466,6 +1492,88 @@ impl<'a> FunctionLowerer<'a> {
                     let dst = self.alloc_reg(Type::Str);
                     self.emit(Inst::StrTrim { dst, src });
                     return Ok(Value::scalar(Type::Str, dst));
+                }
+                if name == "elf_is_valid" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("elf_is_valid ожидает Bytes", *span));
+                    }
+                    let data = self.lower_expr(&args[0])?;
+                    if data.ty != Type::Bytes {
+                        return Err(LowerError::new(
+                            "elf_is_valid ожидает Bytes",
+                            args[0].span(),
+                        ));
+                    }
+                    let Some(src) = data.reg else {
+                        return Err(LowerError::new("Bytes без регистра", args[0].span()));
+                    };
+                    let dst = self.alloc_reg(Type::Bool);
+                    self.emit(Inst::ElfIsValid { dst, src });
+                    return Ok(Value::scalar(Type::Bool, dst));
+                }
+                if name == "read_u32_le" || name == "read_u64_le" {
+                    if args.len() != 2 {
+                        return Err(LowerError::new(
+                            format!("{name} ожидает Bytes и Int"),
+                            *span,
+                        ));
+                    }
+                    let data = self.lower_expr(&args[0])?;
+                    let offset = self.lower_expr(&args[1])?;
+                    if data.ty != Type::Bytes || offset.ty != Type::Int {
+                        return Err(LowerError::new(
+                            format!("{name} ожидает Bytes и Int"),
+                            *span,
+                        ));
+                    }
+                    let (Some(src), Some(offset)) = (data.reg, offset.reg) else {
+                        return Err(LowerError::new("Bytes без регистра", *span));
+                    };
+                    let dst = self.alloc_reg(Type::Int);
+                    if name == "read_u32_le" {
+                        self.emit(Inst::ReadU32Le { dst, src, offset });
+                    } else {
+                        self.emit(Inst::ReadU64Le { dst, src, offset });
+                    }
+                    return Ok(Value::scalar(Type::Int, dst));
+                }
+                if name == "write_u32_le" || name == "write_u64_le" {
+                    if args.len() != 3 {
+                        return Err(LowerError::new(
+                            format!("{name} ожидает Bytes, Int и Int"),
+                            *span,
+                        ));
+                    }
+                    let data = self.lower_expr(&args[0])?;
+                    let offset = self.lower_expr(&args[1])?;
+                    let value = self.lower_expr(&args[2])?;
+                    if data.ty != Type::Bytes || offset.ty != Type::Int || value.ty != Type::Int {
+                        return Err(LowerError::new(
+                            format!("{name} ожидает Bytes, Int и Int"),
+                            *span,
+                        ));
+                    }
+                    let (Some(src), Some(offset), Some(value)) = (data.reg, offset.reg, value.reg)
+                    else {
+                        return Err(LowerError::new("Bytes без регистра", *span));
+                    };
+                    let dst = self.alloc_reg(Type::Bytes);
+                    if name == "write_u32_le" {
+                        self.emit(Inst::WriteU32Le {
+                            dst,
+                            src,
+                            offset,
+                            value,
+                        });
+                    } else {
+                        self.emit(Inst::WriteU64Le {
+                            dst,
+                            src,
+                            offset,
+                            value,
+                        });
+                    }
+                    return Ok(Value::scalar(Type::Bytes, dst));
                 }
                 if name == "parse_int" {
                     if args.len() != 1 {

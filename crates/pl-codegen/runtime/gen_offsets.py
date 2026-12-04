@@ -54,6 +54,11 @@ FIELDS = [
     ("str_ends", "pl_str_ends"),
     ("str_trim", "pl_str_trim"),
     ("parse_int", "pl_parse_int"),
+    ("read_u32", "pl_read_u32"),
+    ("read_u64", "pl_read_u64"),
+    ("write_u32", "pl_write_u32"),
+    ("write_u64", "pl_write_u64"),
+    ("elf_is_valid", "pl_elf_is_valid"),
     ("list_get_safe", "pl_list_get_safe"),
 ]
 

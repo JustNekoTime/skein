@@ -46,7 +46,7 @@
 
 ## M10 — прогресс
 
-M10a–f.14 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.15 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -56,10 +56,11 @@ M10a–f.14 закрыты (см. [m10-log.md](m10-log.md)):
 - envp/auxv, статический TLS и фатальные сигналы;
 - стратифицированная таблизация, native последовательный async/text;
 - постоянный epoll reactor с eventfd;
-- SLG-подобная дельта-таблицация со стратификацией.
+- SLG-подобная дельта-таблицация со стратификацией;
+- native endian-операции и ELF magic.
 
-Осталось в M10f: native logic/ELF и остаток stdlib, параллельный async,
-blocking pool и suspension негрунтовых подцелей.
+Осталось в M10f: native logic/ELF-секции и остаток text, параллельный
+async, blocking pool и suspension негрунтовых подцелей.
 
 ## Итог
 

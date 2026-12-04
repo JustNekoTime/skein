@@ -33,6 +33,12 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **01:04–01:06 — native endian и ELF magic.** `read_u32_le`/
+  `read_u64_le`/`write_u32_le`/`write_u64_le` с проверкой границ и
+  `elf_is_valid` (magic); заглушки x86-64/ARM64. Зачем: бинарный stdlib.
+  Дало: endian-roundtrip и ELF-проверка; тест
+  `runs_native_endian_and_elf_magic`. Ограничение: секции ELF и
+  heap 16 MiB.
 - **01:00–01:04 — SLG-подобная дельта-таблицация.** после базовых
   ответов каждый stratum хранит seen-границу, новые строки — delta;
   каждая положительная tabled-цель по очереди выбирается как
@@ -100,7 +106,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–01:04 — проверка.** 248 тестов, clippy чист, все примеры,
+- **23:35–01:06 — проверка.** 249 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).
