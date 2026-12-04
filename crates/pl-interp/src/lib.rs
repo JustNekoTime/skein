@@ -1259,8 +1259,8 @@ impl Interpreter {
                         dirty,
                         ..
                     } => {
-                        content.push_str(&data);
-                        *cursor = content.len();
+                        content.insert_str(*cursor, &data);
+                        *cursor += data.len();
                         *dirty = true;
                         Ok(Value::Unit)
                     }
@@ -1737,6 +1737,12 @@ impl Env {
 // Значения
 // ----------------------------------------------------------------------
 
+#[derive(Clone, PartialEq)]
+enum RefPath {
+    Field(String),
+    Index(usize),
+}
+
 #[derive(Clone)]
 enum Value {
     Unit,
@@ -1762,7 +1768,7 @@ enum Value {
     TraitDispatch(Rc<TraitDispatch>),
     Ref {
         cell: Rc<RefCell<Value>>,
-        path: Vec<String>,
+        path: Vec<RefPath>,
         mutable: bool,
     },
     Variant(String, Vec<Value>),
@@ -2174,47 +2180,81 @@ fn type_expr_key(expr: &TypeExpr) -> String {
     }
 }
 
-fn ref_target(expr: &Expr, env: &Env) -> Option<(Rc<RefCell<Value>>, Vec<String>)> {
+fn ref_target(expr: &Expr, env: &Env) -> Option<(Rc<RefCell<Value>>, Vec<RefPath>)> {
     match expr {
         Expr::Ident(ident) => env.get_ref(&ident.name).map(|cell| (cell, Vec::new())),
         Expr::Field { base, field, .. } => {
             let (cell, mut path) = ref_target(base, env)?;
-            path.push(field.name.clone());
+            path.push(RefPath::Field(field.name.clone()));
+            Some((cell, path))
+        }
+        Expr::Index { base, index, .. } => {
+            let Expr::Int { value, .. } = index.as_ref() else {
+                return None;
+            };
+            if *value < 0 {
+                return None;
+            }
+            let (cell, mut path) = ref_target(base, env)?;
+            path.push(RefPath::Index(*value as usize));
             Some((cell, path))
         }
         _ => None,
     }
 }
 
-fn read_path<'a>(mut value: &'a Value, path: &[String]) -> Result<&'a Value, String> {
-    for field in path {
-        match value {
-            Value::Record(fields) => {
-                let Some((_, next)) = fields.iter().find(|(name, _)| name == field) else {
-                    return Err(format!("в записи нет поля `{field}`"));
-                };
-                value = next;
-            }
-            other => return Err(format!("нельзя взять поле `{field}` у {other}")),
+fn read_path<'a>(mut value: &'a Value, path: &[RefPath]) -> Result<&'a Value, String> {
+    for segment in path {
+        match segment {
+            RefPath::Field(field) => match value {
+                Value::Record(fields) => {
+                    let Some((_, next)) = fields.iter().find(|(name, _)| name == field) else {
+                        return Err(format!("в записи нет поля `{field}`"));
+                    };
+                    value = next;
+                }
+                other => return Err(format!("нельзя взять поле `{field}` у {other}")),
+            },
+            RefPath::Index(index) => match value {
+                Value::List(items) | Value::Tuple(items) => {
+                    let Some(next) = items.get(*index) else {
+                        return Err("индекс за границей".into());
+                    };
+                    value = next;
+                }
+                other => {
+                    return Err(format!("нельзя взять индекс `{index}` у {other}"));
+                }
+            },
         }
     }
     Ok(value)
 }
 
-fn write_path(value: &mut Value, path: &[String], new_value: Value) -> Result<(), String> {
+fn write_path(value: &mut Value, path: &[RefPath], new_value: Value) -> Result<(), String> {
     if path.is_empty() {
         *value = new_value;
         return Ok(());
     }
-    let field = &path[0];
-    match value {
-        Value::Record(fields) => {
-            let Some((_, next)) = fields.iter_mut().find(|(name, _)| name == field) else {
-                return Err(format!("в записи нет поля `{field}`"));
-            };
-            write_path(next, &path[1..], new_value)
-        }
-        other => Err(format!("нельзя записать поле `{field}` в {other}")),
+    match &path[0] {
+        RefPath::Field(field) => match value {
+            Value::Record(fields) => {
+                let Some((_, next)) = fields.iter_mut().find(|(name, _)| name == field) else {
+                    return Err(format!("в записи нет поля `{field}`"));
+                };
+                write_path(next, &path[1..], new_value)
+            }
+            other => Err(format!("нельзя записать поле `{field}` в {other}")),
+        },
+        RefPath::Index(index) => match value {
+            Value::List(items) | Value::Tuple(items) => {
+                let Some(next) = items.get_mut(*index) else {
+                    return Err("индекс за границей".into());
+                };
+                write_path(next, &path[1..], new_value)
+            }
+            other => Err(format!("нельзя записать индекс `{index}` в {other}")),
+        },
     }
 }
 
@@ -2759,6 +2799,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "10\n20\n");
+    }
+
+    #[test]
+    fn runs_nested_and_index_borrow_splitting() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let mut user = %{profile: %{name: \"Ada\", age: 1}}\n\
+             \x20 let name = &mut user.profile.name\n\
+             \x20 let age = &mut user.profile.age\n\
+             \x20 *name := \"Bob\"\n\
+             \x20 *age := 42\n\
+             \x20 let mut xs = [1, 2]\n\
+             \x20 let a = &mut xs[0]\n\
+             \x20 let b = &mut xs[1]\n\
+             \x20 *a := 10\n\
+             \x20 *b := 20\n\
+             \x20 println(user.profile.name)\n\
+             \x20 println(xs[1])\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "Bob\n20\n");
+    }
+
+    #[test]
+    fn runs_lambda_nll() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let r = &x\n\
+             \x20 let f = (n -> *r + n)\n\
+             \x20 println(f(1))\n\
+             \x20 x := 2\n\
+             \x20 println(x)\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "2\n2\n");
+    }
+
+    #[test]
+    fn runs_file_insert_at_cursor() {
+        let path = format!("/tmp/pl_insert_{}.txt", std::process::id());
+        let source = format!(
+            "fn main() {{\n\
+             \x20 let file = create(\"{path}\")\n\
+             \x20 write(&mut file, \"abc\")\n\
+             \x20 seek(&mut file, 1)\n\
+             \x20 write(&mut file, \"X\")\n\
+             \x20 close(file)\n\
+             \x20 let readback = open(\"{path}\")\n\
+             \x20 println(read(&readback))\n\
+             \x20 close(readback)\n\
+             }}"
+        );
+        let output = run_src(&source).unwrap();
+        assert_eq!(output, "aXbc\n");
+        let _ = fs::remove_file(path);
     }
 
     #[test]

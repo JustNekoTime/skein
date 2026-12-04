@@ -4,15 +4,16 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M3f. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M3g. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
 открытые записи и проверка исчерпывающности. Move-семантика,
-`&T`/`&mut T`/`*`, запись через `&mut`, linear ADT/записи, мерж веток,
-возврат ссылок, явные `'a`, NLL для сохранённых ссылок, borrow splitting
-по полям и file streaming. 119 тестов; `clippy -D warnings` чист.
-Логика, кодогенерация и линкер — в следующих milestone'ах.
+`&T`/`&mut T`/`*`, linear ADT/записи, мерж веток, возврат ссылок,
+NLL в циклах/копиях/лямбдах, вложенный borrow splitting по полям
+и индексам, file streaming и запись в позицию. 127 тестов;
+`clippy -D warnings` чист. Логика, кодогенерация и линкер — в следующих
+milestone'ах.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -80,24 +81,31 @@ pl check examples/borrow_split.pl
 
 pl check examples/file_stream.pl
 # main: () -> ()
+
+pl check examples/borrow_nested.pl
+# main: () -> ()
+
+pl check examples/file_insert.pl
+# main: () -> ()
 ```
 
 `pl check` проверяет типы и печатает сигнатуры функций.
 `pl run` выполняет программу в интерпретаторе; аргументы после пути
 попадают в `main(args: [Str])`.
 
-## Ограничения M3f
+## Ограничения M3g
 
 - Пайплайны типизируются value-threaded, полные row-полиморфные
-  стек-эффекты — M3g.
-- NLL не полный: циклы, лямбды и копирование ссылок консервативны.
-- Borrow splitting работает для полей верхнего уровня; вложенные поля,
-  списки и кортежи пока нет.
+  стек-эффекты — M2e/M4.
+- NLL покрывает прямые ссылки, копии, циклы и сохранённые лямбды;
+  экзотические control-flow и утекающие замыкания консервативны.
+- Borrow splitting: вложенные поля и литеральные индексы; динамические
+  индексы и строки пока нет.
 - Move-состояние мержится по `if`/`match`; в циклах линейное потребление
   отклоняется.
 - Generic-параметры `T` считаются Copy.
 - Linear-запись должна быть аннотирована: `let t: Ticket = %{...}`.
-- File streaming: `read_line`/`read_bytes`/`seek`; запись только append.
+- `write` вставляет в текущую позицию; режимы truncate/overwrite не заданы.
 - `sum`, `abs`, `int`, `float` не перегружены для всех числовых типов.
 
 ## Структура
@@ -133,7 +141,9 @@ examples/
   file_api.pl
   file_write.pl
   file_stream.pl
+  file_insert.pl
   borrow_split.pl
+  borrow_nested.pl
   nll.pl
 crates/pl-parser/tests/
   examples.rs  # все примеры обязаны парситься
@@ -154,7 +164,8 @@ crates/pl-parser/tests/
 - [x] M3d: явные `'a`, NLL-lite, linear File API.
 - [x] M3e: NLL для сохранённых ссылок, File write.
 - [x] M3f: borrow splitting по полям, file streaming.
-- [ ] M3g: полный NLL в циклах/лямбдах/копиях, вложенный splitting.
+- [x] M3g: NLL в циклах/копиях/лямбдах, вложенный splitting, write в позицию.
+- [ ] M4: Cranelift, stack IR, ELF-линкер, первый нативный бинарник.
 - [ ] M4: Cranelift + собственный ELF-линкер.
 - [ ] M5: логика с cut и табилизацией.
 - [ ] M6: async + multicore work-stealing.
