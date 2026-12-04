@@ -1559,8 +1559,9 @@ fn write_elf_header(
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use std::process::{Command, Output};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -1595,7 +1596,21 @@ mod tests {
             .collect()
     }
 
-    fn run_elf(bytes: &[u8]) -> std::process::Output {
+    fn run_command(mut command: Command) -> Output {
+        for _ in 0..50 {
+            match command.output() {
+                Ok(output) => return output,
+                Err(error) if error.raw_os_error() == Some(26) => {
+                    // ETXTBSY: параллельный тест ещё закрывает файл.
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => panic!("run native binary: {error}"),
+            }
+        }
+        panic!("run native binary: Text file busy");
+    }
+
+    fn run_elf(bytes: &[u8]) -> Output {
         let path = std::env::temp_dir().join(format!(
             "pl_native_{}_{}.elf",
             std::process::id(),
@@ -1607,7 +1622,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        let output = Command::new(&path).output().expect("run native binary");
+        let output = run_command(Command::new(&path));
         let _ = std::fs::remove_file(path);
         output
     }
@@ -1810,10 +1825,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        let output = Command::new(&path)
-            .args(["one", "two three"])
-            .output()
-            .expect("run args binary");
+        let mut command = Command::new(&path);
+        command.args(["one", "two three"]);
+        let output = run_command(command);
         let _ = std::fs::remove_file(path);
         assert_eq!(String::from_utf8_lossy(&output.stdout), "one\ntwo three\n");
         assert_eq!(output.status.code(), Some(0));
@@ -1880,11 +1894,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        let output = Command::new("qemu-aarch64-static")
-            .arg(&path)
-            .arg("one")
-            .output()
-            .expect("run aarch64 binary");
+        let mut command = Command::new("qemu-aarch64-static");
+        command.arg(&path).arg("one");
+        let output = run_command(command);
         let _ = std::fs::remove_file(path);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
