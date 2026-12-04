@@ -379,6 +379,7 @@ struct Checker {
     linear_types: HashSet<String>,
     owners: Vec<HashMap<String, OwnedVar>>,
     borrows: Vec<Vec<BorrowRecord>>,
+    current_ref_params: Vec<Vec<String>>,
 }
 
 impl Checker {
@@ -403,6 +404,7 @@ impl Checker {
             linear_types: HashSet::new(),
             owners: Vec::new(),
             borrows: Vec::new(),
+            current_ref_params: Vec::new(),
         }
     }
 
@@ -1359,33 +1361,39 @@ impl Checker {
                     Some(ty) => self.resolve_type_expr(ty, &HashMap::new())?,
                     None => self.fresh(),
                 };
-                if contains_ref(&actual_ret) {
-                    return Err(TypeError::new(
-                        "возврат ссылок из метода пока не поддерживается (M3)",
-                        function.span,
-                    ));
-                }
                 self.unify_or(&actual_ret, &expected_ret, function.span)?;
+
+                let ref_params: Vec<String> = function
+                    .params
+                    .iter()
+                    .zip(actual_params.iter())
+                    .filter(|(_, ty)| matches!(self.resolve(ty), Type::Ref { .. }))
+                    .map(|(param, _)| param.name.name.clone())
+                    .collect();
 
                 self.push_scope();
                 for (param, ty) in function.params.iter().zip(actual_params.iter()) {
                     self.insert_local(param.name.name.clone(), Scheme::mono(ty.clone()));
                 }
                 self.current_return.push(actual_ret.clone());
+                self.current_ref_params.push(ref_params);
                 let body_ty = self.infer_block(&function.body);
                 let result = match body_ty {
                     Ok(ty) => self.unify_or(&ty, &actual_ret, function.body.span),
                     Err(error) => Err(error),
                 };
+                if contains_ref(&self.resolve(&actual_ret)) {
+                    if let Err(error) = self.check_ref_return_block(&function.body) {
+                        self.current_ref_params.pop();
+                        self.current_return.pop();
+                        let _ = self.pop_scope();
+                        return Err(error);
+                    }
+                }
+                self.current_ref_params.pop();
                 self.current_return.pop();
                 let exit = self.pop_scope();
                 result?;
-                if contains_ref(&self.resolve(&actual_ret)) {
-                    return Err(TypeError::new(
-                        "возврат ссылок из метода пока не поддерживается (M3)",
-                        function.span,
-                    ));
-                }
                 exit?;
             }
 
@@ -1463,13 +1471,6 @@ impl Checker {
                 Some(ty) => self.resolve_type_expr(ty, &type_map)?,
                 None => self.fresh(),
             };
-            if contains_ref(&ret) {
-                return Err(TypeError::new(
-                    "возврат ссылок из функции пока не поддерживается (M3)",
-                    decl.span,
-                ));
-            }
-
             if decl.is_async {
                 return Err(TypeError::new(
                     "async-функции появятся вместе с рантаймом (M6)",
@@ -1533,30 +1534,46 @@ impl Checker {
                 }
             }
 
+            let ref_params: Vec<String> = function
+                .decl
+                .params
+                .iter()
+                .zip(function.params.iter())
+                .filter(|(_, ty)| matches!(self.resolve(ty), Type::Ref { .. }))
+                .map(|(param, _)| param.name.name.clone())
+                .collect();
+
             self.push_scope();
             for (param, ty) in function.decl.params.iter().zip(function.params.iter()) {
                 self.insert_local(param.name.name.clone(), Scheme::mono(ty.clone()));
             }
             self.current_return.push(function.ret.clone());
+            self.current_ref_params.push(ref_params);
 
             let body_ty = self.infer_block(&function.decl.body);
             let result = match body_ty {
                 Ok(ty) => self.unify_or(&ty, &function.ret, function.decl.body.span),
                 Err(error) => Err(error),
             };
+            if contains_ref(&self.resolve(&function.ret)) {
+                if let Err(error) = self.check_ref_return_block(&function.decl.body) {
+                    self.current_ref_params.pop();
+                    self.current_return.pop();
+                    let _ = self.pop_scope();
+                    for var in &function.type_vars {
+                        self.rigid.remove(var);
+                    }
+                    return Err(error);
+                }
+            }
 
+            self.current_ref_params.pop();
             self.current_return.pop();
             let exit = self.pop_scope();
             for var in &function.type_vars {
                 self.rigid.remove(var);
             }
             result?;
-            if contains_ref(&self.resolve(&function.ret)) {
-                return Err(TypeError::new(
-                    "возврат ссылок из функции пока не поддерживается (M3)",
-                    function.span,
-                ));
-            }
             exit?;
         }
         Ok(())
@@ -1719,6 +1736,35 @@ impl Checker {
             .iter_mut()
             .rev()
             .find_map(|scope| scope.get_mut(name))
+    }
+
+    fn check_ref_return_block(&self, block: &Block) -> Result<(), TypeError> {
+        match block.stmts.last() {
+            Some(Stmt::Expr(expr)) => self.ensure_ref_return(expr, expr.span()),
+            Some(Stmt::Return {
+                value: Some(expr), ..
+            }) => self.ensure_ref_return(expr, expr.span()),
+            _ => Err(TypeError::new(
+                "возврат ссылки должен быть прямым выражением ref-параметра (M3c)",
+                block.span,
+            )),
+        }
+    }
+
+    fn ensure_ref_return(&self, expr: &Expr, span: Span) -> Result<(), TypeError> {
+        if let Expr::Ident(ident) = expr {
+            if self
+                .current_ref_params
+                .last()
+                .is_some_and(|params| params.iter().any(|param| param == &ident.name))
+            {
+                return Ok(());
+            }
+        }
+        Err(TypeError::new(
+            "возврат ссылки разрешён только напрямую из ref-параметра (M3c)",
+            span,
+        ))
     }
 
     fn use_owner(&mut self, name: &str, span: Span) -> Result<(), TypeError> {
@@ -2397,10 +2443,10 @@ impl Checker {
                     .cloned()
                     .ok_or_else(|| TypeError::new("`return` вне функции", *span))?;
                 if contains_ref(&value_ty) {
-                    return Err(TypeError::new(
-                        "возврат ссылок из функции пока не поддерживается (M3)",
-                        *span,
-                    ));
+                    let Some(expr) = value else {
+                        return Err(TypeError::new("возврат ссылки без выражения", *span));
+                    };
+                    self.ensure_ref_return(expr, *span)?;
                 }
                 self.unify_or(&value_ty, &ret, *span)?;
                 Ok(Type::Never)
@@ -3880,9 +3926,22 @@ mod tests {
     }
 
     #[test]
+    fn checks_returning_reference_from_parameter() {
+        let output = expect_ok(
+            "fn identity_ref(x: &Int) -> &Int { x }\n\
+             fn main() {\n\
+             \x20 let x = 41\n\
+             \x20 let r = identity_ref(&x)\n\
+             \x20 println(*r)\n\
+             \x20 }",
+        );
+        assert_eq!(output.functions[0].1, "(&Int) -> &Int");
+    }
+
+    #[test]
     fn rejects_returning_reference() {
         let error = check_src("fn bad(x: Int) -> &Int { &x }").unwrap_err();
-        assert!(error.message.contains("ссылок"), "{error:?}");
+        assert!(error.message.contains("ref-параметра"), "{error:?}");
     }
 
     #[test]

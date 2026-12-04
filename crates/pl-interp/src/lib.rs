@@ -2401,6 +2401,20 @@ mod tests {
     }
 
     #[test]
+    fn runs_returned_reference() {
+        let output = run_src(
+            "fn identity_ref(x: &Int) -> &Int { x }\n\
+             fn main() {\n\
+             \x20 let x = 41\n\
+             \x20 let r = identity_ref(&x)\n\
+             \x20 println(*r)\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "41\n");
+    }
+
+    #[test]
     fn runs_mutation_through_mut_ref() {
         let output = run_src(
             "fn main() {\n\

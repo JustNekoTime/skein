@@ -1026,7 +1026,9 @@ impl Parser {
         let start = self.peek_span().start;
 
         if let Some(op) = current_binop(self.peek()) {
-            if !self.peek_at_is(1, &TokenKind::RParen) {
+            if !matches!(self.peek(), TokenKind::Amp | TokenKind::Star)
+                && !self.peek_at_is(1, &TokenKind::RParen)
+            {
                 let is_prefix_minus = matches!(self.peek(), TokenKind::Minus)
                     && self.tokens[self.pos].span.end == self.tokens[self.pos + 1].span.start;
                 if !is_prefix_minus {
@@ -1221,7 +1223,9 @@ impl Parser {
 
         // Правая секция: `(* 2)`.
         if let Some(op) = current_binop(self.peek()) {
-            if !self.peek_at_is(1, &TokenKind::RParen) {
+            if !matches!(self.peek(), TokenKind::Amp | TokenKind::Star)
+                && !self.peek_at_is(1, &TokenKind::RParen)
+            {
                 let is_prefix_minus = matches!(self.peek(), TokenKind::Minus)
                     && self.tokens[self.pos].span.end == self.tokens[self.pos + 1].span.start;
                 if !is_prefix_minus {
