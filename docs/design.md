@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.29 (черновик)
+**Версия:** 0.30 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -623,6 +623,12 @@ Borrow checker v1 завершён. Остались необязательна�
 - Реализация v1: отношения компилируются в клаузы для runtime-движка
   (не в машинный код); вызовы из нативного кода — через runtime API.
   Позже — нативная компиляция горячих отношений.
+- **M5 реализовано:** `rel`/`fact`/`table`, `solve`, унификация с
+  occurs check, DFS, cut, `not` с ground-check, `is`, индексирование
+  клауз по первому аргументу, typed solutions (`Solution`-записи),
+  наивная табилизация answer tables + fixpoint (`ancestor`, грамматика).
+- Ограничение: таблизация не полная SLG с suspension; `query` sugar
+  и модульная видимость — полировка.
 
 ### 5.5 Ошибки
 
@@ -862,7 +868,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.29 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4).
+- [x] Дизайн-док v0.30 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1054,17 +1060,25 @@ AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
 **M4 завершён.** Acceptance выполнен на x86-64 и ARM64: hello,
 арифметика, списки, строки; ELF статический, есть LOAD-сегменты,
 section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
-сигналы отложены в позднюю полировку; M2e закрыт, дальше — M5.
-**M4c:** ARM64, DWARF, оптимизации.
+сигналы отложены в позднюю полировку; M2e и M5 закрыты, дальше — M6.
 
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
   `readelf` показывает корректные LOAD-сегменты и entry point.
 
-### M5 — Логика
+### M5 — Логика (готово)
 
-- Унификация, DFS, cut, типизированные решения.
-- Табилизация SLG.
-- Acceptance: `ancestor`, грамматика парсера, Datalog-анализ.
+- AST/парсер: `rel`/`fact`/`table`, `solve`, `and`/`or`/`not`/`!`,
+  `?var`, `is`; термы-атомы/числа/строки/списки/записи.
+- Runtime: унификация + occurs check, DFS, cut, negation-as-failure,
+  арифметика `is`, индекс клауз по первому аргументу.
+- Табилизация: answer tables + наивный fixpoint; `ancestor` и
+  grammar-парсер работают.
+- Типы: параметры отношений, `solve` возвращает `List[Solution]`
+  с полями `?var`; `each` обходит решения.
+- 180 тестов; примеры `logic_ancestor.pl`, `logic_features.pl`,
+  `logic_grammar.pl`.
+- Acceptance: `ancestor`, грамматика парсера и Datalog-разбор выполнены.
+- Полировка: полная SLG suspension, `query` sugar, modules.
 
 ### M6 — Async + multicore
 
@@ -1257,7 +1271,8 @@ fn main() -> Result[(), Error] {
 - [x] **M4c.2b:** ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] **M4:** acceptance достигнут на x86-64 и ARM64.
 - [ ] **M4-polish:** DWARF, backtrace, envp/auxv, TLS, сигналы.
-- [ ] **M4c:** ARM64, DWARF, оптимизации.
+- [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
+- [ ] **M5-polish:** полная SLG suspension, `query` sugar, modules.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация до реализации M6.

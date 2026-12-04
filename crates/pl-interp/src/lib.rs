@@ -11,7 +11,13 @@ use std::fmt;
 use std::fs;
 use std::rc::Rc;
 
-use pl_ast::{BinOp, Block, Expr, Item, Literal, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp};
+mod logic;
+
+use logic::LogicProgram;
+
+use pl_ast::{
+    BinOp, Block, Expr, Item, Literal, LogicTerm, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp,
+};
 
 const MAX_CALL_DEPTH: usize = 512;
 
@@ -81,6 +87,7 @@ pub struct Interpreter {
     trait_impls: HashMap<(String, String, String), Rc<UserFunction>>,
     generic_impls: Vec<GenericImpl>,
     default_methods: HashMap<(String, String), Rc<UserFunction>>,
+    logic: LogicProgram,
 }
 
 impl Default for Interpreter {
@@ -115,10 +122,12 @@ impl Interpreter {
             trait_impls: HashMap::new(),
             generic_impls: Vec::new(),
             default_methods: HashMap::new(),
+            logic: LogicProgram::default(),
         }
     }
 
     pub fn run_program(&mut self, program: &Program, args: &[String]) -> Result<(), RuntimeError> {
+        self.logic = LogicProgram::collect(&program.items).map_err(RuntimeError::new)?;
         define_constructors(&program.items, &self.global, &mut self.variant_to_adt);
         define_traits(&program.items, &self.global, &mut self.default_methods);
         define_impls(
@@ -322,6 +331,22 @@ impl Interpreter {
                 .get(&name.name)
                 .map(Flow::Value)
                 .ok_or_else(|| RuntimeError::new(format!("неизвестное слово `{}`", name.name))),
+            Expr::Solve { goal, .. } => {
+                let vars = logic::query_variable_names(goal);
+                let solutions = self.logic.solve(goal).map_err(RuntimeError::new)?;
+                let mut values = Vec::with_capacity(solutions.len());
+                for solution in solutions {
+                    let mut fields = Vec::with_capacity(vars.len());
+                    for name in &vars {
+                        let term = solution.get(name).ok_or_else(|| {
+                            RuntimeError::new(format!("в решении нет переменной `?{name}`"))
+                        })?;
+                        fields.push((name.clone(), logic_term_to_value(term)?));
+                    }
+                    values.push(Value::Record(fields));
+                }
+                Ok(Flow::Value(Value::List(values)))
+            }
             Expr::Await { .. } => Err(RuntimeError::new(
                 "`await` появится вместе с async-рантаймом (M6)",
             )),
@@ -1050,6 +1075,16 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 self.output.push_str(&value.to_string());
+                Ok(Value::Unit)
+            }
+            Builtin::Each => {
+                expect_arity(name, &args, 2)?;
+                let list = args.remove(0);
+                let function = args.remove(0);
+                let items = as_list(list, name)?;
+                for item in items {
+                    self.call_value(function.clone(), vec![item])?;
+                }
                 Ok(Value::Unit)
             }
             Builtin::Len => {
@@ -2137,6 +2172,7 @@ enum Builtin {
     Println,
     Print,
     Len,
+    Each,
     Map,
     Where,
     Fold,
@@ -2188,6 +2224,7 @@ impl Builtin {
             Builtin::Println => "println",
             Builtin::Print => "print",
             Builtin::Len => "len",
+            Builtin::Each => "each",
             Builtin::Map => "map",
             Builtin::Where => "where",
             Builtin::Fold => "fold",
@@ -2262,6 +2299,7 @@ impl Builtin {
             | Builtin::Abs
             | Builtin::TypeOf => 1,
             Builtin::Map
+            | Builtin::Each
             | Builtin::Where
             | Builtin::Push
             | Builtin::Range
@@ -2290,6 +2328,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("println", Builtin::Println),
     ("print", Builtin::Print),
     ("len", Builtin::Len),
+    ("each", Builtin::Each),
     ("map", Builtin::Map),
     ("where", Builtin::Where),
     ("filter", Builtin::Where),
@@ -2349,6 +2388,32 @@ enum Flow {
 
 type Eval = Result<Flow, RuntimeError>;
 
+fn logic_term_to_value(term: &LogicTerm) -> Result<Value, RuntimeError> {
+    match term {
+        LogicTerm::Var { name, .. } => Err(RuntimeError::new(format!(
+            "логическая переменная `{name}` осталась несвязанной"
+        ))),
+        LogicTerm::Atom { name, .. } => Ok(Value::Str(name.clone())),
+        LogicTerm::Int { value, .. } => Ok(Value::Int(*value)),
+        LogicTerm::Float { value, .. } => Ok(Value::Float(*value)),
+        LogicTerm::Str { value, .. } => Ok(Value::Str(value.clone())),
+        LogicTerm::Bool { value, .. } => Ok(Value::Bool(*value)),
+        LogicTerm::Unit { .. } => Ok(Value::Unit),
+        LogicTerm::List { items, .. } => Ok(Value::List(
+            items
+                .iter()
+                .map(logic_term_to_value)
+                .collect::<Result<Vec<_>, _>>()?,
+        )),
+        LogicTerm::Record { fields, .. } => Ok(Value::Record(
+            fields
+                .iter()
+                .map(|(name, value)| Ok((name.name.clone(), logic_term_to_value(value)?)))
+                .collect::<Result<Vec<_>, RuntimeError>>()?,
+        )),
+    }
+}
+
 fn constructor(name: &str, arity: usize) -> Value {
     Value::Constructor(Rc::new(Constructor {
         name: name.to_string(),
@@ -2381,7 +2446,13 @@ fn define_constructors(items: &[Item], global: &Env, variant_to_adt: &mut HashMa
                 }
             }
             Item::Mod(module) => define_constructors(&module.items, global, variant_to_adt),
-            Item::Use(_) | Item::Fn(_) | Item::Trait(_) | Item::Impl(_) => {}
+            Item::Use(_)
+            | Item::Fn(_)
+            | Item::Trait(_)
+            | Item::Impl(_)
+            | Item::Rel(_)
+            | Item::Fact(_)
+            | Item::Table(_) => {}
         }
     }
 }
@@ -2628,7 +2699,13 @@ fn define_functions(items: &[Item], global: &Env) {
                 global.define(function.name.name.clone(), Value::Function(Rc::new(user)));
             }
             Item::Mod(module) => define_functions(&module.items, global),
-            Item::Type(_) | Item::Use(_) | Item::Trait(_) | Item::Impl(_) => {}
+            Item::Type(_)
+            | Item::Use(_)
+            | Item::Trait(_)
+            | Item::Impl(_)
+            | Item::Rel(_)
+            | Item::Fact(_)
+            | Item::Table(_) => {}
         }
     }
 }
@@ -2865,6 +2942,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "result = 18\n");
+    }
+
+    #[test]
+    fn runs_logic_ancestor_tabling() {
+        let output = run_src(
+            "rel parent(Str, Str)\n\
+             fact parent(\"Alice\", \"Bob\")\n\
+             fact parent(\"Bob\", \"Carol\")\n\
+             rel ancestor(A: Str, B: Str) {\n\
+             \x20 parent(A, B)\n\
+             \x20 or (parent(A, M) and ancestor(M, B))\n\
+             }\n\
+             table ancestor/2\n\
+             fn main() {\n\
+             \x20 solve ancestor(\"Alice\", ?who) | each (sol -> println(sol.who))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "Bob\nCarol\n");
+    }
+
+    #[test]
+    fn runs_logic_cut_not_and_is() {
+        let output = run_src(
+            "rel parent(Str, Str)\n\
+             fact parent(\"Alice\", \"Bob\")\n\
+             fact parent(\"Bob\", \"Carol\")\n\
+             rel parent_num(Int)\n\
+             fact parent_num(3)\n\
+             rel first_child(Who: Str) { parent(Who, B) and ! }\n\
+             rel doubled(X: Int, Y: Int) { parent_num(X) and Y is X * 2 }\n\
+             rel no_zeds() { not parent(\"Zed\", \"Bob\") }\n\
+             fn main() {\n\
+             \x20 solve first_child(?who) | each (sol -> println(sol.who))\n\
+             \x20 solve doubled(?x, ?y) | each (sol -> println(sol.x + sol.y))\n\
+             \x20 solve no_zeds() | each (sol -> println(\"no zeds\"))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "Alice\n9\nno zeds\n");
     }
 
     #[test]

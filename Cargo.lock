@@ -310,6 +310,7 @@ name = "pl-interp"
 version = "0.1.0"
 dependencies = [
  "pl-ast",
+ "pl-lexer",
  "pl-parser",
 ]
 

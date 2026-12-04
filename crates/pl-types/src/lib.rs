@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use pl_ast::{
-    BinOp, Block, Expr, FnDecl, Item, Literal, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp,
+    BinOp, Block, Expr, FnDecl, Item, Literal, LogicGoal, LogicTerm, MatchArm, Pattern, Program,
+    Stmt, TypeExpr, UnOp,
 };
 use pl_lexer::{IntSuffix, Span};
 
@@ -327,6 +328,13 @@ struct ImplDef {
     bounds: Vec<(usize, Vec<String>)>,
 }
 
+#[derive(Clone)]
+struct RelationInfo {
+    params: Vec<Type>,
+    param_names: Vec<Option<String>>,
+    tabled: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OwnerState {
     Available,
@@ -403,6 +411,7 @@ struct Checker {
     traits: HashMap<String, TraitDef>,
     trait_method_names: HashSet<String>,
     impls: Vec<ImplDef>,
+    relations: HashMap<String, RelationInfo>,
     linear_types: HashSet<String>,
     owners: Vec<HashMap<String, OwnedVar>>,
     borrows: Vec<Vec<BorrowRecord>>,
@@ -433,6 +442,7 @@ impl Checker {
             traits: HashMap::new(),
             trait_method_names: HashSet::new(),
             impls: Vec::new(),
+            relations: HashMap::new(),
             linear_types: ["File".to_string()].into_iter().collect(),
             owners: Vec::new(),
             borrows: Vec::new(),
@@ -453,6 +463,7 @@ impl Checker {
         self.collect_traits(program)?;
         self.collect_functions(program)?;
         self.collect_impls(program)?;
+        self.collect_relations(program)?;
         self.check_functions()?;
         self.solve_bounds()?;
         Ok(self.output())
@@ -1022,6 +1033,15 @@ impl Checker {
         });
         self.install_poly("len", 1, |_, vars| {
             Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Int(IntWidth::I64)))
+        });
+        self.install_poly("each", 1, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::List(Box::new(Type::Var(vars[0]))),
+                    Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Unit)),
+                ],
+                Box::new(Type::Unit),
+            )
         });
         self.install_poly("map", 2, |_, vars| {
             Type::Function(
@@ -1677,6 +1697,344 @@ impl Checker {
         }
 
         Ok(())
+    }
+
+    fn collect_relations(&mut self, program: &Program) -> Result<(), TypeError> {
+        let mut decls = Vec::new();
+        collect_rel_decls(&program.items, &mut decls);
+        for decl in &decls {
+            let params = decl
+                .params
+                .iter()
+                .map(|param| self.resolve_type_expr(&param.ty, &HashMap::new()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let param_names = decl
+                .params
+                .iter()
+                .map(|param| param.name.as_ref().map(|name| name.name.clone()))
+                .collect();
+            if self
+                .relations
+                .insert(
+                    decl.name.name.clone(),
+                    RelationInfo {
+                        params,
+                        param_names,
+                        tabled: false,
+                    },
+                )
+                .is_some()
+            {
+                return Err(TypeError::new(
+                    format!("отношение `{}` уже объявлено", decl.name.name),
+                    decl.name.span,
+                ));
+            }
+        }
+
+        let mut facts = Vec::new();
+        collect_fact_decls(&program.items, &mut facts);
+        for fact in facts {
+            let Some(relation) = self.relations.get(&fact.name.name).cloned() else {
+                return Err(TypeError::new(
+                    format!("факт для неизвестного отношения `{}`", fact.name.name),
+                    fact.name.span,
+                ));
+            };
+            if relation.params.len() != fact.args.len() {
+                return Err(TypeError::new(
+                    format!(
+                        "факт `{}` ожидает {} аргументов, получено {}",
+                        fact.name.name,
+                        relation.params.len(),
+                        fact.args.len()
+                    ),
+                    fact.span,
+                ));
+            }
+            let mut vars = HashMap::new();
+            for (term, expected) in fact.args.iter().zip(relation.params.iter()) {
+                let actual = self.logic_term_type(term, &mut vars)?;
+                self.unify_or(&actual, expected, term.span())?;
+            }
+        }
+
+        let mut tables = Vec::new();
+        collect_table_decls(&program.items, &mut tables);
+        for table in tables {
+            let Some(relation) = self.relations.get_mut(&table.name.name) else {
+                return Err(TypeError::new(
+                    format!("table для неизвестного отношения `{}`", table.name.name),
+                    table.name.span,
+                ));
+            };
+            if relation.params.len() != table.arity {
+                return Err(TypeError::new(
+                    format!(
+                        "table `{}` ожидает арность {}, отношение имеет {}",
+                        table.name.name,
+                        table.arity,
+                        relation.params.len()
+                    ),
+                    table.span,
+                ));
+            }
+            relation.tabled = true;
+        }
+
+        for decl in &decls {
+            let Some(relation) = self.relations.get(&decl.name.name).cloned() else {
+                continue;
+            };
+            let mut vars = HashMap::new();
+            for (name, ty) in relation.param_names.iter().zip(relation.params.iter()) {
+                if let Some(name) = name {
+                    vars.insert(name.clone(), ty.clone());
+                }
+            }
+            for clause in &decl.clauses {
+                self.check_logic_goal(clause, &mut vars, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn infer_solve(&mut self, goal: &LogicGoal, span: Span) -> Result<Type, TypeError> {
+        let mut vars = HashMap::new();
+        let mut fields = Vec::new();
+        self.check_logic_goal(goal, &mut vars, Some(&mut fields))?;
+        let mut record_fields = Vec::new();
+        for name in fields {
+            let Some(ty) = vars.get(&name) else {
+                return Err(TypeError::new(
+                    format!("не удалось вывести тип логической переменной `?{name}`"),
+                    span,
+                ));
+            };
+            if !record_fields.iter().any(|(field, _)| field == &name) {
+                record_fields.push((name, self.resolve(ty)));
+            }
+        }
+        Ok(Type::List(Box::new(Type::Record {
+            fields: record_fields,
+            tail: None,
+        })))
+    }
+
+    fn check_logic_goal(
+        &mut self,
+        goal: &LogicGoal,
+        vars: &mut HashMap<String, Type>,
+        mut query_fields: Option<&mut Vec<String>>,
+    ) -> Result<(), TypeError> {
+        match goal {
+            LogicGoal::True { .. } | LogicGoal::Cut { .. } => Ok(()),
+            LogicGoal::Atom { name, args, span } => {
+                let Some(relation) = self.relations.get(name).cloned() else {
+                    return Err(TypeError::new(
+                        format!("неизвестное отношение `{name}`"),
+                        *span,
+                    ));
+                };
+                if relation.params.len() != args.len() {
+                    return Err(TypeError::new(
+                        format!(
+                            "отношение `{name}` ожидает {} аргументов, получено {}",
+                            relation.params.len(),
+                            args.len()
+                        ),
+                        *span,
+                    ));
+                }
+                let mut query = query_fields;
+                for (term, expected) in args.iter().zip(relation.params.iter()) {
+                    let actual = self.logic_term_type(term, vars)?;
+                    self.unify_or(&actual, expected, term.span())?;
+                    if let Some(fields) = query.as_deref_mut() {
+                        if let LogicTerm::Var {
+                            name, query: true, ..
+                        } = term
+                        {
+                            if !fields.contains(name) {
+                                fields.push(name.clone());
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
+            LogicGoal::And { goals, .. } => {
+                for goal in goals {
+                    self.check_logic_goal(goal, vars, query_fields.as_deref_mut())?;
+                }
+                Ok(())
+            }
+            LogicGoal::Or { goals, span } => {
+                let base = vars.clone();
+                let mut merged: Option<HashMap<String, Type>> = None;
+                let mut merged_fields: Option<Vec<String>> = None;
+                for branch in goals {
+                    let mut branch_vars = base.clone();
+                    let mut branch_fields = Vec::new();
+                    self.check_logic_goal(branch, &mut branch_vars, Some(&mut branch_fields))?;
+                    match &merged {
+                        None => {
+                            merged = Some(branch_vars);
+                            merged_fields = Some(branch_fields);
+                        }
+                        Some(existing) => {
+                            for (name, ty) in &branch_vars {
+                                if let Some(other) = existing.get(name) {
+                                    self.unify_or(ty, other, *span)?;
+                                }
+                            }
+                            if let Some(existing_fields) = &merged_fields {
+                                let mut sorted = existing_fields.clone();
+                                sorted.sort();
+                                let mut branch_sorted = branch_fields.clone();
+                                branch_sorted.sort();
+                                if sorted != branch_sorted {
+                                    return Err(TypeError::new(
+                                        "ветви or связывают разные ?переменные",
+                                        *span,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(merged) = merged {
+                    for (name, ty) in merged {
+                        vars.insert(name, self.resolve(&ty));
+                    }
+                }
+                if let (Some(fields), Some(out)) = (merged_fields, query_fields) {
+                    for field in fields {
+                        if !out.contains(&field) {
+                            out.push(field);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            LogicGoal::Not { goal, span } => {
+                let mut inner_vars = vars.clone();
+                self.check_logic_goal(goal, &mut inner_vars, None)?;
+                for name in logic_goal_vars(goal) {
+                    if !vars.contains_key(&name) {
+                        return Err(TypeError::new(
+                            format!("`not`: переменная `{name}` должна быть связана до not"),
+                            *span,
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            LogicGoal::Is { target, expr, span } => {
+                let ty = self.logic_arith_type(expr, vars, *span)?;
+                let LogicTerm::Var { name, .. } = target else {
+                    return Err(TypeError::new("`is` слева ожидается переменная", *span));
+                };
+                let existing = vars.get(name).cloned();
+                if let Some(existing) = existing {
+                    self.unify_or(&existing, &ty, *span)?;
+                } else {
+                    vars.insert(name.clone(), ty);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn logic_term_type(
+        &mut self,
+        term: &LogicTerm,
+        vars: &mut HashMap<String, Type>,
+    ) -> Result<Type, TypeError> {
+        match term {
+            LogicTerm::Var { name, span, .. } => {
+                if let Some(ty) = vars.get(name) {
+                    Ok(ty.clone())
+                } else {
+                    let ty = self.fresh();
+                    vars.insert(name.clone(), ty.clone());
+                    let _ = span;
+                    Ok(ty)
+                }
+            }
+            LogicTerm::Atom { .. } | LogicTerm::Str { .. } => Ok(Type::Str),
+            LogicTerm::Int { .. } => Ok(Type::Int(IntWidth::I64)),
+            LogicTerm::Float { .. } => Ok(Type::Float),
+            LogicTerm::Bool { .. } => Ok(Type::Bool),
+            LogicTerm::Unit { .. } => Ok(Type::Unit),
+            LogicTerm::List { items, span } => {
+                let element = self.fresh();
+                for item in items {
+                    let ty = self.logic_term_type(item, vars)?;
+                    self.unify_or(&element, &ty, *span)?;
+                }
+                Ok(Type::List(Box::new(self.resolve(&element))))
+            }
+            LogicTerm::Record { fields, span: _ } => {
+                let mut resolved = Vec::new();
+                for (name, value) in fields {
+                    resolved.push((name.name.clone(), self.logic_term_type(value, vars)?));
+                }
+                Ok(Type::Record {
+                    fields: resolved,
+                    tail: None,
+                })
+            }
+        }
+    }
+
+    fn logic_arith_type(
+        &mut self,
+        expr: &Expr,
+        vars: &HashMap<String, Type>,
+        span: Span,
+    ) -> Result<Type, TypeError> {
+        match expr {
+            Expr::Int { .. } => Ok(Type::Int(IntWidth::I64)),
+            Expr::Float { .. } => Ok(Type::Float),
+            Expr::Ident(ident) => vars.get(&ident.name).cloned().ok_or_else(|| {
+                TypeError::new(
+                    format!("`is`: переменная `{}` должна быть связана", ident.name),
+                    span,
+                )
+            }),
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr,
+                ..
+            } => {
+                let ty = self.logic_arith_type(expr, vars, span)?;
+                self.unify_or(&ty, &Type::Int(IntWidth::I64), span)?;
+                Ok(ty)
+            }
+            Expr::Binary {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let left = self.logic_arith_type(lhs, vars, span)?;
+                let right = self.logic_arith_type(rhs, vars, span)?;
+                if matches!(self.resolve(&left), Type::Float)
+                    || matches!(self.resolve(&right), Type::Float)
+                {
+                    Ok(Type::Float)
+                } else {
+                    self.unify_or(&left, &Type::Int(IntWidth::I64), span)?;
+                    self.unify_or(&right, &Type::Int(IntWidth::I64), span)?;
+                    Ok(Type::Int(IntWidth::I64))
+                }
+            }
+            other => Err(TypeError::new(
+                format!("`is`: неподдерживаемое выражение {}", other.span().start),
+                span,
+            )),
+        }
     }
 
     fn collect_functions(&mut self, program: &Program) -> Result<(), TypeError> {
@@ -2432,22 +2790,51 @@ impl Checker {
     }
 
     fn field_type(
-        &self,
+        &mut self,
         base_ty: &Type,
         field: &pl_ast::Ident,
         span: Span,
     ) -> Result<Type, TypeError> {
         match self.resolve(base_ty) {
             Type::Linear { inner, .. } => self.field_type(&inner, field, span),
-            Type::Record { fields, .. } => fields
-                .into_iter()
-                .find(|(name, _)| name == &field.name)
-                .map(|(_, ty)| ty)
-                .ok_or_else(|| TypeError::new(format!("в записи нет поля `{}`", field.name), span)),
-            Type::Var(_) => Err(TypeError::new(
-                "тип записи неизвестен; добавь аннотацию",
-                span,
-            )),
+            Type::Record { fields, tail } => {
+                if let Some((_, ty)) = fields.iter().find(|(name, _)| name == &field.name) {
+                    return Ok(ty.clone());
+                }
+                let Some(tail) = tail else {
+                    return Err(TypeError::new(
+                        format!("в записи нет поля `{}`", field.name),
+                        span,
+                    ));
+                };
+                let field_ty = self.fresh();
+                let new_tail = self.fresh_var();
+                self.unify_or(
+                    &Type::Var(tail),
+                    &Type::Record {
+                        fields: vec![(field.name.clone(), field_ty.clone())],
+                        tail: Some(new_tail),
+                    },
+                    span,
+                )?;
+                Ok(field_ty)
+            }
+            Type::Var(_) => {
+                let field_ty = self.fresh();
+                let tail = self.fresh();
+                self.unify_or(
+                    base_ty,
+                    &Type::Record {
+                        fields: vec![(field.name.clone(), field_ty.clone())],
+                        tail: Some(match tail {
+                            Type::Var(var) => var,
+                            _ => unreachable!(),
+                        }),
+                    },
+                    span,
+                )?;
+                Ok(field_ty)
+            }
             other => Err(TypeError::new(format!("нельзя взять поле у {other}"), span)),
         }
     }
@@ -3392,6 +3779,7 @@ impl Checker {
                 })?;
                 Ok(self.instantiate(&scheme))
             }
+            Expr::Solve { goal, span } => self.infer_solve(goal, *span),
             Expr::Await { span, .. } | Expr::Spawn { span, .. } => Err(TypeError::new(
                 "async появится вместе с рантаймом (M6)",
                 *span,
@@ -4101,6 +4489,86 @@ fn collect_trait_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::TraitDec
     }
 }
 
+fn collect_rel_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::RelDecl>) {
+    for item in items {
+        match item {
+            Item::Rel(decl) => out.push(decl),
+            Item::Mod(module) => collect_rel_decls(&module.items, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_fact_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::FactDecl>) {
+    for item in items {
+        match item {
+            Item::Fact(decl) => out.push(decl),
+            Item::Mod(module) => collect_fact_decls(&module.items, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_table_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::TableDecl>) {
+    for item in items {
+        match item {
+            Item::Table(decl) => out.push(decl),
+            Item::Mod(module) => collect_table_decls(&module.items, out),
+            _ => {}
+        }
+    }
+}
+
+fn logic_goal_vars(goal: &LogicGoal) -> Vec<String> {
+    fn term_vars(term: &LogicTerm, out: &mut Vec<String>) {
+        match term {
+            LogicTerm::Var { name, .. } => {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            LogicTerm::List { items, .. } => {
+                for item in items {
+                    term_vars(item, out);
+                }
+            }
+            LogicTerm::Record { fields, .. } => {
+                for (_, value) in fields {
+                    term_vars(value, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit(goal: &LogicGoal, out: &mut Vec<String>) {
+        match goal {
+            LogicGoal::Atom { args, .. } => {
+                for arg in args {
+                    term_vars(arg, out);
+                }
+            }
+            LogicGoal::And { goals, .. } | LogicGoal::Or { goals, .. } => {
+                for goal in goals {
+                    visit(goal, out);
+                }
+            }
+            LogicGoal::Not { goal, .. } => visit(goal, out),
+            LogicGoal::Is { target, expr, .. } => {
+                term_vars(target, out);
+                if let Expr::Ident(ident) = expr.as_ref() {
+                    if !out.contains(&ident.name) {
+                        out.push(ident.name.clone());
+                    }
+                }
+            }
+            LogicGoal::Cut { .. } | LogicGoal::True { .. } => {}
+        }
+    }
+    let mut out = Vec::new();
+    visit(goal, &mut out);
+    out
+}
+
 fn collect_impl_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::ImplDecl>) {
     for item in items {
         match item {
@@ -4195,6 +4663,7 @@ fn expr_has_loop_escape(expr: &Expr) -> bool {
         | Expr::Path { .. }
         | Expr::Lambda { .. }
         | Expr::Quote { .. }
+        | Expr::Solve { .. }
         | Expr::Int { .. }
         | Expr::Float { .. }
         | Expr::Bool { .. }
@@ -4402,7 +4871,8 @@ fn count_uses_expr(expr: &Expr, name: &str, in_loop: bool) -> (usize, bool) {
         | Expr::Str { .. }
         | Expr::Char { .. }
         | Expr::Bytes { .. }
-        | Expr::Unit { .. } => (0, false),
+        | Expr::Unit { .. }
+        | Expr::Solve { .. } => (0, false),
     }
 }
 
@@ -4779,6 +5249,40 @@ mod tests {
              \x20 println(ys)\n\
              }",
         );
+    }
+
+    #[test]
+    fn checks_logic_relations_and_typed_solutions() {
+        expect_ok(
+            "rel parent(Str, Str)\n\
+             fact parent(\"Alice\", \"Bob\")\n\
+             rel ancestor(A: Str, B: Str) {\n\
+             \x20 parent(A, B)\n\
+             \x20 or (parent(A, M) and ancestor(M, B))\n\
+             }\n\
+             table ancestor/2\n\
+             fn main() {\n\
+             \x20 solve ancestor(\"Alice\", ?who)\n\
+             \x20   | each (sol -> println(sol.who))\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_logic_relation() {
+        let error =
+            check_src("fn main() { solve missing(1) | each (sol -> println(sol)) }").unwrap_err();
+        assert!(error.message.contains("неизвестное отношение"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_logic_arity_mismatch() {
+        let error = check_src(
+            "rel parent(Str, Str)\n\
+             fn main() { solve parent(\"Alice\") | each (sol -> println(sol)) }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("ожидает 2"), "{error:?}");
     }
 
     #[test]

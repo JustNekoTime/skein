@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M2e завершён (M4 уже закрыт). Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M5 завершён (M2e и M4 закрыты). Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -28,7 +28,7 @@ syscall-заглушки. ELF разделён на RX-код, RW-данные �
 Bool, записям и guard'ам. `main(args: [Str])` получает argv, `panic`
 печатает сообщение в stderr и завершает процесс с кодом 101; `exit(code)`
 завершает процесс с заданным кодом. ELF получил таблицу секций
-`.text/.data/.bss/.runtime/.heap/.shstrtab`. 164 теста;
+`.text/.data/.bss/.runtime/.heap/.shstrtab`.
 `clippy -D warnings` чист. `pl build --release` включает Cranelift
 opt_level=speed; `--target aarch64` собирает статический ARM64 ELF
 с AArch64 syscall-заглушками. M4 acceptance выполнен: нативные hello,
@@ -36,14 +36,16 @@ opt_level=speed; `--target aarch64` собирает статический ARM6
 `readelf` видит корректные LOAD и секции. M2e добавляет
 row-полиморфные стек-эффекты пайплайнов, generic `impl`,
 default-методы и перегрузку `sum`/`abs`/`int`/`float`.
-DWARF/backtrace и модульная видимость вынесены в позднюю полировку.
-174 теста; следующий крупный блок — M5 (логика).
+M5 добавляет `rel`/`fact`/`table`, `solve`, унификацию с occurs check,
+DFS, cut, `not`, `is`, typed solutions и таблизацию ancestor/грамматики.
+180 тестов; DWARF/backtrace и модульная видимость вынесены в полировку.
+Следующий крупный блок — M6 (async/multicore).
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
 заимствование; async + multicore work-stealing с явными `Send`/`Sync`;
-логика с cut и табилизацией. `Send`/`Sync`, потоки и логические
-объявления пока только в дизайне — их реализация в M5/M6.
+логика с cut и табилизацией. `Send`/`Sync` и потоки пока только
+в дизайне — их реализация в M6.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Рабочее имя: PL (будет заменено)
@@ -134,6 +136,14 @@ pl check examples/numeric_overload.pl
 # total: [T: Sum]([T]) -> T
 # main: () -> ()
 
+pl run examples/logic_ancestor.pl
+# Bob
+# Carol
+
+pl run examples/logic_grammar.pl
+# 2
+# 4
+
 pl build examples/native_hello.pl -o /tmp/pl-native-hello
 # build ok: /tmp/pl-native-hello
 pl build examples/native_arith.pl --release -o /tmp/pl-native-arith
@@ -213,6 +223,18 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   (envp/auxv, TLS, сигналы) позже.
 - `pl run` по-прежнему использует интерпретатор, `pl build` — нативный путь.
 
+## Ограничения M5
+
+- Табилизация — наивный fixpoint по answer tables, не полная SLG с
+  приостановкой подцелей; для `ancestor` и грамматик этого достаточно.
+- `query goal` sugar не реализован; используется `solve goal`.
+- Trailing `?`-переменные типизируются как поля решения; unbound
+  query-переменные отфильтровываются.
+- Отношения чистые: I/O, мутации и линейные значения внутри logic-клауз
+  отсутствуют по построению.
+- Native-бэкенд `solve`/логику пока не lowering'ит; M5 работает в
+  интерпретаторе.
+
 ## Структура
 
 ```text
@@ -261,6 +283,9 @@ examples/
   stack_effects.pl
   generic_impl.pl
   numeric_overload.pl
+  logic_ancestor.pl
+  logic_features.pl
+  logic_grammar.pl
 crates/pl-parser/tests/
   examples.rs  # все примеры обязаны парситься
 ```
@@ -296,5 +321,5 @@ crates/pl-parser/tests/
 - [x] M4c.2b: ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] M4: acceptance достигнут на x86-64 и ARM64.
 - [ ] M4-polish: DWARF, backtrace, envp/auxv, TLS, сигналы.
-- [ ] M5: логика с cut и табилизацией.
+- [x] M5: логика с cut, typed solutions и таблизацией.
 - [ ] M6: async + multicore work-stealing.

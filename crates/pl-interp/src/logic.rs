@@ -1,0 +1,800 @@
+//! M5: минимальный Prolog-движок над AST-термами.
+//!
+//! Реализует DFS с унификацией/occurs check, cut, negation-as-failure,
+//! арифметический `is` и наивную табилизацию (answer tables + fixpoint).
+
+use std::collections::{HashMap, HashSet};
+
+use pl_ast::{Expr, Item, LogicGoal, LogicTerm, RelDecl, UnOp};
+
+#[derive(Clone, Debug)]
+pub struct Relation {
+    pub name: String,
+    pub arity: usize,
+    pub clauses: Vec<Clause>,
+    pub tabled: bool,
+    /// Индекс клауз по ground-значению первого аргумента.
+    pub first_index: HashMap<String, Vec<usize>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Clause {
+    pub head: Vec<LogicTerm>,
+    pub body: LogicGoal,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LogicProgram {
+    pub relations: HashMap<String, Relation>,
+}
+
+impl LogicProgram {
+    pub fn collect(items: &[Item]) -> Result<Self, String> {
+        let mut relations = HashMap::new();
+        collect_relations(items, &mut relations)?;
+        collect_facts(items, &mut relations)?;
+        collect_tables(items, &mut relations)?;
+        for relation in relations.values_mut() {
+            rebuild_index(relation);
+        }
+        Ok(Self { relations })
+    }
+
+    pub fn solve(&mut self, goal: &LogicGoal) -> Result<Vec<HashMap<String, LogicTerm>>, String> {
+        let mut solver = Solver::new(&self.relations);
+        solver.compute_tables()?;
+        let mut results = Vec::new();
+        let mut cut = false;
+        solver.prove(goal, &Subst::default(), &mut results, &mut cut, 0)?;
+        let vars = query_variable_names(goal);
+        let mut solutions = Vec::new();
+        for subst in results {
+            let mut bindings = HashMap::new();
+            let mut complete = true;
+            for name in &vars {
+                let resolved = resolve_term(
+                    &LogicTerm::Var {
+                        name: name.clone(),
+                        query: true,
+                        span: default_span(),
+                    },
+                    &subst,
+                );
+                if matches!(resolved, LogicTerm::Var { .. }) {
+                    complete = false;
+                    break;
+                }
+                bindings.insert(name.clone(), resolved);
+            }
+            if complete {
+                solutions.push(bindings);
+            }
+        }
+        Ok(solutions)
+    }
+}
+
+fn default_span() -> pl_lexer::Span {
+    pl_lexer::Span::default()
+}
+
+fn collect_relations(
+    items: &[Item],
+    relations: &mut HashMap<String, Relation>,
+) -> Result<(), String> {
+    for item in items {
+        match item {
+            Item::Rel(decl) => add_relation(decl, relations)?,
+            Item::Mod(module) => collect_relations(&module.items, relations)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn add_relation(decl: &RelDecl, relations: &mut HashMap<String, Relation>) -> Result<(), String> {
+    let arity = decl.params.len();
+    let entry = relations
+        .entry(decl.name.name.clone())
+        .or_insert_with(|| Relation {
+            name: decl.name.name.clone(),
+            arity,
+            clauses: Vec::new(),
+            tabled: false,
+            first_index: HashMap::new(),
+        });
+    if entry.arity != arity {
+        return Err(format!(
+            "отношение `{}` объявлено с арностью {arity}, ранее было {}",
+            decl.name.name, entry.arity
+        ));
+    }
+    let head: Vec<LogicTerm> = decl
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, param)| {
+            let name = param
+                .name
+                .as_ref()
+                .map(|name| name.name.clone())
+                .unwrap_or_else(|| format!("__{}_{index}", decl.name.name));
+            LogicTerm::Var {
+                name,
+                query: false,
+                span: param.span,
+            }
+        })
+        .collect();
+    let name = decl.name.name.clone();
+    for body in &decl.clauses {
+        relations
+            .get_mut(&name)
+            .expect("relation inserted")
+            .clauses
+            .push(Clause {
+                head: head.clone(),
+                body: body.clone(),
+            });
+    }
+    Ok(())
+}
+
+fn collect_facts(items: &[Item], relations: &mut HashMap<String, Relation>) -> Result<(), String> {
+    for item in items {
+        match item {
+            Item::Fact(fact) => {
+                let Some(relation) = relations.get_mut(&fact.name.name) else {
+                    return Err(format!(
+                        "факт для неизвестного отношения `{}`",
+                        fact.name.name
+                    ));
+                };
+                if relation.arity != fact.args.len() {
+                    return Err(format!(
+                        "факт `{}` ожидает {} аргументов, получено {}",
+                        fact.name.name,
+                        relation.arity,
+                        fact.args.len()
+                    ));
+                }
+                relation.clauses.push(Clause {
+                    head: fact.args.clone(),
+                    body: LogicGoal::True { span: fact.span },
+                });
+            }
+            Item::Mod(module) => collect_facts(&module.items, relations)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn collect_tables(items: &[Item], relations: &mut HashMap<String, Relation>) -> Result<(), String> {
+    for item in items {
+        match item {
+            Item::Table(table) => {
+                let Some(relation) = relations.get_mut(&table.name.name) else {
+                    return Err(format!(
+                        "table для неизвестного отношения `{}`",
+                        table.name.name
+                    ));
+                };
+                if relation.arity != table.arity {
+                    return Err(format!(
+                        "table `{}` ожидает арность {}, отношение имеет {}",
+                        table.name.name, table.arity, relation.arity
+                    ));
+                }
+                relation.tabled = true;
+            }
+            Item::Mod(module) => collect_tables(&module.items, relations)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub fn query_variable_names(goal: &LogicGoal) -> Vec<String> {
+    fn push_term(term: &LogicTerm, vars: &mut Vec<String>) {
+        match term {
+            LogicTerm::Var {
+                name, query: true, ..
+            } => {
+                if !vars.contains(name) {
+                    vars.push(name.clone());
+                }
+            }
+            LogicTerm::List { items, .. } => {
+                for item in items {
+                    push_term(item, vars);
+                }
+            }
+            LogicTerm::Record { fields, .. } => {
+                for (_, value) in fields {
+                    push_term(value, vars);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit(goal: &LogicGoal, vars: &mut Vec<String>) {
+        match goal {
+            LogicGoal::Atom { args, .. } => {
+                for arg in args {
+                    push_term(arg, vars);
+                }
+            }
+            LogicGoal::And { goals, .. } | LogicGoal::Or { goals, .. } => {
+                for goal in goals {
+                    visit(goal, vars);
+                }
+            }
+            LogicGoal::Not { goal, .. } => visit(goal, vars),
+            LogicGoal::Is { .. } | LogicGoal::Cut { .. } | LogicGoal::True { .. } => {}
+        }
+    }
+    let mut vars = Vec::new();
+    visit(goal, &mut vars);
+    vars
+}
+
+#[derive(Clone, Debug, Default)]
+struct Subst {
+    bindings: HashMap<String, LogicTerm>,
+}
+
+impl Subst {
+    fn bind(&mut self, name: &str, term: LogicTerm) -> bool {
+        if occurs(name, &term, self) {
+            return false;
+        }
+        self.bindings.insert(name.to_string(), term);
+        true
+    }
+}
+
+fn occurs(name: &str, term: &LogicTerm, subst: &Subst) -> bool {
+    match resolve_term(term, subst) {
+        LogicTerm::Var { name: other, .. } => name == other,
+        LogicTerm::List { items, .. } => items.iter().any(|item| occurs(name, item, subst)),
+        LogicTerm::Record { fields, .. } => {
+            fields.iter().any(|(_, value)| occurs(name, value, subst))
+        }
+        _ => false,
+    }
+}
+
+fn resolve_term(term: &LogicTerm, subst: &Subst) -> LogicTerm {
+    let mut current = term.clone();
+    let mut seen = HashSet::new();
+    while let LogicTerm::Var { name, .. } = current.clone() {
+        if !seen.insert(name.clone()) {
+            break;
+        }
+        let Some(next) = subst.bindings.get(&name).cloned() else {
+            break;
+        };
+        current = next;
+    }
+    match current {
+        LogicTerm::List { items, span } => LogicTerm::List {
+            items: items.iter().map(|item| resolve_term(item, subst)).collect(),
+            span,
+        },
+        LogicTerm::Record { fields, span } => LogicTerm::Record {
+            fields: fields
+                .iter()
+                .map(|(name, value)| (name.clone(), resolve_term(value, subst)))
+                .collect(),
+            span,
+        },
+        other => other,
+    }
+}
+
+fn unify(left: &LogicTerm, right: &LogicTerm, subst: &mut Subst) -> bool {
+    let left = resolve_term(left, subst);
+    let right = resolve_term(right, subst);
+    match (&left, &right) {
+        (LogicTerm::Var { name: a, .. }, LogicTerm::Var { name: b, .. }) if a == b => true,
+        (LogicTerm::Var { name, .. }, _) => subst.bind(name, right.clone()),
+        (_, LogicTerm::Var { name, .. }) => subst.bind(name, left.clone()),
+        (LogicTerm::Int { value: a, .. }, LogicTerm::Int { value: b, .. }) => a == b,
+        (LogicTerm::Float { value: a, .. }, LogicTerm::Float { value: b, .. }) => a == b,
+        (LogicTerm::Str { value: a, .. }, LogicTerm::Str { value: b, .. }) => a == b,
+        (LogicTerm::Bool { value: a, .. }, LogicTerm::Bool { value: b, .. }) => a == b,
+        (LogicTerm::Atom { name: a, .. }, LogicTerm::Atom { name: b, .. }) => a == b,
+        (LogicTerm::Unit { .. }, LogicTerm::Unit { .. }) => true,
+        (LogicTerm::List { items: a, .. }, LogicTerm::List { items: b, .. }) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| unify(a, b, subst))
+        }
+        (LogicTerm::Record { fields: a, .. }, LogicTerm::Record { fields: b, .. }) => {
+            a.len() == b.len()
+                && a.iter().all(|(name, value)| {
+                    b.iter()
+                        .find(|(other, _)| other == name)
+                        .is_some_and(|(_, other)| unify(value, other, subst))
+                })
+        }
+        _ => false,
+    }
+}
+
+struct Solver<'a> {
+    relations: &'a HashMap<String, Relation>,
+    tables: HashMap<String, Vec<Vec<LogicTerm>>>,
+    steps: usize,
+}
+
+impl<'a> Solver<'a> {
+    fn new(relations: &'a HashMap<String, Relation>) -> Self {
+        Self {
+            relations,
+            tables: HashMap::new(),
+            steps: 0,
+        }
+    }
+
+    fn compute_tables(&mut self) -> Result<(), String> {
+        let mut tabled: Vec<String> = self
+            .relations
+            .values()
+            .filter(|relation| relation.tabled)
+            .map(|relation| relation.name.clone())
+            .collect();
+        tabled.sort();
+        for name in &tabled {
+            self.tables.entry(name.clone()).or_default();
+        }
+        loop {
+            let mut changed = false;
+            for name in &tabled {
+                let relation = self.relations.get(name).expect("tabled relation").clone();
+                for clause in &relation.clauses {
+                    let mut results = Vec::new();
+                    let mut cut = false;
+                    self.prove(&clause.body, &Subst::default(), &mut results, &mut cut, 0)?;
+                    for subst in results {
+                        let row: Vec<LogicTerm> = clause
+                            .head
+                            .iter()
+                            .map(|term| resolve_term(term, &subst))
+                            .collect();
+                        if !row.iter().all(is_ground) {
+                            continue;
+                        }
+                        let table = self.tables.get_mut(name).expect("table");
+                        if !table.iter().any(|existing| existing == &row) {
+                            table.push(row);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn prove(
+        &mut self,
+        goal: &LogicGoal,
+        base: &Subst,
+        results: &mut Vec<Subst>,
+        cut: &mut bool,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 512 {
+            return Err("слишком глубокая логическая резолюция".into());
+        }
+        self.steps += 1;
+        if self.steps > 5_000_000 {
+            return Err("слишком большой логический поиск (лимит шагов)".into());
+        }
+        match goal {
+            LogicGoal::True { .. } => {
+                results.push(base.clone());
+                Ok(())
+            }
+            LogicGoal::Cut { .. } => {
+                results.push(base.clone());
+                *cut = true;
+                Ok(())
+            }
+            LogicGoal::Atom { name, args, span } => {
+                self.prove_atom(name, args, *span, base, results, depth)
+            }
+            LogicGoal::And { goals, .. } => self.prove_sequence(goals, base, results, cut, depth),
+            LogicGoal::Or { goals, .. } => {
+                for goal in goals {
+                    let mut branch_results = Vec::new();
+                    let mut branch_cut = false;
+                    self.prove(goal, base, &mut branch_results, &mut branch_cut, depth + 1)?;
+                    results.extend(branch_results);
+                    if branch_cut {
+                        *cut = true;
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            LogicGoal::Not { goal, span } => {
+                if !goal_is_ground(goal, base) {
+                    return Err(format!(
+                        "`not` требует ground-аргументов (строка {})",
+                        span.start
+                    ));
+                }
+                let mut inner = Vec::new();
+                let mut inner_cut = false;
+                self.prove(goal, base, &mut inner, &mut inner_cut, depth + 1)?;
+                if inner.is_empty() {
+                    results.push(base.clone());
+                }
+                Ok(())
+            }
+            LogicGoal::Is { target, expr, span } => {
+                let value = eval_arith(expr, base)
+                    .map_err(|error| format!("{error} (строка {})", span.start))?;
+                let mut subst = base.clone();
+                if unify(target, &value, &mut subst) {
+                    results.push(subst);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn prove_sequence(
+        &mut self,
+        goals: &[LogicGoal],
+        base: &Subst,
+        results: &mut Vec<Subst>,
+        cut: &mut bool,
+        depth: usize,
+    ) -> Result<(), String> {
+        let Some((first, rest)) = goals.split_first() else {
+            results.push(base.clone());
+            return Ok(());
+        };
+        let mut first_results = Vec::new();
+        let mut first_cut = false;
+        self.prove(first, base, &mut first_results, &mut first_cut, depth + 1)?;
+        if first_cut {
+            *cut = true;
+        }
+        for subst in first_results {
+            let mut rest_cut = false;
+            self.prove_sequence(rest, &subst, results, &mut rest_cut, depth + 1)?;
+            if rest_cut || first_cut {
+                *cut = true;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn prove_atom(
+        &mut self,
+        name: &str,
+        args: &[LogicTerm],
+        span: pl_lexer::Span,
+        base: &Subst,
+        results: &mut Vec<Subst>,
+        depth: usize,
+    ) -> Result<(), String> {
+        let Some(relation) = self.relations.get(name) else {
+            return Err(format!(
+                "неизвестное отношение `{name}` (строка {})",
+                span.start
+            ));
+        };
+        if relation.arity != args.len() {
+            return Err(format!(
+                "отношение `{name}` ожидает {} аргументов, получено {} (строка {})",
+                relation.arity,
+                args.len(),
+                span.start
+            ));
+        }
+        if relation.tabled {
+            let rows = self.tables.get(name).cloned().unwrap_or_default();
+            for row in rows {
+                let mut subst = base.clone();
+                if row
+                    .iter()
+                    .zip(args.iter())
+                    .all(|(row, arg)| unify(row, arg, &mut subst))
+                {
+                    results.push(subst);
+                }
+            }
+            return Ok(());
+        }
+
+        let first_key = args
+            .first()
+            .map(|arg| resolve_term(arg, base))
+            .filter(is_ground)
+            .map(|term| term_key(&term));
+        let mut candidates: Vec<usize> = if let Some(key) = &first_key {
+            let mut candidates = relation.first_index.get(key).cloned().unwrap_or_default();
+            for (index, clause) in relation.clauses.iter().enumerate() {
+                let first_ground = clause.head.first().is_some_and(is_ground);
+                if !first_ground && !candidates.contains(&index) {
+                    candidates.push(index);
+                }
+            }
+            candidates
+        } else {
+            (0..relation.clauses.len()).collect()
+        };
+        candidates.sort_unstable();
+        candidates.dedup();
+
+        for index in candidates {
+            let clause = &relation.clauses[index];
+            let (head, body) = rename_clause(&clause.head, &clause.body, self.steps);
+            let mut subst = base.clone();
+            if !head
+                .iter()
+                .zip(args.iter())
+                .all(|(head, arg)| unify(head, arg, &mut subst))
+            {
+                continue;
+            }
+            let mut clause_cut = false;
+            self.prove(&body, &subst, results, &mut clause_cut, depth + 1)?;
+            if clause_cut {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn rebuild_index(relation: &mut Relation) {
+    relation.first_index.clear();
+    for (index, clause) in relation.clauses.iter().enumerate() {
+        let Some(first) = clause.head.first() else {
+            continue;
+        };
+        if is_ground(first) {
+            relation
+                .first_index
+                .entry(term_key(first))
+                .or_default()
+                .push(index);
+        }
+    }
+}
+
+fn term_key(term: &LogicTerm) -> String {
+    match term {
+        LogicTerm::Var { .. } => "?".into(),
+        LogicTerm::Atom { name, .. } => format!("a:{name}"),
+        LogicTerm::Int { value, .. } => format!("i:{value}"),
+        LogicTerm::Float { value, .. } => format!("f:{value}"),
+        LogicTerm::Str { value, .. } => format!("s:{value}"),
+        LogicTerm::Bool { value, .. } => format!("b:{value}"),
+        LogicTerm::Unit { .. } => "u".into(),
+        LogicTerm::List { items, .. } => format!(
+            "[{}]",
+            items.iter().map(term_key).collect::<Vec<_>>().join(",")
+        ),
+        LogicTerm::Record { fields, .. } => format!(
+            "{{{}}}",
+            fields
+                .iter()
+                .map(|(name, value)| format!("{}={}", name.name, term_key(value)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
+fn goal_is_ground(goal: &LogicGoal, subst: &Subst) -> bool {
+    match goal {
+        LogicGoal::Atom { args, .. } => args.iter().all(|arg| is_ground(&resolve_term(arg, subst))),
+        LogicGoal::And { goals, .. } | LogicGoal::Or { goals, .. } => {
+            goals.iter().all(|goal| goal_is_ground(goal, subst))
+        }
+        LogicGoal::Not { goal, .. } => goal_is_ground(goal, subst),
+        LogicGoal::Is { target, expr, .. } => {
+            is_ground(&resolve_term(target, subst)) && eval_arith(expr, subst).is_ok()
+        }
+        LogicGoal::Cut { .. } | LogicGoal::True { .. } => true,
+    }
+}
+
+fn is_ground(term: &LogicTerm) -> bool {
+    match term {
+        LogicTerm::Var { .. } => false,
+        LogicTerm::List { items, .. } => items.iter().all(is_ground),
+        LogicTerm::Record { fields, .. } => fields.iter().all(|(_, value)| is_ground(value)),
+        _ => true,
+    }
+}
+
+fn eval_arith(expr: &Expr, subst: &Subst) -> Result<LogicTerm, String> {
+    match expr {
+        Expr::Int { value, .. } => Ok(LogicTerm::Int {
+            value: *value,
+            span: expr.span(),
+        }),
+        Expr::Float { value, .. } => Ok(LogicTerm::Float {
+            value: *value,
+            span: expr.span(),
+        }),
+        Expr::Ident(ident) => {
+            let term = resolve_term(
+                &LogicTerm::Var {
+                    name: ident.name.clone(),
+                    query: false,
+                    span: ident.span,
+                },
+                subst,
+            );
+            if !is_ground(&term) {
+                return Err(format!("`is`: переменная `{}` не связана", ident.name));
+            }
+            match term {
+                LogicTerm::Int { .. } | LogicTerm::Float { .. } => Ok(term),
+                other => Err(format!("`is`: ожидалось число, получено {other:?}")),
+            }
+        }
+        Expr::Unary {
+            op: UnOp::Neg,
+            expr,
+            ..
+        } => {
+            let value = eval_arith(expr, subst)?;
+            match value {
+                LogicTerm::Int { value, span } => Ok(LogicTerm::Int {
+                    value: -value,
+                    span,
+                }),
+                LogicTerm::Float { value, span } => Ok(LogicTerm::Float {
+                    value: -value,
+                    span,
+                }),
+                _ => Err("`is`: нельзя применить `-`".into()),
+            }
+        }
+        Expr::Binary { op, lhs, rhs, span } => {
+            let left = eval_arith(lhs, subst)?;
+            let right = eval_arith(rhs, subst)?;
+            let (a, b) = match (&left, &right) {
+                (LogicTerm::Int { value: a, .. }, LogicTerm::Int { value: b, .. }) => {
+                    (*a as f64, *b as f64)
+                }
+                (LogicTerm::Int { value: a, .. }, LogicTerm::Float { value: b, .. }) => {
+                    (*a as f64, *b)
+                }
+                (LogicTerm::Float { value: a, .. }, LogicTerm::Int { value: b, .. }) => {
+                    (*a, *b as f64)
+                }
+                (LogicTerm::Float { value: a, .. }, LogicTerm::Float { value: b, .. }) => (*a, *b),
+                _ => return Err("`is`: арифметика требует числа".into()),
+            };
+            let float =
+                matches!(left, LogicTerm::Float { .. }) || matches!(right, LogicTerm::Float { .. });
+            let value = match op {
+                pl_ast::BinOp::Add => a + b,
+                pl_ast::BinOp::Sub => a - b,
+                pl_ast::BinOp::Mul => a * b,
+                pl_ast::BinOp::Div => {
+                    if b == 0.0 {
+                        return Err("`is`: деление на ноль".into());
+                    }
+                    a / b
+                }
+                pl_ast::BinOp::Mod => {
+                    if b == 0.0 {
+                        return Err("`is`: деление на ноль".into());
+                    }
+                    a % b
+                }
+                _ => return Err("`is`: неподдерживаемая операция".into()),
+            };
+            if float {
+                Ok(LogicTerm::Float { value, span: *span })
+            } else {
+                Ok(LogicTerm::Int {
+                    value: value as i64,
+                    span: *span,
+                })
+            }
+        }
+        other => Err(format!("`is`: выражение {:?} не поддержано", other.span())),
+    }
+}
+
+fn rename_clause(head: &[LogicTerm], body: &LogicGoal, id: usize) -> (Vec<LogicTerm>, LogicGoal) {
+    let suffix = format!("#{id}");
+    let head = head.iter().map(|term| rename_term(term, &suffix)).collect();
+    let body = rename_goal(body, &suffix);
+    (head, body)
+}
+
+fn rename_term(term: &LogicTerm, suffix: &str) -> LogicTerm {
+    match term {
+        LogicTerm::Var { name, query, span } => LogicTerm::Var {
+            name: format!("{name}{suffix}"),
+            query: *query,
+            span: *span,
+        },
+        LogicTerm::List { items, span } => LogicTerm::List {
+            items: items.iter().map(|item| rename_term(item, suffix)).collect(),
+            span: *span,
+        },
+        LogicTerm::Record { fields, span } => LogicTerm::Record {
+            fields: fields
+                .iter()
+                .map(|(name, value)| (name.clone(), rename_term(value, suffix)))
+                .collect(),
+            span: *span,
+        },
+        other => other.clone(),
+    }
+}
+
+fn rename_goal(goal: &LogicGoal, suffix: &str) -> LogicGoal {
+    match goal {
+        LogicGoal::Atom { name, args, span } => LogicGoal::Atom {
+            name: name.clone(),
+            args: args.iter().map(|arg| rename_term(arg, suffix)).collect(),
+            span: *span,
+        },
+        LogicGoal::And { goals, span } => LogicGoal::And {
+            goals: goals.iter().map(|goal| rename_goal(goal, suffix)).collect(),
+            span: *span,
+        },
+        LogicGoal::Or { goals, span } => LogicGoal::Or {
+            goals: goals.iter().map(|goal| rename_goal(goal, suffix)).collect(),
+            span: *span,
+        },
+        LogicGoal::Not { goal, span } => LogicGoal::Not {
+            goal: Box::new(rename_goal(goal, suffix)),
+            span: *span,
+        },
+        LogicGoal::Is { target, expr, span } => LogicGoal::Is {
+            target: rename_term(target, suffix),
+            expr: rename_expr(expr, suffix),
+            span: *span,
+        },
+        other => other.clone(),
+    }
+}
+
+fn rename_expr(expr: &Expr, suffix: &str) -> Box<Expr> {
+    // Арифметика `is` использует лишь литералы и переменные; заменяем
+    // идентификаторы на имена с суффиксом, не трогая структуру.
+    let cloned = match expr {
+        Expr::Ident(ident) => Expr::Ident(pl_ast::Ident::new(
+            format!("{}{suffix}", ident.name),
+            ident.span,
+        )),
+        Expr::Int { .. } | Expr::Float { .. } => expr.clone(),
+        Expr::Unary {
+            op,
+            expr: inner,
+            span,
+        } => Expr::Unary {
+            op: *op,
+            expr: rename_expr(inner, suffix),
+            span: *span,
+        },
+        Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
+            op: *op,
+            lhs: rename_expr(lhs, suffix),
+            rhs: rename_expr(rhs, suffix),
+            span: *span,
+        },
+        other => other.clone(),
+    };
+    Box::new(cloned)
+}

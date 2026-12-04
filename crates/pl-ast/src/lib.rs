@@ -30,6 +30,9 @@ pub enum Item {
     Type(TypeDecl),
     Trait(TraitDecl),
     Impl(ImplDecl),
+    Rel(RelDecl),
+    Fact(FactDecl),
+    Table(TableDecl),
     Mod(ModDecl),
     Use(UseDecl),
 }
@@ -41,6 +44,9 @@ impl Item {
             Item::Type(item) => item.span,
             Item::Trait(item) => item.span,
             Item::Impl(item) => item.span,
+            Item::Rel(item) => item.span,
+            Item::Fact(item) => item.span,
+            Item::Table(item) => item.span,
             Item::Mod(item) => item.span,
             Item::Use(item) => item.span,
         }
@@ -125,6 +131,139 @@ pub struct UseDecl {
     pub path: Vec<Ident>,
     pub glob: bool,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelDecl {
+    pub is_pub: bool,
+    pub name: Ident,
+    pub params: Vec<LogicParam>,
+    pub clauses: Vec<LogicGoal>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogicParam {
+    pub name: Option<Ident>,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FactDecl {
+    pub name: Ident,
+    pub args: Vec<LogicTerm>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableDecl {
+    pub name: Ident,
+    pub arity: usize,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LogicTerm {
+    Var {
+        name: String,
+        /// `?name` — переменная, попадающая в типизированное решение.
+        query: bool,
+        span: Span,
+    },
+    Atom {
+        name: String,
+        span: Span,
+    },
+    Int {
+        value: i64,
+        span: Span,
+    },
+    Float {
+        value: f64,
+        span: Span,
+    },
+    Str {
+        value: String,
+        span: Span,
+    },
+    Bool {
+        value: bool,
+        span: Span,
+    },
+    Unit {
+        span: Span,
+    },
+    List {
+        items: Vec<LogicTerm>,
+        span: Span,
+    },
+    Record {
+        fields: Vec<(Ident, LogicTerm)>,
+        span: Span,
+    },
+}
+
+impl LogicTerm {
+    pub fn span(&self) -> Span {
+        match self {
+            LogicTerm::Var { span, .. }
+            | LogicTerm::Atom { span, .. }
+            | LogicTerm::Int { span, .. }
+            | LogicTerm::Float { span, .. }
+            | LogicTerm::Str { span, .. }
+            | LogicTerm::Bool { span, .. }
+            | LogicTerm::Unit { span }
+            | LogicTerm::List { span, .. }
+            | LogicTerm::Record { span, .. } => *span,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LogicGoal {
+    Atom {
+        name: String,
+        args: Vec<LogicTerm>,
+        span: Span,
+    },
+    And {
+        goals: Vec<LogicGoal>,
+        span: Span,
+    },
+    Or {
+        goals: Vec<LogicGoal>,
+        span: Span,
+    },
+    Not {
+        goal: Box<LogicGoal>,
+        span: Span,
+    },
+    Is {
+        target: LogicTerm,
+        expr: Box<Expr>,
+        span: Span,
+    },
+    Cut {
+        span: Span,
+    },
+    True {
+        span: Span,
+    },
+}
+
+impl LogicGoal {
+    pub fn span(&self) -> Span {
+        match self {
+            LogicGoal::Atom { span, .. }
+            | LogicGoal::And { span, .. }
+            | LogicGoal::Or { span, .. }
+            | LogicGoal::Not { span, .. }
+            | LogicGoal::Is { span, .. }
+            | LogicGoal::Cut { span }
+            | LogicGoal::True { span } => *span,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -365,6 +504,10 @@ pub enum Expr {
         block: Block,
         span: Span,
     },
+    Solve {
+        goal: LogicGoal,
+        span: Span,
+    },
 }
 
 impl Expr {
@@ -396,7 +539,8 @@ impl Expr {
             | Expr::SectionRight { span, .. }
             | Expr::Quote { span, .. }
             | Expr::Await { span, .. }
-            | Expr::Spawn { span, .. } => *span,
+            | Expr::Spawn { span, .. }
+            | Expr::Solve { span, .. } => *span,
             Expr::Ident(ident) => ident.span,
             Expr::Block(block) => block.span,
         }

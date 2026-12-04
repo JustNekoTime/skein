@@ -198,13 +198,521 @@ impl Parser {
             TokenKind::Impl => self.parse_impl(start),
             TokenKind::Mod => self.parse_mod(start, is_pub),
             TokenKind::Use => self.parse_use(start),
-            TokenKind::Rel | TokenKind::Fact | TokenKind::Table => {
-                Err(self.error("логические объявления (`rel`/`fact`/`table`) появятся в M5"))
-            }
+            TokenKind::Rel => self.parse_rel(start, is_pub),
+            TokenKind::Fact => self.parse_fact(start),
+            TokenKind::Table => self.parse_table(start),
             other => Err(self.error(format!(
                 "ожидалось объявление, получено {}",
                 other.describe()
             ))),
+        }
+    }
+
+    fn parse_rel(&mut self, start: usize, is_pub: bool) -> Result<Item, ParseError> {
+        self.expect(&TokenKind::Rel, "`rel`")?;
+        let name = self.expect_ident("имя отношения")?;
+        self.skip_newlines();
+        self.expect(&TokenKind::LParen, "`(` после имени отношения")?;
+        self.skip_newlines();
+
+        let mut params = Vec::new();
+        if !self.check(&TokenKind::RParen) {
+            loop {
+                let param_start = self.peek_span().start;
+                let named = matches!(self.peek(), TokenKind::Ident(_))
+                    && self.token_at_is(self.pos + 1, &TokenKind::Colon);
+                let (param_name, ty) = if named {
+                    let name = self.expect_ident("имя параметра отношения")?;
+                    self.expect(&TokenKind::Colon, "`:` после имени параметра")?;
+                    self.skip_newlines();
+                    (Some(name), self.parse_type()?)
+                } else {
+                    (None, self.parse_type()?)
+                };
+                let span = Span::new(param_start, ty.span().end);
+                params.push(LogicParam {
+                    name: param_name,
+                    ty,
+                    span,
+                });
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+                if self.check(&TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+        let close = self.expect(&TokenKind::RParen, "`)` после параметров отношения")?;
+
+        let saved = self.pos;
+        self.skip_newlines();
+        let mut clauses = Vec::new();
+        let mut end = close.span.end;
+        if self.check(&TokenKind::LBrace) {
+            self.bump();
+            loop {
+                self.skip_separators();
+                if self.check(&TokenKind::RBrace) {
+                    break;
+                }
+                if self.check(&TokenKind::Eof) {
+                    return Err(self.error("незавершённое отношение: ожидался `}`"));
+                }
+                clauses.push(self.parse_logic_goal()?);
+                if !self.check(&TokenKind::RBrace)
+                    && !matches!(self.peek(), TokenKind::Newline | TokenKind::Semicolon)
+                {
+                    return Err(self.error("ожидался перевод строки или `}` между клаузами"));
+                }
+            }
+            let close = self.expect(&TokenKind::RBrace, "`}` в конце отношения")?;
+            end = close.span.end;
+            if !clauses.is_empty() {
+                if let Some(param) = params.iter().find(|param| param.name.is_none()) {
+                    return Err(ParseError::new(
+                        "для клауз отношения нужны именованные параметры (`Имя: Тип`)",
+                        param.span,
+                    ));
+                }
+            }
+        } else {
+            self.pos = saved;
+        }
+        Ok(Item::Rel(RelDecl {
+            is_pub,
+            name,
+            params,
+            clauses,
+            span: Span::new(start, end),
+        }))
+    }
+
+    fn parse_fact(&mut self, start: usize) -> Result<Item, ParseError> {
+        self.expect(&TokenKind::Fact, "`fact`")?;
+        let name = self.expect_ident("имя факта")?;
+        let mut args = Vec::new();
+        let mut end = name.span.end;
+        if self.eat(&TokenKind::LParen).is_some() {
+            self.skip_newlines();
+            if !self.check(&TokenKind::RParen) {
+                loop {
+                    args.push(self.parse_logic_term()?);
+                    self.skip_newlines();
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    self.skip_newlines();
+                }
+            }
+            let close = self.expect(&TokenKind::RParen, "`)` после факта")?;
+            end = close.span.end;
+        }
+        Ok(Item::Fact(FactDecl {
+            name,
+            args,
+            span: Span::new(start, end),
+        }))
+    }
+
+    fn parse_table(&mut self, start: usize) -> Result<Item, ParseError> {
+        self.expect(&TokenKind::Table, "`table`")?;
+        let name = self.expect_ident("имя таблицы")?;
+        self.expect(&TokenKind::Slash, "`/` после имени таблицы")?;
+        let token = self.tokens[self.pos].clone();
+        let TokenKind::Int(arity) = token.kind else {
+            return Err(self.error("после `/` ожидалась арность таблицы"));
+        };
+        self.bump();
+        if arity < 0 {
+            return Err(ParseError::new(
+                "арность не может быть отрицательной",
+                token.span,
+            ));
+        }
+        Ok(Item::Table(TableDecl {
+            name,
+            arity: arity as usize,
+            span: Span::new(start, token.span.end),
+        }))
+    }
+
+    fn parse_logic_term(&mut self) -> Result<LogicTerm, ParseError> {
+        self.skip_newlines();
+        let token = self.tokens[self.pos].clone();
+        match token.kind {
+            TokenKind::Question => {
+                self.bump();
+                let ident = self.expect_ident("имя логической переменной после `?`")?;
+                Ok(LogicTerm::Var {
+                    name: ident.name,
+                    query: true,
+                    span: token.span.join(ident.span),
+                })
+            }
+            TokenKind::Ident(name) => {
+                self.bump();
+                let span = token.span;
+                if name
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_uppercase())
+                {
+                    Ok(LogicTerm::Var {
+                        name,
+                        query: false,
+                        span,
+                    })
+                } else {
+                    Ok(LogicTerm::Atom { name, span })
+                }
+            }
+            TokenKind::Int(value) => {
+                self.bump();
+                Ok(LogicTerm::Int {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::IntSuffixed(value, _) => {
+                self.bump();
+                Ok(LogicTerm::Int {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::Float(value) | TokenKind::FloatSuffixed(value, _) => {
+                self.bump();
+                Ok(LogicTerm::Float {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::Str(value) => {
+                self.bump();
+                Ok(LogicTerm::Str {
+                    value,
+                    span: token.span,
+                })
+            }
+            TokenKind::True | TokenKind::False => {
+                self.bump();
+                Ok(LogicTerm::Bool {
+                    value: matches!(token.kind, TokenKind::True),
+                    span: token.span,
+                })
+            }
+            TokenKind::Minus => {
+                self.bump();
+                let value = self.parse_logic_term()?;
+                if let LogicTerm::Int { value, span } = value {
+                    Ok(LogicTerm::Int {
+                        value: -value,
+                        span: token.span.join(span),
+                    })
+                } else {
+                    Err(self.error("после `-` в логическом терме ожидалось число"))
+                }
+            }
+            TokenKind::LParen => {
+                self.bump();
+                if self.eat(&TokenKind::RParen).is_some() {
+                    return Ok(LogicTerm::Unit { span: token.span });
+                }
+                let inner = self.parse_logic_term()?;
+                let close = self.expect(&TokenKind::RParen, "`)` в терме")?;
+                let mut inner = inner;
+                if let LogicTerm::Unit { .. } = inner {
+                    inner = LogicTerm::Unit {
+                        span: token.span.join(close.span),
+                    };
+                }
+                Ok(inner)
+            }
+            TokenKind::LBracket => {
+                self.bump();
+                let mut items = Vec::new();
+                self.skip_newlines();
+                if !self.check(&TokenKind::RBracket) {
+                    loop {
+                        items.push(self.parse_logic_term()?);
+                        self.skip_newlines();
+                        if self.eat(&TokenKind::Comma).is_none() {
+                            break;
+                        }
+                        self.skip_newlines();
+                    }
+                }
+                let close = self.expect(&TokenKind::RBracket, "`]` в списке")?;
+                Ok(LogicTerm::List {
+                    items,
+                    span: token.span.join(close.span),
+                })
+            }
+            TokenKind::Percent => {
+                self.bump();
+                self.expect(&TokenKind::LBrace, "`{` после `%`")?;
+                self.skip_newlines();
+                let mut fields = Vec::new();
+                if !self.check(&TokenKind::RBrace) {
+                    loop {
+                        let name = self.expect_ident("имя поля записи")?;
+                        self.expect(&TokenKind::Colon, "`:` после имени поля")?;
+                        self.skip_newlines();
+                        let value = self.parse_logic_term()?;
+                        fields.push((name, value));
+                        self.skip_newlines();
+                        if self.eat(&TokenKind::Comma).is_none() {
+                            break;
+                        }
+                        self.skip_newlines();
+                    }
+                }
+                let close = self.expect(&TokenKind::RBrace, "`}` в записи")?;
+                Ok(LogicTerm::Record {
+                    fields,
+                    span: token.span.join(close.span),
+                })
+            }
+            other => Err(ParseError::new(
+                format!("ожидался логический терм, получено {}", other.describe()),
+                token.span,
+            )),
+        }
+    }
+
+    fn parse_logic_goal(&mut self) -> Result<LogicGoal, ParseError> {
+        self.parse_logic_or()
+    }
+
+    fn parse_logic_or(&mut self) -> Result<LogicGoal, ParseError> {
+        let first = self.parse_logic_and()?;
+        let mut goals = vec![first];
+        loop {
+            let saved = self.pos;
+            self.skip_newlines();
+            if self.eat(&TokenKind::Or).is_none() {
+                self.pos = saved;
+                break;
+            }
+            self.skip_newlines();
+            goals.push(self.parse_logic_and()?);
+        }
+        if goals.len() == 1 {
+            Ok(goals.remove(0))
+        } else {
+            let span = goals
+                .first()
+                .unwrap()
+                .span()
+                .join(goals.last().unwrap().span());
+            Ok(LogicGoal::Or { goals, span })
+        }
+    }
+
+    fn parse_logic_and(&mut self) -> Result<LogicGoal, ParseError> {
+        let first = self.parse_logic_unary()?;
+        let mut goals = vec![first];
+        loop {
+            let saved = self.pos;
+            self.skip_newlines();
+            if self.eat(&TokenKind::And).is_none() {
+                self.pos = saved;
+                break;
+            }
+            self.skip_newlines();
+            goals.push(self.parse_logic_unary()?);
+        }
+        if goals.len() == 1 {
+            Ok(goals.remove(0))
+        } else {
+            let span = goals
+                .first()
+                .unwrap()
+                .span()
+                .join(goals.last().unwrap().span());
+            Ok(LogicGoal::And { goals, span })
+        }
+    }
+
+    fn parse_logic_unary(&mut self) -> Result<LogicGoal, ParseError> {
+        self.skip_newlines();
+        let token = self.tokens[self.pos].clone();
+        match token.kind {
+            TokenKind::Not => {
+                self.bump();
+                let goal = self.parse_logic_unary()?;
+                let span = token.span.join(goal.span());
+                Ok(LogicGoal::Not {
+                    goal: Box::new(goal),
+                    span,
+                })
+            }
+            TokenKind::Bang => {
+                self.bump();
+                Ok(LogicGoal::Cut { span: token.span })
+            }
+            TokenKind::LParen => {
+                self.bump();
+                let goal = self.parse_logic_or()?;
+                self.expect(&TokenKind::RParen, "`)` в логической цели")?;
+                Ok(goal)
+            }
+            TokenKind::Ident(name) => {
+                self.bump();
+                let ident = Ident::new(name, token.span);
+                if self.eat(&TokenKind::Is).is_some() {
+                    let target = LogicTerm::Var {
+                        name: ident.name,
+                        query: false,
+                        span: ident.span,
+                    };
+                    self.skip_newlines();
+                    let expr = self.parse_logic_arith()?;
+                    let span = token.span.join(expr.span());
+                    return Ok(LogicGoal::Is {
+                        target,
+                        expr: Box::new(expr),
+                        span,
+                    });
+                }
+                if self.eat(&TokenKind::LParen).is_some() {
+                    self.skip_newlines();
+                    let mut args = Vec::new();
+                    if !self.check(&TokenKind::RParen) {
+                        loop {
+                            args.push(self.parse_logic_term()?);
+                            self.skip_newlines();
+                            if self.eat(&TokenKind::Comma).is_none() {
+                                break;
+                            }
+                            self.skip_newlines();
+                        }
+                    }
+                    let close =
+                        self.expect(&TokenKind::RParen, "`)` после аргументов отношения")?;
+                    return Ok(LogicGoal::Atom {
+                        name: ident.name,
+                        args,
+                        span: token.span.join(close.span),
+                    });
+                }
+                Ok(LogicGoal::Atom {
+                    name: ident.name,
+                    args: Vec::new(),
+                    span: token.span,
+                })
+            }
+            other => Err(ParseError::new(
+                format!("ожидалась логическая цель, получено {}", other.describe()),
+                token.span,
+            )),
+        }
+    }
+
+    fn parse_logic_arith(&mut self) -> Result<Expr, ParseError> {
+        let mut left = self.parse_logic_arith_mul()?;
+        loop {
+            if self.eat(&TokenKind::Plus).is_some() {
+                self.skip_newlines();
+                let right = self.parse_logic_arith_mul()?;
+                let span = left.span().join(right.span());
+                left = Expr::Binary {
+                    op: BinOp::Add,
+                    lhs: Box::new(left),
+                    rhs: Box::new(right),
+                    span,
+                };
+            } else if self.eat(&TokenKind::Minus).is_some() {
+                self.skip_newlines();
+                let right = self.parse_logic_arith_mul()?;
+                let span = left.span().join(right.span());
+                left = Expr::Binary {
+                    op: BinOp::Sub,
+                    lhs: Box::new(left),
+                    rhs: Box::new(right),
+                    span,
+                };
+            } else {
+                break;
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_logic_arith_mul(&mut self) -> Result<Expr, ParseError> {
+        let mut left = self.parse_logic_arith_unary()?;
+        loop {
+            let op = if self.eat(&TokenKind::Star).is_some() {
+                BinOp::Mul
+            } else if self.eat(&TokenKind::Slash).is_some() {
+                BinOp::Div
+            } else if self.eat(&TokenKind::Percent).is_some() {
+                BinOp::Mod
+            } else {
+                break;
+            };
+            self.skip_newlines();
+            let right = self.parse_logic_arith_unary()?;
+            let span = left.span().join(right.span());
+            left = Expr::Binary {
+                op,
+                lhs: Box::new(left),
+                rhs: Box::new(right),
+                span,
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_logic_arith_unary(&mut self) -> Result<Expr, ParseError> {
+        self.skip_newlines();
+        let token = self.tokens[self.pos].clone();
+        if self.eat(&TokenKind::Minus).is_some() {
+            let expr = self.parse_logic_arith_unary()?;
+            let span = token.span.join(expr.span());
+            return Ok(Expr::Unary {
+                op: UnOp::Neg,
+                expr: Box::new(expr),
+                span,
+            });
+        }
+        match token.kind {
+            TokenKind::Int(value) => {
+                self.bump();
+                Ok(Expr::Int {
+                    value,
+                    suffix: None,
+                    span: token.span,
+                })
+            }
+            TokenKind::Float(value) => {
+                self.bump();
+                Ok(Expr::Float {
+                    value,
+                    suffix: None,
+                    span: token.span,
+                })
+            }
+            TokenKind::Ident(name) => {
+                self.bump();
+                Ok(Expr::Ident(Ident::new(name, token.span)))
+            }
+            TokenKind::LParen => {
+                self.bump();
+                let expr = self.parse_logic_arith()?;
+                self.expect(&TokenKind::RParen, "`)` в арифметике")?;
+                Ok(expr)
+            }
+            other => Err(ParseError::new(
+                format!(
+                    "ожидалось арифметическое выражение, получено {}",
+                    other.describe()
+                ),
+                token.span,
+            )),
         }
     }
 
@@ -1190,6 +1698,12 @@ impl Parser {
                     span: token.span,
                 })
             }
+            TokenKind::Solve => {
+                self.bump();
+                let goal = self.parse_logic_goal()?;
+                let span = token.span.join(goal.span());
+                Ok(Expr::Solve { goal, span })
+            }
             TokenKind::Ident(name) => {
                 self.bump();
                 let ident = Ident::new(name, token.span);
@@ -2088,6 +2602,30 @@ mod tests {
         assert_eq!(program.items.len(), 2);
         assert!(matches!(program.items[0], Item::Trait(_)));
         assert!(matches!(program.items[1], Item::Impl(_)));
+    }
+
+    #[test]
+    fn parses_logic_relations_and_solve() {
+        let program = parse_src(
+            "rel parent(Str, Str)\n\
+             fact parent(\"Alice\", \"Bob\")\n\
+             rel ancestor(A: Str, B: Str) {\n\
+             \x20 parent(A, B)\n\
+             \x20 or (parent(A, M) and ancestor(M, B))\n\
+             }\n\
+             table ancestor/2\n\
+             fn main() { solve ancestor(\"Alice\", ?who) | each (sol -> println(sol.who)) }",
+        );
+        assert!(matches!(program.items[0], Item::Rel(_)));
+        assert!(matches!(program.items[1], Item::Fact(_)));
+        assert!(matches!(program.items[3], Item::Table(_)));
+        let Item::Fn(main) = &program.items[4] else {
+            panic!("ожидалась main");
+        };
+        assert!(matches!(
+            main.body.stmts[0],
+            Stmt::Expr(Expr::Pipeline { .. })
+        ));
     }
 
     #[test]
