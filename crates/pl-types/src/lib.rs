@@ -443,7 +443,9 @@ impl Checker {
             trait_method_names: HashSet::new(),
             impls: Vec::new(),
             relations: HashMap::new(),
-            linear_types: ["File".to_string()].into_iter().collect(),
+            linear_types: ["File".to_string(), "Task".to_string()]
+                .into_iter()
+                .collect(),
             owners: Vec::new(),
             borrows: Vec::new(),
             current_ref_params: Vec::new(),
@@ -485,7 +487,12 @@ impl Checker {
                 .map(|ty| self.display_type(&self.resolve(ty), &names))
                 .collect::<Vec<_>>();
             let params = rendered_params.join(", ");
-            let ret = self.display_type(&self.resolve(&function.ret), &names);
+            let inner_ret = self.display_type(&self.resolve(&function.ret), &names);
+            let ret = if function.decl.is_async {
+                format!("Task[{inner_ret}]")
+            } else {
+                inner_ret
+            };
             let mut generic_parts = function
                 .decl
                 .lifetimes
@@ -865,6 +872,7 @@ impl Checker {
                         "Option" if resolved.len() == 1 => Ok(Type::Adt("Option".into(), resolved)),
                         "Result" if resolved.len() == 2 => Ok(Type::Adt("Result".into(), resolved)),
                         "Task" if resolved.len() == 1 => Ok(Type::Adt("Task".into(), resolved)),
+                        "Chan" if resolved.len() == 1 => Ok(Type::Adt("Chan".into(), resolved)),
                         _ => Err(TypeError::new(format!("неизвестный тип `{name}`"), *span)),
                     };
                 }
@@ -1043,6 +1051,27 @@ impl Checker {
                 Box::new(Type::Unit),
             )
         });
+        self.install_poly("chan", 1, |_, vars| {
+            Type::Function(
+                Vec::new(),
+                Box::new(Type::Adt("Chan".into(), vec![Type::Var(vars[0])])),
+            )
+        });
+        self.install_poly("send", 1, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::Adt("Chan".into(), vec![Type::Var(vars[0])]),
+                    Type::Var(vars[0]),
+                ],
+                Box::new(Type::Unit),
+            )
+        });
+        self.install_poly("recv", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Adt("Chan".into(), vec![Type::Var(vars[0])])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
         self.install_poly("map", 2, |_, vars| {
             Type::Function(
                 vec![
@@ -1161,6 +1190,9 @@ impl Checker {
         });
         self.install_poly("chars", 0, |_, _| {
             Type::Function(vec![Type::Str], Box::new(Type::List(Box::new(Type::Char))))
+        });
+        self.install_poly("sleep", 0, |_, _| {
+            Type::Function(vec![Type::Int(IntWidth::I64)], Box::new(Type::Unit))
         });
         self.install_poly("assert", 0, |_, _| {
             Type::Function(vec![Type::Bool], Box::new(Type::Unit))
@@ -2090,13 +2122,6 @@ impl Checker {
                 Some(ty) => self.resolve_type_expr(ty, &type_map)?,
                 None => self.fresh(),
             };
-            if decl.is_async {
-                return Err(TypeError::new(
-                    "async-функции появятся вместе с рантаймом (M6)",
-                    decl.span,
-                ));
-            }
-
             if self.trait_method_names.contains(&decl.name.name) {
                 return Err(TypeError::new(
                     format!(
@@ -2107,9 +2132,14 @@ impl Checker {
                 ));
             }
 
+            let public_ret = if decl.is_async {
+                Type::Adt("Task".into(), vec![ret.clone()])
+            } else {
+                ret.clone()
+            };
             let scheme = Scheme {
                 vars: type_vars.clone(),
-                ty: Type::Function(params.clone(), Box::new(ret.clone())),
+                ty: Type::Function(params.clone(), Box::new(public_ret)),
                 bounds: bounds.clone(),
             };
             self.globals.insert(decl.name.name.clone(), scheme);
@@ -2473,19 +2503,20 @@ impl Checker {
     }
 
     fn is_copy_type(ty: &Type) -> bool {
-        matches!(
-            ty,
+        match ty {
             Type::Int(_)
-                | Type::Float
-                | Type::Bool
-                | Type::Char
-                | Type::Unit
-                | Type::Never
-                | Type::Ref { .. }
-                | Type::Function(_, _)
-                // Для generic-кода M3 предполагает Copy-поведение неизвестного T.
-                | Type::Var(_)
-        )
+            | Type::Float
+            | Type::Bool
+            | Type::Char
+            | Type::Unit
+            | Type::Never
+            | Type::Ref { .. }
+            | Type::Function(_, _)
+            // Для generic-кода M3 предполагает Copy-поведение неизвестного T.
+            | Type::Var(_) => true,
+            Type::Adt(name, _) if name == "Chan" => true,
+            _ => false,
+        }
     }
 
     fn find_owner(&self, name: &str) -> Option<&OwnedVar> {
@@ -3780,10 +3811,45 @@ impl Checker {
                 Ok(self.instantiate(&scheme))
             }
             Expr::Solve { goal, span } => self.infer_solve(goal, *span),
-            Expr::Await { span, .. } | Expr::Spawn { span, .. } => Err(TypeError::new(
-                "async появится вместе с рантаймом (M6)",
-                *span,
-            )),
+            Expr::Spawn { block, span } => {
+                for scope in &self.owners {
+                    for (name, owner) in scope {
+                        let used = block
+                            .stmts
+                            .iter()
+                            .any(|stmt| count_uses_stmt(stmt, name, false).0 > 0);
+                        if used && !self.type_supports_trait(&owner.ty, "Send") {
+                            return Err(TypeError::new(
+                                format!(
+                                    "spawn: захваченное значение `{name}` типа {} не Send",
+                                    owner.ty
+                                ),
+                                *span,
+                            ));
+                        }
+                    }
+                }
+                let ty = self.infer_block(block)?;
+                if !self.type_supports_trait(&ty, "Send") {
+                    return Err(TypeError::new(
+                        format!("spawn: результат типа {ty} не является Send"),
+                        *span,
+                    ));
+                }
+                Ok(Type::Adt("Task".into(), vec![ty]))
+            }
+            Expr::Await { expr, span } => {
+                let ty = self.infer_expr(expr)?;
+                match self.resolve(&ty) {
+                    Type::Adt(name, args) if name == "Task" && args.len() == 1 => {
+                        Ok(args[0].clone())
+                    }
+                    other => Err(TypeError::new(
+                        format!("await ожидает Task[T], получено {other}"),
+                        *span,
+                    )),
+                }
+            }
         }
     }
 
@@ -5091,7 +5157,20 @@ fn builtin_type_supports_trait(ty: &Type, trait_name: &str) -> bool {
         "ToInt" => matches!(ty, Type::Int(_) | Type::Float | Type::Bool | Type::Str),
         "ToFloat" => matches!(ty, Type::Int(_) | Type::Float | Type::Str),
         "Index" | "Iter" => matches!(ty, Type::List(_) | Type::Str | Type::Bytes),
-        "Send" | "Sync" => !matches!(ty, Type::Function(_, _) | Type::Never),
+        "Send" | "Sync" => match ty {
+            Type::Ref { .. } | Type::Function(_, _) | Type::Never => false,
+            Type::List(inner) => builtin_type_supports_trait(inner, trait_name),
+            Type::Tuple(items) => items
+                .iter()
+                .all(|item| builtin_type_supports_trait(item, trait_name)),
+            Type::Record { fields, .. } => fields
+                .iter()
+                .all(|(_, field)| builtin_type_supports_trait(field, trait_name)),
+            Type::Adt(_, args) => args
+                .iter()
+                .all(|arg| builtin_type_supports_trait(arg, trait_name)),
+            _ => true,
+        },
         _ => false,
     }
 }
@@ -5248,6 +5327,60 @@ mod tests {
              \x20 let ys = xs | map (2 *)\n\
              \x20 println(ys)\n\
              }",
+        );
+    }
+
+    #[test]
+    fn checks_async_tasks() {
+        let output = expect_ok(
+            "async fn twice(x: Int) -> Int { x * 2 }\n\
+             fn main() {\n\
+             \x20 let base = 10\n\
+             \x20 let a = spawn { base + 1 }\n\
+             \x20 let b = spawn { 2 }\n\
+             \x20 println(await a + await b)\n\
+             \x20 println(await twice(21))\n\
+             \x20 }",
+        );
+        assert!(
+            output
+                .functions
+                .iter()
+                .any(|(name, sig)| name == "twice" && sig.contains("Task[Int]"))
+        );
+    }
+
+    #[test]
+    fn rejects_task_leak() {
+        let error = check_src("fn main() { let t = spawn { 1 } }").unwrap_err();
+        assert!(error.message.contains("не потреблено"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_spawn_reference_capture() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let x = 1\n\
+             \x20 let r = &x\n\
+             \x20 let t = spawn { *r }\n\
+             \x20 println(await t)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не Send"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_channel_tasks() {
+        expect_ok(
+            "fn main() {
+               let ch: Chan[Int] = chan()
+               let t = spawn {
+                 send(ch, 42)
+                 0
+               }
+               println(recv(ch) + await t)
+               }",
         );
     }
 

@@ -10,8 +10,14 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+mod executor;
 mod logic;
+
+use executor::{Executor, TaskHandle};
 
 use logic::LogicProgram;
 
@@ -79,6 +85,16 @@ pub fn run(program: &Program, args: &[String]) -> Result<String, RuntimeError> {
     Ok(interpreter.output)
 }
 
+pub fn run_with_threads(
+    program: &Program,
+    args: &[String],
+    threads: usize,
+) -> Result<String, RuntimeError> {
+    let mut interpreter = Interpreter::with_threads(threads);
+    interpreter.run_program(program, args)?;
+    Ok(interpreter.output)
+}
+
 pub struct Interpreter {
     pub output: String,
     global: Env,
@@ -88,6 +104,8 @@ pub struct Interpreter {
     generic_impls: Vec<GenericImpl>,
     default_methods: HashMap<(String, String), Rc<UserFunction>>,
     logic: LogicProgram,
+    program: Option<Program>,
+    executor: Arc<Executor>,
 }
 
 impl Default for Interpreter {
@@ -98,6 +116,18 @@ impl Default for Interpreter {
 
 impl Interpreter {
     pub fn new() -> Self {
+        Self::with_threads(
+            std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1),
+        )
+    }
+
+    pub fn with_threads(threads: usize) -> Self {
+        Self::with_executor(Arc::new(Executor::new(threads)))
+    }
+
+    fn with_executor(executor: Arc<Executor>) -> Self {
         let global = Env::new();
         for (name, builtin) in BUILTINS {
             global.define(*name, Value::Builtin(*builtin));
@@ -123,20 +153,13 @@ impl Interpreter {
             generic_impls: Vec::new(),
             default_methods: HashMap::new(),
             logic: LogicProgram::default(),
+            program: None,
+            executor,
         }
     }
 
     pub fn run_program(&mut self, program: &Program, args: &[String]) -> Result<(), RuntimeError> {
-        self.logic = LogicProgram::collect(&program.items).map_err(RuntimeError::new)?;
-        define_constructors(&program.items, &self.global, &mut self.variant_to_adt);
-        define_traits(&program.items, &self.global, &mut self.default_methods);
-        define_impls(
-            &program.items,
-            &self.global,
-            &mut self.trait_impls,
-            &mut self.generic_impls,
-        );
-        define_functions(&program.items, &self.global);
+        self.load_program(program)?;
 
         let main = self
             .global
@@ -168,6 +191,28 @@ impl Interpreter {
             if name == "None" {
                 return Err(RuntimeError::new("main вернул None"));
             }
+        }
+        Ok(())
+    }
+
+    fn load_program(&mut self, program: &Program) -> Result<(), RuntimeError> {
+        self.program = Some(program.clone());
+        self.logic = LogicProgram::collect(&program.items).map_err(RuntimeError::new)?;
+        define_constructors(&program.items, &self.global, &mut self.variant_to_adt);
+        define_traits(&program.items, &self.global, &mut self.default_methods);
+        define_impls(
+            &program.items,
+            &self.global,
+            &mut self.trait_impls,
+            &mut self.generic_impls,
+        );
+        define_functions(&program.items, &self.global);
+        Ok(())
+    }
+
+    fn install_captures(&self, captures: Vec<(String, SendValue)>) -> Result<(), RuntimeError> {
+        for (name, value) in captures {
+            self.global.define(name, value.into_value()?);
         }
         Ok(())
     }
@@ -270,6 +315,7 @@ impl Interpreter {
                     params: params.iter().map(|param| param.name.clone()).collect(),
                     body: FnBody::Expr((**body).clone()),
                     env: env.clone(),
+                    is_async: false,
                 };
                 Ok(Flow::Value(Value::Function(Rc::new(function))))
             }
@@ -347,12 +393,11 @@ impl Interpreter {
                 }
                 Ok(Flow::Value(Value::List(values)))
             }
-            Expr::Await { .. } => Err(RuntimeError::new(
-                "`await` появится вместе с async-рантаймом (M6)",
-            )),
-            Expr::Spawn { .. } => Err(RuntimeError::new(
-                "`spawn` появится вместе с async-рантаймом (M6)",
-            )),
+            Expr::Await { expr, .. } => {
+                let value = self.eval_value(expr, env)?;
+                self.await_task(value).map(Flow::Value)
+            }
+            Expr::Spawn { block, .. } => self.eval_spawn(block, env).map(Flow::Value),
         }
     }
 
@@ -926,6 +971,105 @@ impl Interpreter {
     // Вызовы
     // ------------------------------------------------------------------
 
+    fn eval_spawn(&mut self, block: &Block, env: &Env) -> Result<Value, RuntimeError> {
+        let program = self
+            .program
+            .clone()
+            .ok_or_else(|| RuntimeError::new("программа не загружена для spawn"))?;
+        let captures = env.sendable_captures();
+        let block = block.clone();
+        let executor = self.executor.clone();
+        let handle = self.executor.spawn(move || {
+            let mut interpreter = Interpreter::with_executor(executor);
+            interpreter
+                .load_program(&program)
+                .map_err(|error| error.message)?;
+            interpreter
+                .install_captures(captures)
+                .map_err(|error| error.message)?;
+            let env = interpreter.global.clone();
+            let flow = interpreter
+                .eval_block(&block, &env)
+                .map_err(|error| error.message)?;
+            let value = flow_value(flow).map_err(|error| error.message)?;
+            let value = SendValue::from_value(&value).map_err(|error| error.message)?;
+            Ok(TaskOutcome {
+                value,
+                output: interpreter.output,
+            })
+        });
+        Ok(Value::Task(Rc::new(TaskState {
+            handle: RefCell::new(Some(handle)),
+        })))
+    }
+
+    fn await_task(&mut self, value: Value) -> Result<Value, RuntimeError> {
+        let Value::Task(task) = value else {
+            return Err(RuntimeError::new(format!(
+                "await ожидает Task, получено {value}"
+            )));
+        };
+        let handle = task
+            .handle
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| RuntimeError::new("Task уже ожидался (await)"))?;
+        let outcome = handle.join().map_err(RuntimeError::new)?;
+        self.output.push_str(&outcome.output);
+        outcome.value.into_value()
+    }
+
+    fn call_async_function(
+        &mut self,
+        function: &Rc<UserFunction>,
+        args: Vec<Value>,
+    ) -> Result<Value, RuntimeError> {
+        let program = self
+            .program
+            .clone()
+            .ok_or_else(|| RuntimeError::new("программа не загружена для async fn"))?;
+        let captures = function.env.sendable_captures();
+        let params = function.params.clone();
+        let body = function.body.clone();
+        let mut send_args = Vec::with_capacity(args.len());
+        for (name, value) in params.into_iter().zip(args) {
+            send_args.push((name, SendValue::from_value(&value)?));
+        }
+        let executor = self.executor.clone();
+        let handle = self.executor.spawn(move || {
+            let mut interpreter = Interpreter::with_executor(executor);
+            interpreter
+                .load_program(&program)
+                .map_err(|error| error.message)?;
+            interpreter
+                .install_captures(captures)
+                .map_err(|error| error.message)?;
+            for (name, value) in send_args {
+                interpreter
+                    .global
+                    .define(name, value.into_value().map_err(|error| error.message)?);
+            }
+            let env = interpreter.global.clone();
+            let flow = match body {
+                FnBody::Expr(expr) => interpreter
+                    .eval_expr(&expr, &env)
+                    .map_err(|error| error.message)?,
+                FnBody::Block(block) => interpreter
+                    .eval_block(&block, &env)
+                    .map_err(|error| error.message)?,
+            };
+            let value = flow_value(flow).map_err(|error| error.message)?;
+            let value = SendValue::from_value(&value).map_err(|error| error.message)?;
+            Ok(TaskOutcome {
+                value,
+                output: interpreter.output,
+            })
+        });
+        Ok(Value::Task(Rc::new(TaskState {
+            handle: RefCell::new(Some(handle)),
+        })))
+    }
+
     fn call_value(&mut self, callee: Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
         match callee {
             Value::Function(function) => self.call_user(function, args),
@@ -997,6 +1141,9 @@ impl Interpreter {
                 function.params.len(),
                 args.len()
             )));
+        }
+        if function.is_async {
+            return self.call_async_function(&function, args);
         }
         if self.call_depth >= MAX_CALL_DEPTH {
             return Err(RuntimeError::new("переполнение стека вызовов"));
@@ -1075,6 +1222,53 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 self.output.push_str(&value.to_string());
+                Ok(Value::Unit)
+            }
+            Builtin::Chan => {
+                expect_arity(name, &args, 0)?;
+                let (sender, receiver) = mpsc::channel();
+                Ok(Value::Chan(Arc::new(ChanShared {
+                    sender,
+                    receiver: Mutex::new(receiver),
+                })))
+            }
+            Builtin::Send => {
+                expect_arity(name, &args, 2)?;
+                let chan = args.remove(0);
+                let value = args.remove(0);
+                let Value::Chan(chan) = chan else {
+                    return Err(RuntimeError::new("`send` ожидает Chan"));
+                };
+                let value = SendValue::from_value(&value)?;
+                chan.sender
+                    .send(value)
+                    .map_err(|_| RuntimeError::new("канал закрыт"))?;
+                Ok(Value::Unit)
+            }
+            Builtin::Recv => {
+                expect_arity(name, &args, 1)?;
+                let chan = args.remove(0);
+                let Value::Chan(chan) = chan else {
+                    return Err(RuntimeError::new("`recv` ожидает Chan"));
+                };
+                let receiver = chan
+                    .receiver
+                    .lock()
+                    .map_err(|_| RuntimeError::new("канал заблокирован"))?;
+                let value = receiver
+                    .recv()
+                    .map_err(|_| RuntimeError::new("канал закрыт"))?;
+                value.into_value()
+            }
+            Builtin::Sleep => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::Int(ms) = value else {
+                    return Err(RuntimeError::new("`sleep` ожидает Int (мс)"));
+                };
+                if ms > 0 {
+                    std::thread::sleep(Duration::from_millis(ms as u64));
+                }
                 Ok(Value::Unit)
             }
             Builtin::Each => {
@@ -1962,6 +2156,27 @@ impl Env {
         };
         parent.is_some_and(|parent| parent.assign(name, value))
     }
+
+    fn sendable_captures(&self) -> Vec<(String, SendValue)> {
+        fn walk(env: &Env, out: &mut Vec<(String, SendValue)>) {
+            let parent = {
+                let scope = env.0.borrow();
+                scope.parent.clone()
+            };
+            if let Some(parent) = parent {
+                walk(&parent, out);
+            }
+            let scope = env.0.borrow();
+            for (name, cell) in &scope.vars {
+                if let Ok(value) = SendValue::from_value(&cell.borrow()) {
+                    out.push((name.clone(), value));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out);
+        out
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -2005,6 +2220,150 @@ enum Value {
         mutable: bool,
     },
     Variant(String, Vec<Value>),
+    Task(Rc<TaskState>),
+    Chan(Arc<ChanShared>),
+}
+
+struct ChanShared {
+    sender: mpsc::Sender<SendValue>,
+    receiver: Mutex<mpsc::Receiver<SendValue>>,
+}
+
+struct TaskState {
+    handle: RefCell<Option<TaskHandle<TaskOutcome>>>,
+}
+
+struct TaskOutcome {
+    value: SendValue,
+    output: String,
+}
+
+#[derive(Clone)]
+enum SendValue {
+    Unit,
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Char(char),
+    Bytes(Vec<u8>),
+    File {
+        path: String,
+        content: String,
+        cursor: usize,
+        dirty: bool,
+    },
+    List(Vec<SendValue>),
+    Tuple(Vec<SendValue>),
+    Record(Vec<(String, SendValue)>),
+    Variant(String, Vec<SendValue>),
+    Chan(Arc<ChanShared>),
+}
+
+impl SendValue {
+    fn from_value(value: &Value) -> Result<Self, RuntimeError> {
+        Ok(match value {
+            Value::Unit => SendValue::Unit,
+            Value::Int(value) => SendValue::Int(*value),
+            Value::Float(value) => SendValue::Float(*value),
+            Value::Bool(value) => SendValue::Bool(*value),
+            Value::Str(value) => SendValue::Str(value.clone()),
+            Value::Char(value) => SendValue::Char(*value),
+            Value::Bytes(bytes) => SendValue::Bytes(bytes.clone()),
+            Value::File {
+                path,
+                content,
+                cursor,
+                dirty,
+            } => SendValue::File {
+                path: path.clone(),
+                content: content.clone(),
+                cursor: *cursor,
+                dirty: *dirty,
+            },
+            Value::List(items) => SendValue::List(
+                items
+                    .iter()
+                    .map(SendValue::from_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Value::Tuple(items) => SendValue::Tuple(
+                items
+                    .iter()
+                    .map(SendValue::from_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Value::Record(fields) => SendValue::Record(
+                fields
+                    .iter()
+                    .map(|(name, value)| Ok((name.clone(), SendValue::from_value(value)?)))
+                    .collect::<Result<Vec<_>, RuntimeError>>()?,
+            ),
+            Value::Variant(name, values) => SendValue::Variant(
+                name.clone(),
+                values
+                    .iter()
+                    .map(SendValue::from_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Value::Chan(chan) => SendValue::Chan(chan.clone()),
+            other => {
+                return Err(RuntimeError::new(format!(
+                    "значение {} нельзя передать в задачу (не Send)",
+                    other.type_name()
+                )));
+            }
+        })
+    }
+
+    fn into_value(self) -> Result<Value, RuntimeError> {
+        Ok(match self {
+            SendValue::Unit => Value::Unit,
+            SendValue::Int(value) => Value::Int(value),
+            SendValue::Float(value) => Value::Float(value),
+            SendValue::Bool(value) => Value::Bool(value),
+            SendValue::Str(value) => Value::Str(value),
+            SendValue::Char(value) => Value::Char(value),
+            SendValue::Bytes(bytes) => Value::Bytes(bytes),
+            SendValue::File {
+                path,
+                content,
+                cursor,
+                dirty,
+            } => Value::File {
+                path,
+                content,
+                cursor,
+                dirty,
+            },
+            SendValue::List(items) => Value::List(
+                items
+                    .into_iter()
+                    .map(SendValue::into_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            SendValue::Tuple(items) => Value::Tuple(
+                items
+                    .into_iter()
+                    .map(SendValue::into_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            SendValue::Record(fields) => Value::Record(
+                fields
+                    .into_iter()
+                    .map(|(name, value)| Ok((name, value.into_value()?)))
+                    .collect::<Result<Vec<_>, RuntimeError>>()?,
+            ),
+            SendValue::Variant(name, values) => Value::Variant(
+                name,
+                values
+                    .into_iter()
+                    .map(SendValue::into_value)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            SendValue::Chan(chan) => Value::Chan(chan),
+        })
+    }
 }
 
 impl Value {
@@ -2028,6 +2387,8 @@ impl Value {
             Value::TraitDispatch(_) => "TraitMethod",
             Value::Ref { .. } => "Ref",
             Value::Variant(_, _) => "Variant",
+            Value::Task(_) => "Task",
+            Value::Chan(_) => "Chan",
         }
     }
 }
@@ -2116,6 +2477,8 @@ impl fmt::Display for Value {
                 }
                 write!(f, ")")
             }
+            Value::Task(_) => write!(f, "<task>"),
+            Value::Chan(_) => write!(f, "<chan>"),
         }
     }
 }
@@ -2125,8 +2488,10 @@ struct UserFunction {
     params: Vec<String>,
     body: FnBody,
     env: Env,
+    is_async: bool,
 }
 
+#[derive(Clone)]
 enum FnBody {
     Expr(Expr),
     Block(Block),
@@ -2173,6 +2538,10 @@ enum Builtin {
     Print,
     Len,
     Each,
+    Sleep,
+    Chan,
+    Send,
+    Recv,
     Map,
     Where,
     Fold,
@@ -2225,6 +2594,10 @@ impl Builtin {
             Builtin::Print => "print",
             Builtin::Len => "len",
             Builtin::Each => "each",
+            Builtin::Sleep => "sleep",
+            Builtin::Chan => "chan",
+            Builtin::Send => "send",
+            Builtin::Recv => "recv",
             Builtin::Map => "map",
             Builtin::Where => "where",
             Builtin::Fold => "fold",
@@ -2276,6 +2649,7 @@ impl Builtin {
             Builtin::Println
             | Builtin::Print
             | Builtin::Len
+            | Builtin::Sleep
             | Builtin::Sum
             | Builtin::Odd
             | Builtin::Even
@@ -2320,6 +2694,9 @@ impl Builtin {
             | Builtin::Min
             | Builtin::Max => 2,
             Builtin::Fold => 3,
+            Builtin::Chan => 0,
+            Builtin::Send => 2,
+            Builtin::Recv => 1,
         }
     }
 }
@@ -2329,6 +2706,10 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("print", Builtin::Print),
     ("len", Builtin::Len),
     ("each", Builtin::Each),
+    ("sleep", Builtin::Sleep),
+    ("chan", Builtin::Chan),
+    ("send", Builtin::Send),
+    ("recv", Builtin::Recv),
     ("map", Builtin::Map),
     ("where", Builtin::Where),
     ("filter", Builtin::Where),
@@ -2414,6 +2795,14 @@ fn logic_term_to_value(term: &LogicTerm) -> Result<Value, RuntimeError> {
     }
 }
 
+fn flow_value(flow: Flow) -> Result<Value, RuntimeError> {
+    match flow {
+        Flow::Value(value) | Flow::Return(value) => Ok(value),
+        Flow::Break => Err(RuntimeError::new("`break` вне цикла")),
+        Flow::Continue => Err(RuntimeError::new("`continue` вне цикла")),
+    }
+}
+
 fn constructor(name: &str, arity: usize) -> Value {
     Value::Constructor(Rc::new(Constructor {
         name: name.to_string(),
@@ -2486,6 +2875,7 @@ fn define_traits(
                                     .collect(),
                                 body: FnBody::Block(body.clone()),
                                 env: global.clone(),
+                                is_async: false,
                             }),
                         );
                     }
@@ -2522,6 +2912,7 @@ fn define_impls(
                                 .collect(),
                             body: FnBody::Block(method.body.clone()),
                             env: global.clone(),
+                            is_async: false,
                         };
                         (method.name.name.clone(), Rc::new(function))
                     })
@@ -2679,6 +3070,8 @@ fn runtime_type_key(value: &Value, variant_to_adt: &HashMap<String, String>) -> 
             .get(name)
             .cloned()
             .unwrap_or_else(|| name.clone()),
+        Value::Task(_) => "Task".into(),
+        Value::Chan(_) => "Chan".into(),
     }
 }
 
@@ -2695,6 +3088,7 @@ fn define_functions(items: &[Item], global: &Env) {
                         .collect(),
                     body: FnBody::Block(function.body.clone()),
                     env: global.clone(),
+                    is_async: function.is_async,
                 };
                 global.define(function.name.name.clone(), Value::Function(Rc::new(user)));
             }
@@ -2942,6 +3336,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "result = 18\n");
+    }
+
+    #[test]
+    fn runs_async_tasks() {
+        let output = run_src(
+            "fn square(x: Int) -> Int { x * x }\n\
+             async fn twice(x: Int) -> Int { x * 2 }\n\
+             fn main() {\n\
+             \x20 let base = 10\n\
+             \x20 let a = spawn { square(base) }\n\
+             \x20 let b = spawn { sleep(2)\n   7 }\n\
+             \x20 println(await a + await b)\n\
+             \x20 println(await twice(21))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "107\n42\n");
+    }
+
+    #[test]
+    fn runs_channel_tasks() {
+        let output = run_src(
+            "fn main() {
+               let ch: Chan[Int] = chan()
+               let t = spawn {
+                 send(ch, 41)
+                 send(ch, 1)
+                 0
+               }
+               println(recv(ch) + recv(ch) + await t)
+               }",
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "42
+"
+        );
     }
 
     #[test]

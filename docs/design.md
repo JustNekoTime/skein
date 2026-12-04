@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.30 (черновик)
+**Версия:** 0.31 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -662,6 +662,11 @@ Borrow checker v1 завершён. Остались необязательна�
 - Заимствования через `await` запрещены: состояние задачи владеет данными.
 - Отмена задач и `select` — позже.
 - Паника в любой задаче завершает процесс (`exit_group`).
+- **M6a/M6b реализовано (интерпретатор):** `spawn`/`await`, `async fn`
+  (`Task[T]`), пул воркеров mpsc + `--threads N`, `sleep(ms)`,
+  линейный `Task` (handle обязателен к await), `Chan[T]` с `send`/`recv`.
+  Ограничения: общая очередь вместо work-stealing, нет
+  `Mutex`/`RwLock`/`Shared`, сети/echo-сервера и отмены задач.
 
 ---
 
@@ -868,7 +873,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.30 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5).
+- [x] Дизайн-док v0.31 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6a/M6b).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1060,7 +1065,8 @@ AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
 **M4 завершён.** Acceptance выполнен на x86-64 и ARM64: hello,
 арифметика, списки, строки; ELF статический, есть LOAD-сегменты,
 section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
-сигналы отложены в позднюю полировку; M2e и M5 закрыты, дальше — M6.
+сигналы отложены в позднюю полировку; M2e, M5 и практическая часть M6
+закрыты, дальше — M6-polish и M7.
 
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
   `readelf` показывает корректные LOAD-сегменты и entry point.
@@ -1080,13 +1086,19 @@ section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
 - Acceptance: `ancestor`, грамматика парсера и Datalog-разбор выполнены.
 - Полировка: полная SLG suspension, `query` sugar, modules.
 
-### M6 — Async + multicore
+### M6 — Async + multicore (M6a/M6b готовы в интерпретаторе)
 
-- **M6a:** `Task`, `spawn`, `await`, один воркер, epoll, таймеры.
-- **M6b:** work-stealing на N воркерах, `clone`/futex/TLS, реактор,
-  явные `Send`/`Sync`, `Mutex`/`RwLock`/`Chan`/`Shared`.
-- Acceptance: таймер, echo-сервер, параллельные CPU-задачи масштабируются
-  по ядрам; `--threads N` работает.
+- **M6a реализовано:** `Task`, `spawn`, `await`, `async fn`, пул
+  воркеров с общей mpsc-очередью, `sleep(ms)`, `pl run --threads N`.
+  `Task` линейный; `spawn` проверяет Send-результат и захваты refs.
+- **M6b частично:** `Chan[T]` (`chan`/`send`/`recv`) и передача каналов
+  в задачи; `Mutex`/`RwLock`/`Shared` ещё нет.
+- Параллельные CPU-задачи реально выполняются несколькими воркерами
+  (проверено тестом и `--threads`).
+- Остаточное: work-stealing/per-worker deque, `clone`/futex/TLS,
+  epoll-реактор, сеть/echo-сервер, отмена задач и blocking pool.
+- Acceptance: таймер и параллельные задачи выполнены; echo-сервер
+  требует net-API из M7.
 
 ### M7 — Stdlib и демо
 
@@ -1273,6 +1285,9 @@ fn main() -> Result[(), Error] {
 - [ ] **M4-polish:** DWARF, backtrace, envp/auxv, TLS, сигналы.
 - [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
 - [ ] **M5-polish:** полная SLG suspension, `query` sugar, modules.
+- [x] **M6a:** spawn/await, async fn, пул воркеров, --threads N, sleep.
+- [x] **M6b (Chan):** Chan[T]/send/recv между задачами.
+- [ ] **M6-polish:** work-stealing, Mutex/RwLock/Shared, сеть/echo-сервер.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация до реализации M6.

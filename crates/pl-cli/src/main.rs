@@ -138,7 +138,26 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
         }
     };
 
-    match pl_interp::run(&program, args) {
+    let mut threads = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1);
+    let mut program_args = args;
+    if program_args.first().map(String::as_str) == Some("--threads") {
+        let Some(value) = program_args.get(1) else {
+            eprintln!("error: после --threads нужно число");
+            return ExitCode::FAILURE;
+        };
+        threads = match value.parse::<usize>() {
+            Ok(threads) if threads > 0 => threads,
+            _ => {
+                eprintln!("error: --threads ожидает положительное число");
+                return ExitCode::FAILURE;
+            }
+        };
+        program_args = &program_args[2..];
+    }
+
+    match pl_interp::run_with_threads(&program, program_args, threads) {
         Ok(output) => {
             print!("{output}");
             ExitCode::SUCCESS
@@ -281,7 +300,7 @@ fn print_usage() {
     eprintln!("  pl lex <file.pl>                 показать токены");
     eprintln!("  pl parse <file.pl>               показать AST");
     eprintln!("  pl check <file.pl> [--effects]   проверить типы и стек-эффекты");
-    eprintln!("  pl run <file.pl> [args...]       выполнить в M1-интерпретаторе");
+    eprintln!("  pl run <file.pl> [--threads N] [args...]  выполнить в интерпретаторе");
     eprintln!("  pl build <file.pl> [-o path] [--release]  статический ELF x86-64 (a.out)");
 }
 
