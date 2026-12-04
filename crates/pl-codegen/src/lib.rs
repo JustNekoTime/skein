@@ -2499,6 +2499,26 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_str_interpolation() {
+        let elf = compile_src(
+            "fn greet(name: Str) -> Str { \"hello, {name}!\" }\n\
+             fn main() {\n\
+             \x20 let name = \"Ada\"\n\
+             \x20 println(greet(name))\n\
+             \x20 println(\"literal {{braces}}\")\n\
+             \x20 let who = \"PL\"\n\
+             \x20 println(\"hi {who}\")\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "hello, Ada!\nliteral {braces}\nhi PL\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
     fn rejects_native_interpolation() {
         let program =
             pl_parser::parse_source("fn main() {\n  let x = 1\n  println(\"x = {x}\")\n}")

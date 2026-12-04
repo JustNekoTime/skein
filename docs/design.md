@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–d module — 227.
+- 206 тестов на момент M9; после аудита — 217, после M10a–e — 228.
 - Остаточное (M10): DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1181,8 +1181,8 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - epoll-реактор, cancellation blocking I/O, blocking pool;
 - envp/auxv, TLS, сигналы;
 - полная SLG suspension;
-- native Float/Bytes, вложенные ADT, интерполяция.
-- 227 тестов после M10a–d (модули).
+- native Float/Bytes, вложенные ADT, Int/Float-интерполяция и format specs.
+- 228 тестов после M10a–e (modules, Char, Str-интерполяция).
 
 ---
 

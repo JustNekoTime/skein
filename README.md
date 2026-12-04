@@ -62,7 +62,7 @@ M10 добавляет module visibility для функций, типов, ти
 кооперативную отмену задач (`cancel`), nonblocking TCP
 (`tcp_accept_opt`/`tcp_read_opt`) и DWARF v4 line info
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 227 тестов; native async/stdlib,
+проверяет типы; `--no-check` отключает это. 228 тестов; native async/stdlib,
 полный epoll и envp/TLS остаются в M10e.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
@@ -268,13 +268,13 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Вывод перед `exit`/`panic` теперь не теряется ни в интерпретаторе, ни в native.
 - Списки — скалярные элементы; пустые литералы работают при известном
   типе (аннотация/параметр), вложенные списки и записи — нет.
-- Интерполяция строк (`"x = {x}"`) в native не реализована и теперь
-  даёт явную диагностику вместо печати литерала.
+- Native-интерполяция поддерживает Str-переменные и `{{`/`}}`;
+  Int/Float и format specs пока дают диагностику.
 - Все целые в native — 64-битные; суффиксы ширины пока игнорируются.
 - Add/sub/mul/div/mod и сдвиги в native проверяются и печатают
   `panic`-диагностику; `i8`/`i16`/`i32`/`u*` по-прежнему 64-битные.
-- `println` нативно печатает `Str`, `Int` и `Bool`; интерполяция
-  в native не реализована и даёт диагностику.
+- `println` нативно печатает `Str`, `Int`, `Bool` и `Char`; native
+  интерполяция поддерживает Str и `{{`/`}}`, но не Int/Float/format spec.
 - ELF разделён на RX-код, RW-данные и RW runtime/heap; section headers
   `.text/.data/.bss/.runtime/.heap/.symtab/.strtab/.shstrtab` уже есть.
 - ARM64 поддержан для всего текущего нативного подмножества (проверяется

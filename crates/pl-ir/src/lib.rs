@@ -706,6 +706,67 @@ fn block_diverges(block: &Block) -> bool {
     })
 }
 
+enum InterpolationPart {
+    Text(String),
+    Var(String),
+}
+
+fn parse_interpolation(text: &str, span: Span) -> Result<Vec<InterpolationPart>, LowerError> {
+    let mut parts = Vec::new();
+    let mut literal = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                literal.push('{');
+            }
+            '{' => {
+                if !literal.is_empty() {
+                    parts.push(InterpolationPart::Text(std::mem::take(&mut literal)));
+                }
+                let mut inner = String::new();
+                let mut closed = false;
+                for ch in chars.by_ref() {
+                    if ch == '}' {
+                        closed = true;
+                        break;
+                    }
+                    inner.push(ch);
+                }
+                if !closed {
+                    return Err(LowerError::new("незавершённая интерполяция", span));
+                }
+                let name = inner.trim();
+                if name.is_empty()
+                    || name.contains(':')
+                    || !name.chars().enumerate().all(|(index, ch)| {
+                        ch == '_' || ch.is_alphanumeric() && (index > 0 || !ch.is_ascii_digit())
+                    })
+                {
+                    return Err(LowerError::new(
+                        "native-интерполяция поддерживает только `{name}` без format spec",
+                        span,
+                    ));
+                }
+                parts.push(InterpolationPart::Var(name.to_string()));
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                literal.push('}');
+            }
+            '}' => {
+                return Err(LowerError::new("одиночная `}` в native-строке", span));
+            }
+            other => literal.push(other),
+        }
+    }
+    if !literal.is_empty() {
+        parts.push(InterpolationPart::Text(literal));
+    }
+    Ok(parts)
+}
+
 fn flatten_or_pattern(pattern: &Pattern, out: &mut Vec<Pattern>) {
     match pattern {
         Pattern::Or { left, right, .. } => {
@@ -925,18 +986,47 @@ impl<'a> FunctionLowerer<'a> {
             }
             Expr::Unit { .. } => Ok(Value::unit()),
             Expr::Str { value, span } => {
-                if value.contains('{') || value.contains('}') {
-                    return Err(LowerError::new(
-                        "интерполяция и фигурные скобки в native пока не поддерживаются",
-                        *span,
-                    ));
+                let parts = parse_interpolation(value, *span)?;
+                let mut result: Option<Value> = None;
+                for part in parts {
+                    let value = match part {
+                        InterpolationPart::Text(text) => {
+                            let dst = self.alloc_reg(Type::Str);
+                            self.emit(Inst::ConstStr { dst, value: text });
+                            Value::scalar(Type::Str, dst)
+                        }
+                        InterpolationPart::Var(name) => {
+                            let value = self.try_lookup(&name).ok_or_else(|| {
+                                LowerError::new(
+                                    format!("неизвестная переменная `{name}` в интерполяции"),
+                                    *span,
+                                )
+                            })?;
+                            if value.ty != Type::Str {
+                                return Err(LowerError::new(
+                                    format!(
+                                        "native-интерполяция поддерживает только Str, `{name}` имеет {}",
+                                        value.ty.name()
+                                    ),
+                                    *span,
+                                ));
+                            }
+                            value
+                        }
+                    };
+                    result = Some(match result {
+                        None => value,
+                        Some(previous) => {
+                            let (Some(lhs), Some(rhs)) = (previous.reg, value.reg) else {
+                                return Err(LowerError::new("интерполяция без регистра", *span));
+                            };
+                            let dst = self.alloc_reg(Type::Str);
+                            self.emit(Inst::StrConcat { dst, lhs, rhs });
+                            Value::scalar(Type::Str, dst)
+                        }
+                    });
                 }
-                let dst = self.alloc_reg(Type::Str);
-                self.emit(Inst::ConstStr {
-                    dst,
-                    value: value.clone(),
-                });
-                Ok(Value::scalar(Type::Str, dst))
+                result.ok_or_else(|| LowerError::new("пустая интерполяция", *span))
             }
             Expr::Ident(ident) => {
                 if let Some(value) = self.try_lookup(&ident.name) {
@@ -1159,15 +1249,11 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(Value::unit())
             }
             [arg] => {
-                if let Expr::Str { value, span } = arg {
-                    if value.contains('{') || value.contains('}') {
-                        return Err(LowerError::new(
-                            "интерполяция и фигурные скобки в native пока не поддерживаются",
-                            *span,
-                        ));
+                if let Expr::Str { value, .. } = arg {
+                    if !value.contains('{') && !value.contains('}') {
+                        self.emit(Inst::PrintStr(format!("{value}\n")));
+                        return Ok(Value::unit());
                     }
-                    self.emit(Inst::PrintStr(format!("{value}\n")));
-                    return Ok(Value::unit());
                 }
                 let value = self.lower_expr(arg)?;
                 match (value.ty, value.reg) {
