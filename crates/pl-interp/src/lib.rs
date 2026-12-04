@@ -26,14 +26,22 @@ use logic::LogicProgram;
 use pl_ast::{
     BinOp, Block, Expr, Item, Literal, LogicTerm, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp,
 };
+use pl_lexer::Span;
 
 const MAX_CALL_DEPTH: usize = 512;
+
+#[derive(Clone, Debug)]
+pub struct TraceFrame {
+    pub function: String,
+    pub span: Span,
+}
 
 #[derive(Clone)]
 pub struct RuntimeError {
     pub message: String,
     early_return: Option<Value>,
     exit_code: Option<i32>,
+    trace: Vec<TraceFrame>,
 }
 
 impl fmt::Debug for RuntimeError {
@@ -48,6 +56,7 @@ impl RuntimeError {
             message: message.into(),
             early_return: None,
             exit_code: None,
+            trace: Vec::new(),
         }
     }
 
@@ -56,6 +65,7 @@ impl RuntimeError {
             message: "ранний возврат из функции".into(),
             early_return: Some(value),
             exit_code: None,
+            trace: Vec::new(),
         }
     }
 
@@ -64,11 +74,16 @@ impl RuntimeError {
             message: format!("exit({code})"),
             early_return: None,
             exit_code: Some(code),
+            trace: Vec::new(),
         }
     }
 
     pub fn exit_code(&self) -> Option<i32> {
         self.exit_code
+    }
+
+    pub fn trace(&self) -> &[TraceFrame] {
+        &self.trace
     }
 }
 
@@ -311,13 +326,16 @@ impl Interpreter {
                 let index = self.eval_value(index, env)?;
                 self.eval_index(base, index).map(Flow::Value)
             }
-            Expr::Lambda { params, body, .. } => {
+            Expr::Lambda {
+                params, body, span, ..
+            } => {
                 let function = UserFunction {
                     name: "<lambda>".into(),
                     params: params.iter().map(|param| param.name.clone()).collect(),
                     body: FnBody::Expr((**body).clone()),
                     env: env.clone(),
                     is_async: false,
+                    span: *span,
                 };
                 Ok(Flow::Value(Value::Function(Rc::new(function))))
             }
@@ -1159,7 +1177,13 @@ impl Interpreter {
             Ok(value) => Ok(value),
             Err(mut error) => match error.early_return.take() {
                 Some(value) => Ok(value),
-                None => Err(error),
+                None => {
+                    error.trace.push(TraceFrame {
+                        function: function.name.clone(),
+                        span: function.span,
+                    });
+                    Err(error)
+                }
             },
         }
     }
@@ -3012,6 +3036,7 @@ struct UserFunction {
     body: FnBody,
     env: Env,
     is_async: bool,
+    span: Span,
 }
 
 #[derive(Clone)]
@@ -3747,6 +3772,7 @@ fn define_traits(
                                 body: FnBody::Block(body.clone()),
                                 env: global.clone(),
                                 is_async: false,
+                                span: method.span,
                             }),
                         );
                     }
@@ -3784,6 +3810,7 @@ fn define_impls(
                             body: FnBody::Block(method.body.clone()),
                             env: global.clone(),
                             is_async: false,
+                            span: method.span,
                         };
                         (method.name.name.clone(), Rc::new(function))
                     })
@@ -3965,6 +3992,7 @@ fn define_functions(items: &[Item], global: &Env) {
                     body: FnBody::Block(function.body.clone()),
                     env: global.clone(),
                     is_async: function.is_async,
+                    span: function.span,
                 };
                 global.define(function.name.name.clone(), Value::Function(Rc::new(user)));
             }
@@ -4402,6 +4430,26 @@ mod tests {
         let output = run_src(&source).unwrap();
         assert_eq!(output, "80\n");
         let _ = std::fs::remove_file(output_path);
+    }
+
+    #[test]
+    fn runtime_errors_keep_call_stack() {
+        let error = run_src(
+            "fn inner() {\n\
+             \x20 panic(\"boom\")\n\
+             }\n\
+             fn main() {\n\
+             \x20 inner()\n\
+             }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("boom"), "{error:?}");
+        let names: Vec<&str> = error
+            .trace()
+            .iter()
+            .map(|frame| frame.function.as_str())
+            .collect();
+        assert_eq!(names, ["inner", "main"]);
     }
 
     #[test]

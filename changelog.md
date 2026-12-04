@@ -3,6 +3,29 @@
 Время указано локально (UTC+05). Записи добавляются по мере работы;
 в каждой — что изменено и зачем.
 
+## 2026-12-04 22:08 — M8: release polish, backtrace и ELF-символы
+
+- **ELF-символы:** линкер добавляет `.symtab`/`.strtab`; функции
+  помечаются `GLOBAL|FUNC`, данные — `GLOBAL|OBJECT`. `nm` и
+  `readelf -s` видят `main` и `__pl_entry`; section headers получили
+  `sh_link`/`sh_info`/`sh_entsize`.
+- **Backtrace интерпретатора:** `RuntimeError` хранит
+  `TraceFrame { function, span }`, `call_user` добавляет кадр при
+  раскрутке ошибки; `pl run` печатает `call stack:` с
+  `file:line:column`.
+- **Диагностики:** подсветка полного span (`^^^^`), корректный gutter,
+  раскрытие табов и visual column; подсказки ближайших имён/типов через
+  edit distance (`pritnln` -> `println`, `Innt` -> `Int`).
+- **CLI:** `pl --version` / `pl version`, `docs/release.md` с
+  release-checklist 0.1.
+- 202 теста; README/design/release обновлены.
+
+**Зачем:** закрыть release-polish M8: нативные бинарники теперь
+инспектируются стандартными `nm`/`readelf`, ошибки интерпретатора
+показывают стек, а диагностики стали пригодны для повседневной работы.
+DWARF/line tables, нативный backtrace, native async и модульная
+видимость требуют отдельного debug/runtime-слоя и вынесены в M9.
+
 ## 2026-12-04 21:51 — M7: stdlib, калькулятор и ELF-патчер
 
 - **fs:** `read_file`/`write_file`/`read_file_bytes`/`write_file_bytes`/

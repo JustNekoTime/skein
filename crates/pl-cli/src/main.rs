@@ -28,6 +28,10 @@ fn main() -> ExitCode {
             Some(path) => run_build(path, &args[3..]),
             None => usage("build требует путь к файлу"),
         },
+        Some("--version") | Some("-V") | Some("version") => {
+            println!("pl {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         Some("help") | Some("--help") | Some("-h") | None => {
             print_usage();
             ExitCode::SUCCESS
@@ -164,7 +168,8 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
         .spawn(move || {
             pl_interp::run_with_threads(&program, &program_args, threads).map_err(|error| {
                 let exit_code = error.exit_code();
-                (error.message, exit_code)
+                let trace = error.trace().to_vec();
+                (error.message, exit_code, trace)
             })
         })
         .expect("spawn interpreter thread")
@@ -175,11 +180,11 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
             print!("{output}");
             ExitCode::SUCCESS
         }
-        Err((message, exit_code)) => {
+        Err((message, exit_code, trace)) => {
             if let Some(code) = exit_code {
                 return ExitCode::from(code as u8);
             }
-            eprintln!("runtime error: {message}");
+            print_runtime_error(path, &src, &message, &trace);
             ExitCode::FAILURE
         }
     }
@@ -307,34 +312,99 @@ fn usage(message: &str) -> ExitCode {
 }
 
 fn print_usage() {
-    eprintln!("PL — скелет компилятора");
+    eprintln!("PL {} — язык и компилятор", env!("CARGO_PKG_VERSION"));
     eprintln!();
     eprintln!("usage:");
     eprintln!("  pl lex <file.pl>                 показать токены");
     eprintln!("  pl parse <file.pl>               показать AST");
     eprintln!("  pl check <file.pl> [--effects]   проверить типы и стек-эффекты");
     eprintln!("  pl run <file.pl> [--threads N] [args...]  выполнить в интерпретаторе");
-    eprintln!("  pl build <file.pl> [-o path] [--release]  статический ELF x86-64 (a.out)");
+    eprintln!("  pl build <file.pl> [-o path] [--release] [--target x86_64|aarch64]");
+    eprintln!("  pl --version                     показать версию");
 }
 
-fn print_diagnostic(path: &str, src: &str, message: &str, span: Span) {
-    let offset = span.start.min(src.len());
-    let line_start = src[..offset]
+struct LineInfo<'a> {
+    line: usize,
+    column: usize,
+    start: usize,
+    end: usize,
+    text: &'a str,
+}
+
+fn line_info(src: &str, offset: usize) -> LineInfo<'_> {
+    let offset = offset.min(src.len());
+    let start = src[..offset]
         .rfind('\n')
         .map(|index| index + 1)
         .unwrap_or(0);
     let line = src[..offset].bytes().filter(|&byte| byte == b'\n').count() + 1;
-    let column = src[line_start..offset].chars().count() + 1;
-    let line_end = src[line_start..]
+    let end = src[start..]
         .find('\n')
-        .map(|index| line_start + index)
+        .map(|index| start + index)
         .unwrap_or(src.len());
-    let line_text = &src[line_start..line_end];
-    let caret_padding = " ".repeat(column.saturating_sub(1));
+    let text = &src[start..end];
+    let prefix = &src[start..offset.min(end)];
+    let column = display_width(prefix) + 1;
+    LineInfo {
+        line,
+        column,
+        start,
+        end,
+        text,
+    }
+}
+
+fn expand_tabs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch == '\t' {
+            out.push_str("    ");
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars().map(|ch| if ch == '\t' { 4 } else { 1 }).sum()
+}
+
+fn print_diagnostic(path: &str, src: &str, message: &str, span: Span) {
+    let info = line_info(src, span.start);
+    let display = expand_tabs(info.text);
+    let prefix = &src[info.start..span.start.min(info.end)];
+    let padding = display_width(prefix);
+    let underline_start = span.start.clamp(info.start, info.end);
+    let underline_end = span.end.clamp(underline_start, info.end);
+    let underline = display_width(&src[underline_start..underline_end]).max(1);
+    let truncated = span.end > info.end;
+    let gutter = info.line.to_string().len().max(2);
+    let blank = " ".repeat(gutter);
 
     eprintln!("error: {message}");
-    eprintln!(" --> {path}:{line}:{column}");
-    eprintln!("  |");
-    eprintln!("{line:>2} | {line_text}");
-    eprintln!("  | {caret_padding}^");
+    eprintln!(" --> {path}:{}:{}", info.line, info.column);
+    eprintln!("{blank} |");
+    eprintln!("{:>gutter$} | {display}", info.line, gutter = gutter);
+    eprintln!(
+        "{blank} | {}{}{}",
+        " ".repeat(padding),
+        "^".repeat(underline),
+        if truncated { "..." } else { "" }
+    );
+}
+
+fn print_runtime_error(path: &str, src: &str, message: &str, trace: &[pl_interp::TraceFrame]) {
+    eprintln!("runtime error: {message}");
+    if trace.is_empty() {
+        return;
+    }
+    eprintln!("call stack:");
+    for frame in trace {
+        let info = line_info(src, frame.span.start);
+        eprintln!(
+            "  at {} ({}:{}:{})",
+            frame.function, path, info.line, info.column
+        );
+    }
 }

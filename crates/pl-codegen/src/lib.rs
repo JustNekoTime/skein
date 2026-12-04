@@ -1160,18 +1160,64 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
         flags: 6, // R | W
     });
 
+    let mut symtab = vec![0u8; 24];
+    let mut strtab = vec![0u8];
+    for symbol in file.symbols() {
+        let Ok(name) = symbol.name() else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let Some(section_index) = symbol.section_index() else {
+            continue;
+        };
+        let Some(section) = sections
+            .iter()
+            .find(|section| section.index == section_index)
+        else {
+            continue;
+        };
+        let (shndx, info) = match section.kind {
+            SectionKind::Text => (1u16, 0x12u8), // GLOBAL | FUNC
+            SectionKind::Data | SectionKind::ReadOnlyData => (2u16, 0x11u8), // OBJECT
+            SectionKind::UninitializedData => (3u16, 0x11u8),
+            _ => continue,
+        };
+        let name_offset = strtab.len() as u32;
+        strtab.extend_from_slice(name.as_bytes());
+        strtab.push(0);
+        symtab.extend_from_slice(&name_offset.to_le_bytes());
+        symtab.push(info);
+        symtab.push(0);
+        symtab.extend_from_slice(&shndx.to_le_bytes());
+        symtab.extend_from_slice(&(section.address + symbol.address()).to_le_bytes());
+        symtab.extend_from_slice(&symbol.size().to_le_bytes());
+    }
+
+    let symtab_offset = align_output(&mut output, 8);
+    output.extend_from_slice(&symtab);
+    let strtab_offset = output.len();
+    output.extend_from_slice(&strtab);
+
     let mut shstrtab = vec![0u8];
     let text_name = add_section_name(&mut shstrtab, ".text");
     let data_name = add_section_name(&mut shstrtab, ".data");
     let bss_name = add_section_name(&mut shstrtab, ".bss");
     let runtime_name = add_section_name(&mut shstrtab, ".runtime");
     let heap_name = add_section_name(&mut shstrtab, ".heap");
+    let symtab_name = add_section_name(&mut shstrtab, ".symtab");
+    let strtab_name = add_section_name(&mut shstrtab, ".strtab");
     let shstrtab_name = add_section_name(&mut shstrtab, ".shstrtab");
     let shstrtab_offset = output.len();
     output.extend_from_slice(&shstrtab);
     let shoff = align_output(&mut output, 8);
 
     let bss_size = bss_end.saturating_sub(bss_start_addr);
+    // Порядок фиксирован: 0 null, 1 .text, 2 .data, 3 .bss,
+    // 4 .runtime, 5 .heap, 6 .symtab, 7 .strtab, 8 .shstrtab.
+    let strtab_section_index = 7u32;
+    let shstrtab_section_index = 8u16;
     let headers = [
         SectionHeader {
             name: 0,
@@ -1180,7 +1226,10 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
             addr: 0,
             offset: 0,
             size: 0,
+            link: 0,
+            info: 0,
             align: 0,
+            entsize: 0,
         },
         SectionHeader {
             name: text_name,
@@ -1189,7 +1238,10 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
             addr: ELF_BASE + ELF_TEXT_OFFSET,
             offset: ELF_TEXT_OFFSET,
             size: (text_end as u64).saturating_sub(ELF_TEXT_OFFSET),
+            link: 0,
+            info: 0,
             align: 16,
+            entsize: 0,
         },
         SectionHeader {
             name: data_name,
@@ -1198,7 +1250,10 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
             addr: ELF_BASE + data_start as u64,
             offset: data_start as u64,
             size: (program_data_end as u64).saturating_sub(data_start as u64),
+            link: 0,
+            info: 0,
             align: 8,
+            entsize: 0,
         },
         SectionHeader {
             name: bss_name,
@@ -1207,7 +1262,10 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
             addr: bss_start_addr,
             offset: bss_start_file as u64,
             size: bss_size,
+            link: 0,
+            info: 0,
             align: 8,
+            entsize: 0,
         },
         SectionHeader {
             name: runtime_name,
@@ -1216,7 +1274,10 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
             addr: RUNTIME_BASE,
             offset: runtime_offset as u64,
             size: RUNTIME_GLOBALS_SIZE,
+            link: 0,
+            info: 0,
             align: 8,
+            entsize: 0,
         },
         SectionHeader {
             name: heap_name,
@@ -1225,7 +1286,34 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
             addr: RUNTIME_BASE + RUNTIME_GLOBALS_SIZE,
             offset: runtime_offset as u64 + RUNTIME_GLOBALS_SIZE,
             size: HEAP_SIZE,
+            link: 0,
+            info: 0,
             align: 16,
+            entsize: 0,
+        },
+        SectionHeader {
+            name: symtab_name,
+            sh_type: 2,
+            flags: 0,
+            addr: 0,
+            offset: symtab_offset as u64,
+            size: symtab.len() as u64,
+            link: strtab_section_index,
+            info: 1,
+            align: 8,
+            entsize: 24,
+        },
+        SectionHeader {
+            name: strtab_name,
+            sh_type: 3,
+            flags: 0,
+            addr: 0,
+            offset: strtab_offset as u64,
+            size: strtab.len() as u64,
+            link: 0,
+            info: 0,
+            align: 1,
+            entsize: 0,
         },
         SectionHeader {
             name: shstrtab_name,
@@ -1234,7 +1322,10 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
             addr: 0,
             offset: shstrtab_offset as u64,
             size: shstrtab.len() as u64,
+            link: 0,
+            info: 0,
             align: 1,
+            entsize: 0,
         },
     ];
     output.resize(shoff + headers.len() * 64, 0);
@@ -1245,7 +1336,7 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
         &segments,
         shoff as u64,
         headers.len() as u16,
-        6,
+        shstrtab_section_index,
         target.machine(),
     );
     Ok(output)
@@ -1259,7 +1350,10 @@ struct SectionHeader {
     addr: u64,
     offset: u64,
     size: u64,
+    link: u32,
+    info: u32,
     align: u64,
+    entsize: u64,
 }
 
 fn add_section_name(table: &mut Vec<u8>, name: &str) -> u32 {
@@ -1278,8 +1372,10 @@ fn write_section_headers(output: &mut [u8], shoff: usize, headers: &[SectionHead
         output[base + 16..base + 24].copy_from_slice(&header.addr.to_le_bytes());
         output[base + 24..base + 32].copy_from_slice(&header.offset.to_le_bytes());
         output[base + 32..base + 40].copy_from_slice(&header.size.to_le_bytes());
-        output[base + 44..base + 48].copy_from_slice(&0u32.to_le_bytes());
+        output[base + 40..base + 44].copy_from_slice(&header.link.to_le_bytes());
+        output[base + 44..base + 48].copy_from_slice(&header.info.to_le_bytes());
         output[base + 48..base + 56].copy_from_slice(&header.align.to_le_bytes());
+        output[base + 56..base + 64].copy_from_slice(&header.entsize.to_le_bytes());
     }
 }
 
@@ -1644,6 +1740,11 @@ mod tests {
         assert!(sections.contains(&".data"));
         assert!(sections.contains(&".runtime"));
         assert!(sections.contains(&".heap"));
+        assert!(sections.contains(&".symtab"));
+        assert!(sections.contains(&".strtab"));
+        let symbols: Vec<&str> = file.symbols().filter_map(|s| s.name().ok()).collect();
+        assert!(symbols.contains(&"main"));
+        assert!(symbols.contains(&"__pl_entry"));
         let output = run_elf(&elf);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
@@ -1883,6 +1984,12 @@ mod tests {
             Target::Aarch64,
         );
         assert_eq!(u16::from_le_bytes(elf[18..20].try_into().unwrap()), 183);
+        let file = object::File::parse(&*elf).expect("valid ELF");
+        let sections: Vec<&str> = file.sections().filter_map(|s| s.name().ok()).collect();
+        assert!(sections.contains(&".symtab"));
+        assert!(sections.contains(&".strtab"));
+        let symbols: Vec<&str> = file.symbols().filter_map(|s| s.name().ok()).collect();
+        assert!(symbols.contains(&"main"));
         let path = std::env::temp_dir().join(format!(
             "pl_native_arm_{}_{}.elf",
             std::process::id(),

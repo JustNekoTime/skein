@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M7 (stdlib + демо); M2e/M4/M5/M6 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M8 (release polish); M2e/M4/M5/M6/M7 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -51,16 +51,22 @@ M7 добавляет stdlib интерпретатора: `read_file`/`write_fi
 `elf_section_offset`/`elf_section_size`/`elf_section_addr`, text-функции
 (`trim`/`split`/`replace`/`slice`/`parse_int`/`parse_float`/...),
 `fmt_hex`/`fmt_bin`/`fmt_fixed` и демо `calculator.pl`/`elf_patch.pl`.
-197 тестов; DWARF/backtrace и модульная видимость остаются в полировке.
+M8 добавляет release-polish: ELF `.symtab`/`.strtab` с именами функций,
+call stack интерпретатора при runtime-ошибке, подсветку всего span
+в диагностиках, подсказки ближайших имён/типов, `pl --version`
+и [docs/release.md](docs/release.md). 202 теста; DWARF, native async,
+модульная видимость и epoll остаются в M9.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
 заимствование; async + multicore work-stealing с явными `Send`/`Sync`;
 логика с cut и табилизацией; `Task`/`spawn`/`await`, пул воркеров,
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
-ELF/text/fmt уже работают. Дальше — M8: полировка, DWARF, native async.
+ELF/text/fmt, release-polish и ELF-символы уже работают.
+Дальше — M9: DWARF, native async, модули и epoll.
 
 - Дизайн: [docs/design.md](docs/design.md)
+- Релиз: [docs/release.md](docs/release.md)
 - Рабочее имя: PL (будет заменено)
 
 ## Сборка
@@ -180,6 +186,9 @@ pl run examples/calculator.pl "2 + 3 * (4 - 1)"
 
 pl run examples/elf_patch.pl
 # patched .comment at 0x... -> /tmp/pl_elf_patch_demo.elf
+
+pl --version
+# pl 0.1.0
 
 pl build examples/native_hello.pl -o /tmp/pl-native-hello
 # build ok: /tmp/pl-native-hello
@@ -303,6 +312,18 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   даёт диагностику «переполнение стека вызовов».
 - Native-бэкенд stdlib/ELF/bytes/text и async по-прежнему не lowering'ит.
 
+## Ограничения M8
+
+- ELF-символы (`.symtab`/`.strtab`) дают имена функций для `nm`/`readelf`,
+  но DWARF/line tables и нативный backtrace ещё не сделаны.
+- Backtrace есть только у интерпретатора; кадры указывают на объявление
+  функции, а не на точную инструкцию.
+- Диагностика показывает первый span и suggestion, но не собирает
+  несколько независимых ошибок за один `pl check`.
+- Модульная видимость (`mod`/`use`/`pub`) всё ещё не enforced.
+- Native async, stdlib fs/bytes/ELF/text и логика не lowering'ятся.
+- TCP блокирующий, без epoll/nonblocking и отмены задач.
+
 ## Структура
 
 ```text
@@ -310,13 +331,14 @@ crates/
   pl-lexer/    # токены, spans, лексер
   pl-ast/      # AST
   pl-parser/   # рекурсивный спуск, диагностики
-  pl-types/    # M2–M7: HM, ADT, traits, records, move/linear/borrow/NLL, stdlib
-  pl-interp/   # M1–M7 tree-walking интерпретатор, async, logic, stdlib
+  pl-types/    # M2–M8: HM, ADT, traits, records, move/linear/borrow/NLL, stdlib
+  pl-interp/   # M1–M8 tree-walking интерпретатор, async, logic, stdlib, trace
   pl-ir/       # M4a: core IR и lowering из AST
   pl-codegen/  # Cranelift, x86-64/ARM64 syscall-заглушки, ELF-линкер
   pl-cli/      # CLI: lex / parse / check / run / build
 docs/
   design.md    # дизайн языка и архитектура
+  release.md   # release checklist 0.1
 examples/
   hello.pl
   pipeline.pl
@@ -395,11 +417,12 @@ crates/pl-parser/tests/
 - [x] M4c.2a: `pl build --release`, Cranelift opt_level=speed.
 - [x] M4c.2b: ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] M4: acceptance достигнут на x86-64 и ARM64.
-- [ ] M4-polish: DWARF, backtrace, envp/auxv, TLS, сигналы.
+- [ ] M4-polish: native DWARF/backtrace, envp/auxv, TLS, сигналы.
 - [x] M5: логика с cut, typed solutions и таблизацией.
 - [x] M6a: `spawn`/`await`, `async fn`, пул воркеров, `--threads N`, sleep.
 - [x] M6b: `Chan[T]`/`send`/`recv` между задачами.
 - [x] M6-polish: work-stealing, `Mutex`/`RwLock`/`Shared`, TCP echo-сервер.
 - [ ] M6-runtime-polish: epoll/nonblocking, отмена, native async.
 - [x] M7: fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
-- [ ] M8: полировка, DWARF/backtrace, native async, релиз 0.1.
+- [x] M8: release-polish — symtab, backtrace, диагностики, `pl --version`.
+- [ ] M9: DWARF/line tables, native async/backtrace, модули, epoll.

@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.33 (черновик)
+**Версия:** 0.34 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -875,7 +875,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.33 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7).
+- [x] Дизайн-док v0.34 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1067,8 +1067,8 @@ AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
 **M4 завершён.** Acceptance выполнен на x86-64 и ARM64: hello,
 арифметика, списки, строки; ELF статический, есть LOAD-сегменты,
 section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
-сигналы отложены в позднюю полировку; M2e, M5, M6 и M7 закрыты,
-дальше — M8 (полировка, DWARF/backtrace, native async, релиз 0.1).
+сигналы отложены в позднюю полировку; M2e, M5, M6, M7 и M8 закрыты,
+дальше — M9 (DWARF, native async/backtrace, модули, epoll).
 
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
   `readelf` показывает корректные LOAD-сегменты и entry point.
@@ -1126,9 +1126,29 @@ section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
   нет in-place/mmap, ELF64 little-endian и таблица секций.
 - Acceptance: безопасный патч файла, калькулятор, тесты, документация.
 
-### M8 — Полировка
+### M8 — Release polish (готово)
 
-- ARM64, оптимизации, диагностики, DWARF, релиз 0.1.
+- **ELF-символы:** `.symtab`/`.strtab` с именами функций; `nm` и
+  `readelf -s` видят `main`, `__pl_entry` и data-объекты.
+- **Backtrace интерпретатора:** `RuntimeError` несёт call stack
+  `TraceFrame { function, span }`; CLI печатает `call stack:` с
+  файлом/строкой/колонкой.
+- **Диагностики:** подсветка всего span (а не одного символа),
+  корректный gutter и табы; подсказки ближайших имён и типов
+  (`pritnln` -> `println`, `Innt` -> `Int`).
+- **CLI:** `pl --version` / `pl version`, `docs/release.md`.
+- ARM64 и `--release` (Cranelift opt_level=speed) закрыты в M4.
+- 202 теста; acceptance: release checklist, символы, backtrace и
+  диагностики проверены тестами.
+- Остаточное (M9): DWARF/line tables, нативный backtrace,
+  native async/stdlib, модульная видимость, epoll.
+
+### M9 — Native debug + async
+
+- DWARF line tables и нативный backtrace.
+- Native lowering async/logic/stdlib.
+- Модульная видимость `mod`/`use`/`pub`.
+- epoll/nonblocking, отмена задач.
 
 ---
 
@@ -1311,7 +1331,7 @@ fn main() {
 - [x] **M4c.2a:** `pl build --release`, Cranelift opt_level=speed.
 - [x] **M4c.2b:** ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] **M4:** acceptance достигнут на x86-64 и ARM64.
-- [ ] **M4-polish:** DWARF, backtrace, envp/auxv, TLS, сигналы.
+- [ ] **M4-polish:** native DWARF/backtrace, envp/auxv, TLS, сигналы.
 - [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
 - [ ] **M5-polish:** полная SLG suspension, `query` sugar, modules.
 - [x] **M6a:** spawn/await, async fn, пул воркеров, --threads N, sleep.
@@ -1319,7 +1339,8 @@ fn main() {
 - [x] **M6-polish:** work-stealing, TCP echo-сервер.
 - [ ] **M6-runtime-polish:** epoll/nonblocking, отмена, native async.
 - [x] **M7:** fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
-- [ ] **M8:** полировка, DWARF/backtrace, native async, релиз 0.1.
+- [x] **M8:** release-polish — symtab, backtrace, диагностики, `pl --version`.
+- [ ] **M9:** DWARF/line tables, native async/backtrace, модули, epoll.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

@@ -1,0 +1,58 @@
+# PL 0.1 — release checklist
+
+Версия `0.1.0` — первый публичный срез языка PL. Это статически
+типизированный интерпретатор с нативным x86-64/ARM64 бэкендом,
+а не полный production-runtime.
+
+## Что входит
+
+- Лексер, парсер, AST, диагностики с file:line:column и span.
+- HM-вывод типов, ADT, записи, trait/impl, generic, stack effects.
+- Move/borrow/NLL, линейные типы, `&`/`&mut`.
+- Интерпретатор: пайплайны, `spawn`/`await`, `async fn`, `Chan`,
+  `Mutex`/`RwLock`/`Shared`, логика с cut и таблизацией.
+- Stdlib интерпретатора: fs/bytes/ELF/text/fmt.
+- Нативный бэкенд: Cranelift, собственный ELF-линкер, x86-64 и ARM64,
+  `.text/.data/.bss/.runtime/.heap/.symtab/.strtab`.
+- ELF-символы функций (`nm`, `readelf -s`).
+- Call stack интерпретатора при runtime-ошибке.
+- Демо: калькулятор, ELF-патчер, async, TCP echo, логика.
+
+## Проверка перед релизом
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+for file in examples/*.pl; do
+  cargo run -q -p pl-cli -- check "$file"
+  cargo run -q -p pl-cli -- run "$file" --threads 3
+done
+
+for target in x86_64 aarch64; do
+  cargo run -q -p pl-cli -- build examples/native_hello.pl \
+    --target "$target" -o "/tmp/pl-native-$target"
+done
+qemu-aarch64-static /tmp/pl-native-aarch64
+```
+
+## Сборка
+
+```sh
+cargo build --release -p pl-cli
+./target/release/pl --version
+# pl 0.1.0
+```
+
+## Известные ограничения 0.1
+
+- Native-бэкенд поддерживает не весь язык: нет async, логики,
+  stdlib fs/bytes/ELF/text и модулей.
+- DWARF/line tables и нативный backtrace не реализованы; есть
+  только `.symtab`/`.strtab`.
+- Модульная видимость (`mod`/`use`/`pub`) пока не enforced.
+- `pl run` работает через интерпретатор; `pl build` — нативный путь.
+- TCP API блокирующий, без epoll/nonblocking и отмены задач.
+- stdlib реализован встроенными функциями, без пакетов/namespace.
+- Глубина вызовов интерпретатора ограничена `MAX_CALL_DEPTH = 512`.

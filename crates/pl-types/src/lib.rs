@@ -882,7 +882,15 @@ impl Checker {
                         "TcpStream" if resolved.is_empty() => {
                             Ok(Type::Adt("TcpStream".into(), Vec::new()))
                         }
-                        _ => Err(TypeError::new(format!("неизвестный тип `{name}`"), *span)),
+                        _ => {
+                            let mut message = format!("неизвестный тип `{name}`");
+                            if let Some(suggestion) = self.suggest_type(&name) {
+                                message.push_str(&format!(
+                                    "; возможно, имелось в виду `{suggestion}`"
+                                ));
+                            }
+                            Err(TypeError::new(message, *span))
+                        }
                     };
                 }
 
@@ -910,7 +918,13 @@ impl Checker {
                     "File" => Ok(Type::Adt("File".into(), Vec::new())),
                     "Option" => Ok(Type::Adt("Option".into(), Vec::new())),
                     "Result" => Ok(Type::Adt("Result".into(), Vec::new())),
-                    _ => Err(TypeError::new(format!("неизвестный тип `{name}`"), *span)),
+                    _ => {
+                        let mut message = format!("неизвестный тип `{name}`");
+                        if let Some(suggestion) = self.suggest_type(&name) {
+                            message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                        }
+                        Err(TypeError::new(message, *span))
+                    }
                 }
             }
             TypeExpr::List { inner, .. } => {
@@ -3135,6 +3149,20 @@ impl Checker {
         }
     }
 
+    fn suggest_name(&self, name: &str) -> Option<String> {
+        let mut candidates: Vec<&str> = self.globals.keys().map(String::as_str).collect();
+        for scope in &self.locals {
+            candidates.extend(scope.keys().map(String::as_str));
+        }
+        closest_match(name, candidates)
+    }
+
+    fn suggest_type(&self, name: &str) -> Option<String> {
+        let mut candidates: Vec<&str> = self.type_defs.keys().map(String::as_str).collect();
+        candidates.extend(BUILTIN_TYPE_NAMES.iter().copied());
+        closest_match(name, candidates)
+    }
+
     fn lookup(&self, name: &str) -> Option<Scheme> {
         for scope in self.locals.iter().rev() {
             if let Some(scheme) = scope.get(name) {
@@ -3839,7 +3867,11 @@ impl Checker {
             Expr::Ident(ident) => {
                 self.use_owner(&ident.name, ident.span)?;
                 let scheme = self.lookup(&ident.name).ok_or_else(|| {
-                    TypeError::new(format!("неизвестное имя `{}`", ident.name), ident.span)
+                    let mut message = format!("неизвестное имя `{}`", ident.name);
+                    if let Some(suggestion) = self.suggest_name(&ident.name) {
+                        message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                    }
+                    TypeError::new(message, ident.span)
                 })?;
                 Ok(self.instantiate(&scheme))
             }
@@ -3853,9 +3885,16 @@ impl Checker {
                     return Ok(self.instantiate(&scheme));
                 }
                 let last = segments.last().unwrap();
-                let scheme = self
-                    .lookup(&last.name)
-                    .ok_or_else(|| TypeError::new(format!("неизвестный путь `{full}`"), *span))?;
+                let scheme = self.lookup(&last.name).ok_or_else(|| {
+                    let mut message = format!("неизвестный путь `{full}`");
+                    let suggestion = self
+                        .suggest_name(&full)
+                        .or_else(|| self.suggest_name(&last.name));
+                    if let Some(suggestion) = suggestion {
+                        message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                    }
+                    TypeError::new(message, *span)
+                })?;
                 Ok(self.instantiate(&scheme))
             }
             Expr::List { items, .. } => {
@@ -4038,7 +4077,11 @@ impl Checker {
             }
             Expr::Quote { name, span } => {
                 let scheme = self.lookup(&name.name).ok_or_else(|| {
-                    TypeError::new(format!("неизвестное слово `{}`", name.name), *span)
+                    let mut message = format!("неизвестное слово `{}`", name.name);
+                    if let Some(suggestion) = self.suggest_name(&name.name) {
+                        message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                    }
+                    TypeError::new(message, *span)
                 })?;
                 Ok(self.instantiate(&scheme))
             }
@@ -4756,6 +4799,80 @@ impl Checker {
 // ----------------------------------------------------------------------
 // Вспомогательное
 // ----------------------------------------------------------------------
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0usize; b.len() + 1];
+    for (i, left) in a.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, right) in b.iter().enumerate() {
+            let cost = usize::from(left != right);
+            current[j + 1] = (previous[j + 1] + 1)
+                .min(current[j] + 1)
+                .min(previous[j] + cost);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()]
+}
+
+fn closest_match<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let limit = (name.chars().count() / 3).clamp(1, 3);
+    let mut best: Option<(usize, &'a str)> = None;
+    for candidate in candidates {
+        if candidate == name {
+            continue;
+        }
+        let distance = edit_distance(name, candidate);
+        if distance > limit {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((best_distance, best_name)) => {
+                distance < best_distance || (distance == best_distance && candidate < best_name)
+            }
+        };
+        if better {
+            best = Some((distance, candidate));
+        }
+    }
+    best.map(|(_, candidate)| candidate.to_string())
+}
+
+const BUILTIN_TYPE_NAMES: &[&str] = &[
+    "Int",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "Float",
+    "f64",
+    "Bool",
+    "Str",
+    "Char",
+    "Bytes",
+    "Unit",
+    "Error",
+    "File",
+    "Option",
+    "Result",
+    "Task",
+    "Chan",
+    "Mutex",
+    "RwLock",
+    "Shared",
+    "TcpListener",
+    "TcpStream",
+    "List",
+    "Vec",
+];
 
 fn collect_type_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::TypeDecl>) {
     for item in items {
@@ -5511,6 +5628,17 @@ mod tests {
     fn rejects_unknown_name() {
         let error = check_src("fn main() { println(nope) }").unwrap_err();
         assert!(error.message.contains("неизвестное имя"), "{error:?}");
+    }
+
+    #[test]
+    fn suggests_close_identifiers_and_types() {
+        let error = check_src("fn main() { pritnln(1) }").unwrap_err();
+        assert!(error.message.contains("возможно"), "{error:?}");
+        assert!(error.message.contains("println"), "{error:?}");
+
+        let error = check_src("fn main() { let x: Innt = 1; println(x) }").unwrap_err();
+        assert!(error.message.contains("возможно"), "{error:?}");
+        assert!(error.message.contains("Int"), "{error:?}");
     }
 
     #[test]

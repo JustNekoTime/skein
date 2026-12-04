@@ -49,3 +49,57 @@ fn runs_calculator_example_with_argument() {
         "2 + 3 * (4 - 1)\n11\n"
     );
 }
+
+#[test]
+fn prints_version() {
+    let output = Command::new(pl_binary())
+        .arg("--version")
+        .output()
+        .expect("run pl --version");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("pl "), "{stdout}");
+    assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "{stdout}");
+}
+
+#[test]
+fn runtime_errors_print_call_stack() {
+    let path = std::env::temp_dir().join(format!("pl_cli_trace_{}.pl", std::process::id()));
+    fs::write(
+        &path,
+        "fn inner() {\n  panic(\"boom\")\n}\nfn main() {\n  inner()\n}\n",
+    )
+    .expect("write program");
+    let output = Command::new(pl_binary())
+        .args(["run", path.to_str().expect("path")])
+        .output()
+        .expect("run pl");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("runtime error: panic: boom"), "{stderr}");
+    assert!(stderr.contains("call stack:"), "{stderr}");
+    assert!(stderr.contains("at inner ("), "{stderr}");
+    assert!(stderr.contains("at main ("), "{stderr}");
+}
+
+#[test]
+fn diagnostics_show_span_and_suggestion() {
+    let path = std::env::temp_dir().join(format!("pl_cli_diag_{}.pl", std::process::id()));
+    fs::write(&path, "fn main() {\n  let x: Innt = 1\n}\n").expect("write program");
+    let output = Command::new(pl_binary())
+        .args(["check", path.to_str().expect("path")])
+        .output()
+        .expect("run pl check");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(" --> "), "{stderr}");
+    assert!(stderr.contains("^^^^"), "{stderr}");
+    assert!(
+        stderr.contains("возможно, имелось в виду `Int`"),
+        "{stderr}"
+    );
+}
