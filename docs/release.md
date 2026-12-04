@@ -49,8 +49,9 @@ cargo build --release -p pl-cli
 
 - Native-бэкенд поддерживает не весь язык: нет async, логики,
   stdlib fs/bytes/ELF/text и модулей.
-- DWARF/line tables и нативный backtrace не реализованы; есть
-  только `.symtab`/`.strtab`.
+- Нативный backtrace есть: shadow stack имён функций, panic печатает
+  кадры с `file:line:column`. DWARF/line tables ещё не реализованы;
+  есть `.symtab`/`.strtab`.
 - Модульная видимость (`mod`/`use`/`pub`) пока не enforced.
 - `pl run` работает через интерпретатор; `pl build` — нативный путь.
 - TCP API блокирующий, без epoll/nonblocking и отмены задач.

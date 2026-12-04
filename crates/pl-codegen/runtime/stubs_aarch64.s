@@ -91,6 +91,7 @@ pl_panic:
     mov x8, #64
     svc #0
     add sp, sp, #16
+    bl pl_trace_dump
     mov x0, #101
     mov x8, #93
     svc #0
@@ -376,3 +377,58 @@ pl_args_list:
     mov x0, #1
     mov x8, #93
     svc #0
+
+
+# ---------------------------------------------------------------------
+# Native backtrace: shadow stack активных PL-функций.
+# pl_trace_enter(Str* name), pl_trace_leave(), pl_trace_dump().
+# ---------------------------------------------------------------------
+.global pl_trace_enter
+pl_trace_enter:
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9, #0x10]
+    cmp x10, #512
+    b.hs .trace_enter_done
+    add x11, x9, #0x18
+    str x0, [x11, x10, lsl #3]
+    add x10, x10, #1
+    str x10, [x9, #0x10]
+.trace_enter_done:
+    ret
+
+.global pl_trace_leave
+pl_trace_leave:
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9, #0x10]
+    cbz x10, .trace_leave_done
+    sub x10, x10, #1
+    str x10, [x9, #0x10]
+.trace_leave_done:
+    ret
+
+.local pl_trace_dump
+pl_trace_dump:
+    movz x9, #0x0100, lsl #16
+    ldr x12, [x9, #0x10]
+    add x13, x9, #0x18
+.trace_dump_loop:
+    cbz x12, .trace_dump_done
+    sub x12, x12, #1
+    ldr x14, [x13, x12, lsl #3]
+    ldr x2, [x14]
+    add x1, x14, #8
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    sub sp, sp, #16
+    mov w11, #10
+    strb w11, [sp]
+    mov x1, sp
+    mov x2, #1
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    add sp, sp, #16
+    b .trace_dump_loop
+.trace_dump_done:
+    ret

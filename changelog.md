@@ -3,6 +3,26 @@
 Время указано локально (UTC+05). Записи добавляются по мере работы;
 в каждой — что изменено и зачем.
 
+## 2026-12-04 22:26 — M9: native backtrace через shadow stack
+
+- Runtime получил `TRACE_DEPTH`/`TRACE_STACK` (512 кадров) и заглушки
+  `pl_trace_enter(Str*)`/`pl_trace_leave()` для x86-64 и ARM64.
+- Codegen вставляет `pl_trace_enter` в пролог каждой PL-функции и
+  `pl_trace_leave` перед каждым `return`; panic-заглушка печатает
+  имена из shadow stack.
+- `pl build` передаёт `trace_names` вида `inner (file.pl:1:1)`, поэтому
+  native panic показывает не только функцию, но и источник.
+- `pl_codegen::Options::trace_names` — опциональные human-readable
+  имена; без них печатаются имена функций.
+- Проверено на x86-64 и ARM64/qemu; panic-backtrace печатает
+  `inner`/`middle`/`main` в правильном порядке.
+- 206 тестов.
+
+**Зачем:** закрыть native-debug часть M9 без DWARF: shadow stack даёт
+точный call stack в момент `panic`, а source-имена — привязку к файлу
+и строке. DWARF/line tables, native async/stdlib, модули и epoll
+требуют отдельных слоёв и вынесены в M10.
+
 ## 2026-12-04 22:08 — M8: release polish, backtrace и ELF-символы
 
 - **ELF-символы:** линкер добавляет `.symtab`/`.strtab`; функции

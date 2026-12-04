@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::process::ExitCode;
@@ -225,11 +226,26 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
         Err(message) => return usage(&message),
     };
 
+    let mut trace_names = HashMap::new();
+    for item in &program.items {
+        if let pl_ast::Item::Fn(function) = item {
+            let info = line_info(&src, function.span.start);
+            trace_names.insert(
+                function.name.name.clone(),
+                format!(
+                    "{} ({}:{}:{})",
+                    function.name.name, path, info.line, info.column
+                ),
+            );
+        }
+    }
+
     let elf = match pl_codegen::compile_with(
         &module,
         pl_codegen::Options {
             optimize: build.release,
             target: build.target,
+            trace_names,
         },
     ) {
         Ok(elf) => elf,

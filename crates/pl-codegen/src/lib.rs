@@ -66,11 +66,13 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Options {
     /// Включить Cranelift opt_level=speed.
     pub optimize: bool,
     pub target: Target,
+    /// Человекочитаемые имена кадров для native backtrace.
+    pub trace_names: HashMap<String, String>,
 }
 
 /// Скомпилировать IR в статический ELF x86-64.
@@ -79,7 +81,7 @@ pub fn compile(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
 }
 
 pub fn compile_with(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, CodegenError> {
-    let object = emit_object(module, options)?;
+    let object = emit_object(module, &options)?;
     link_object(&object, options.target)
 }
 
@@ -124,12 +126,15 @@ struct CompiledModule {
     args_list_id: FuncId,
     panic_id: FuncId,
     exit_id: FuncId,
+    trace_enter_id: FuncId,
+    trace_leave_id: FuncId,
+    trace_names: HashMap<String, String>,
     data_ids: HashMap<String, DataId>,
     records: Vec<RecordLayout>,
     adts: Vec<AdtLayout>,
 }
 
-fn emit_object(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, CodegenError> {
+fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, CodegenError> {
     let mut flag_builder = settings::builder();
     flag_builder
         .set("is_pic", "false")
@@ -220,6 +225,16 @@ fn emit_object(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, Code
     let exit_id = object_module
         .declare_function("pl_exit", Linkage::Import, &panic_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_exit: {error}")))?;
+    let trace_enter_id = object_module
+        .declare_function("pl_trace_enter", Linkage::Import, &panic_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_trace_enter: {error}")))?;
+    let trace_leave_id = object_module
+        .declare_function(
+            "pl_trace_leave",
+            Linkage::Import,
+            &Signature::new(CallConv::SystemV),
+        )
+        .map_err(|error| CodegenError::new(format!("declare pl_trace_leave: {error}")))?;
 
     let mut func_ids = HashMap::new();
     for function in &module.functions {
@@ -246,7 +261,15 @@ fn emit_object(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, Code
     }
 
     let mut strings = BTreeSet::new();
+    let mut trace_names = HashMap::new();
     for function in &module.functions {
+        let display = options
+            .trace_names
+            .get(&function.name)
+            .cloned()
+            .unwrap_or_else(|| function.name.clone());
+        trace_names.insert(function.name.clone(), display.clone());
+        strings.insert(display);
         for inst in &function.body {
             match inst {
                 Inst::PrintStr(text) | Inst::ConstStr { value: text, .. } => {
@@ -288,6 +311,9 @@ fn emit_object(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, Code
         args_list_id,
         panic_id,
         exit_id,
+        trace_enter_id,
+        trace_leave_id,
+        trace_names,
         data_ids,
         records: module.records.clone(),
         adts: module.adts.clone(),
@@ -423,6 +449,23 @@ fn compile_function(
     for (reg, value) in function.params.iter().zip(entry_params) {
         builder.def_var(variables[reg.0 as usize], value);
     }
+
+    let trace_display = compiled
+        .trace_names
+        .get(&function.name)
+        .ok_or_else(|| CodegenError::new("имя функции не объявлено"))?;
+    let trace_name = *compiled
+        .data_ids
+        .get(trace_display)
+        .ok_or_else(|| CodegenError::new("имя функции не объявлено"))?;
+    let trace_global = compiled
+        .module
+        .declare_data_in_func(trace_name, builder.func);
+    let trace_ptr = builder.ins().global_value(cl::I64, trace_global);
+    let trace_enter = compiled
+        .module
+        .declare_func_in_func(compiled.trace_enter_id, builder.func);
+    builder.ins().call(trace_enter, &[trace_ptr]);
 
     for inst in &function.body {
         if let Inst::Label(label) = inst {
@@ -764,6 +807,10 @@ fn compile_function(
                     Some(reg) => builder.use_var(variables[reg.0 as usize]),
                     None => builder.ins().iconst(cl::I64, 0),
                 };
+                let trace_leave = compiled
+                    .module
+                    .declare_func_in_func(compiled.trace_leave_id, builder.func);
+                builder.ins().call(trace_leave, &[]);
                 builder.ins().return_(&[value]);
                 filled = true;
             }
@@ -824,7 +871,7 @@ fn emit_binary(
 const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
 const RUNTIME_BASE: u64 = 0x0100_0000;
-const RUNTIME_GLOBALS_SIZE: u64 = 16;
+const RUNTIME_GLOBALS_SIZE: u64 = 24 + 512 * 8;
 const HEAP_SIZE: u64 = 16 * 1024 * 1024;
 
 const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
@@ -836,7 +883,9 @@ const STUB_STR_EQ_OFFSET: usize = 0x194;
 const STUB_STR_LEN_OFFSET: usize = 0x1c3;
 const STUB_ARGS_LIST_OFFSET: usize = 0x27b;
 const STUB_PANIC_OFFSET: usize = 0x38c;
-const STUB_EXIT_OFFSET: usize = 0x3c6;
+const STUB_EXIT_OFFSET: usize = 0x3cb;
+const STUB_TRACE_ENTER_OFFSET: usize = 0x3d2;
+const STUB_TRACE_LEAVE_OFFSET: usize = 0x3fa;
 
 const RUNTIME_STUBS_AARCH64: &[u8] = include_bytes!("../runtime/stubs_aarch64.bin");
 
@@ -854,6 +903,8 @@ struct StubLayout {
     args_list: Option<usize>,
     panic: usize,
     exit: usize,
+    trace_enter: usize,
+    trace_leave: usize,
 }
 
 const X86_STUBS: StubLayout = StubLayout {
@@ -870,22 +921,26 @@ const X86_STUBS: StubLayout = StubLayout {
     args_list: Some(STUB_ARGS_LIST_OFFSET),
     panic: STUB_PANIC_OFFSET,
     exit: STUB_EXIT_OFFSET,
+    trace_enter: STUB_TRACE_ENTER_OFFSET,
+    trace_leave: STUB_TRACE_LEAVE_OFFSET,
 };
 
 const AARCH64_STUBS: StubLayout = StubLayout {
     bytes: RUNTIME_STUBS_AARCH64,
     print: 0x14,
     print_int: 0x2c,
-    println_str: Some(0x150),
-    str_concat: Some(0x1d8),
-    str_eq: Some(0x18c),
-    str_len: Some(0x148),
-    alloc: Some(0x110),
-    list_get: Some(0x294),
-    list_concat: Some(0x2b8),
-    args_list: Some(0x378),
+    println_str: Some(0x154),
+    str_concat: Some(0x1dc),
+    str_eq: Some(0x190),
+    str_len: Some(0x14c),
+    alloc: Some(0x114),
+    list_get: Some(0x298),
+    list_concat: Some(0x2bc),
+    args_list: Some(0x37c),
     panic: 0xcc,
     exit: 0xc4,
+    trace_enter: 0x4a0,
+    trace_leave: 0x4c4,
 };
 
 impl Target {
@@ -1009,8 +1064,11 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
     let program_data_end = output.len();
     let runtime_offset = align_output(&mut output, 0x1000);
     let heap_start = RUNTIME_BASE + RUNTIME_GLOBALS_SIZE;
-    output.extend_from_slice(&heap_start.to_le_bytes());
-    output.extend_from_slice(&(heap_start + HEAP_SIZE).to_le_bytes());
+    let mut runtime_globals = Vec::with_capacity(RUNTIME_GLOBALS_SIZE as usize);
+    runtime_globals.extend_from_slice(&heap_start.to_le_bytes());
+    runtime_globals.extend_from_slice(&(heap_start + HEAP_SIZE).to_le_bytes());
+    runtime_globals.resize(RUNTIME_GLOBALS_SIZE as usize, 0);
+    output.extend_from_slice(&runtime_globals);
 
     let mut symbol_addresses = HashMap::new();
     for symbol in file.symbols() {
@@ -1032,6 +1090,14 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
     externals.insert("pl_println_int".to_string(), print_int_address);
     externals.insert("pl_panic".to_string(), panic_address);
     externals.insert("pl_exit".to_string(), exit_address);
+    externals.insert(
+        "pl_trace_enter".to_string(),
+        start_address + stubs.trace_enter as u64,
+    );
+    externals.insert(
+        "pl_trace_leave".to_string(),
+        start_address + stubs.trace_leave as u64,
+    );
     for (name, offset) in [
         ("pl_println_str", stubs.println_str),
         ("pl_str_concat", stubs.str_concat),
@@ -1673,6 +1739,29 @@ mod tests {
             Options {
                 optimize: false,
                 target,
+                ..Options::default()
+            },
+        )
+        .expect("compile")
+    }
+
+    fn compile_src_with_trace_names(
+        source: &str,
+        target: Target,
+        names: &[(&str, &str)],
+    ) -> Vec<u8> {
+        let program = pl_parser::parse_source(source).expect("parse");
+        let module = pl_ir::lower(&program).expect("lower");
+        let trace_names = names
+            .iter()
+            .map(|(name, display)| (name.to_string(), display.to_string()))
+            .collect();
+        compile_with(
+            &module,
+            Options {
+                optimize: false,
+                target,
+                trace_names,
             },
         )
         .expect("compile")
@@ -1946,6 +2035,50 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_panic_backtrace() {
+        let elf = compile_src(
+            "fn inner() -> Int {\n\
+             \x20 panic(\"boom\")\n\
+             }\n\
+             fn middle() -> Int {\n\
+             \x20 inner()\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(middle())\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "boom\ninner\nmiddle\nmain\n"
+        );
+        assert_eq!(output.status.code(), Some(101));
+    }
+
+    #[test]
+    fn runs_native_panic_backtrace_with_source_names() {
+        let elf = compile_src_with_trace_names(
+            "fn inner() -> Int {\n\
+             \x20 panic(\"boom\")\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(inner())\n\
+             }",
+            Target::X86_64,
+            &[
+                ("inner", "inner (demo.pl:1:1)"),
+                ("main", "main (demo.pl:4:1)"),
+            ],
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "boom\ninner (demo.pl:1:1)\nmain (demo.pl:4:1)\n"
+        );
+        assert_eq!(output.status.code(), Some(101));
+    }
+
+    #[test]
     fn runs_native_exit() {
         let elf = compile_src(
             "fn main() {\n\
@@ -2010,6 +2143,49 @@ mod tests {
             "arm\n1\n2\n3\n9\none\n"
         );
         assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_panic_backtrace_aarch64_when_qemu_is_available() {
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let elf = compile_src_with(
+            "fn inner() -> Int {\n\
+             \x20 panic(\"boom\")\n\
+             }\n\
+             fn middle() -> Int {\n\
+             \x20 inner()\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(middle())\n\
+             }",
+            Target::Aarch64,
+        );
+        let path = std::env::temp_dir().join(format!(
+            "pl_native_arm_trace_{}_{}.elf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, &elf).expect("write elf");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let mut command = Command::new("qemu-aarch64-static");
+        command.arg(&path);
+        let output = run_command(command);
+        let _ = std::fs::remove_file(path);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "boom\ninner\nmiddle\nmain\n"
+        );
+        assert_eq!(output.status.code(), Some(101));
     }
 
     #[test]

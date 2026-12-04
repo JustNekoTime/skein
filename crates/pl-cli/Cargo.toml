@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 pl-lexer.workspace = true
+pl-ast.workspace = true
 pl-parser.workspace = true
 pl-types.workspace = true
 pl-interp.workspace = true

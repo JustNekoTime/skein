@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.34 (черновик)
+**Версия:** 0.35 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -714,7 +714,8 @@ Borrow checker v1 завершён. Остались необязательна�
 
 - `panic` → сообщение в stderr через `write`, затем `exit_group(101)`.
 - Без размотки.
-- Backtrace — позже, через frame pointers/DWARF.
+- Backtrace — shadow stack имён с file:line:column (M9);
+  frame pointers/DWARF — M10.
 
 ### 6.5 Async- и multicore-рантайм
 
@@ -875,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.34 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8).
+- [x] Дизайн-док v0.35 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1066,9 +1067,9 @@ AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
 
 **M4 завершён.** Acceptance выполнен на x86-64 и ARM64: hello,
 арифметика, списки, строки; ELF статический, есть LOAD-сегменты,
-section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
-сигналы отложены в позднюю полировку; M2e, M5, M6, M7 и M8 закрыты,
-дальше — M9 (DWARF, native async/backtrace, модули, epoll).
+section headers и entry point. DWARF, envp/auxv, TLS и сигналы
+отложены в позднюю полировку; M2e, M5, M6, M7, M8 и M9 закрыты,
+дальше — M10 (DWARF, native async/stdlib, модули, epoll).
 
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
   `readelf` показывает корректные LOAD-сегменты и entry point.
@@ -1138,14 +1139,27 @@ section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
   (`pritnln` -> `println`, `Innt` -> `Int`).
 - **CLI:** `pl --version` / `pl version`, `docs/release.md`.
 - ARM64 и `--release` (Cranelift opt_level=speed) закрыты в M4.
-- 202 теста; acceptance: release checklist, символы, backtrace и
-  диагностики проверены тестами.
-- Остаточное (M9): DWARF/line tables, нативный backtrace,
+- 202 теста на момент M8; acceptance: release checklist, символы,
+  backtrace интерпретатора и диагностики проверены тестами.
+- На момент M8 оставалось: DWARF/line tables, native backtrace,
   native async/stdlib, модульная видимость, epoll.
 
-### M9 — Native debug + async
+### M9 — Native debug (готово)
 
-- DWARF line tables и нативный backtrace.
+- **Shadow stack:** runtime-глобалы `TRACE_DEPTH`/`TRACE_STACK` на 512
+  кадров; `pl_trace_enter(Str*)`/`pl_trace_leave()` на x86-64 и ARM64.
+- **Инструментация:** codegen вставляет enter в пролог каждой PL-функции
+  и leave перед `return`; panic-заглушка печатает имена из shadow stack.
+- **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
+  `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
+- `nm`/`readelf -s` по-прежнему видят символы функций.
+- 206 тестов; x86-64 и ARM64/qemu проверены, включая panic-backtrace.
+- Остаточное (M10): DWARF line tables, native async/stdlib/логика,
+  модульная видимость, epoll/nonblocking и отмена задач.
+
+### M10 — Native async, DWARF и модули
+
+- DWARF line tables и debug info.
 - Native lowering async/logic/stdlib.
 - Модульная видимость `mod`/`use`/`pub`.
 - epoll/nonblocking, отмена задач.
@@ -1331,7 +1345,7 @@ fn main() {
 - [x] **M4c.2a:** `pl build --release`, Cranelift opt_level=speed.
 - [x] **M4c.2b:** ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] **M4:** acceptance достигнут на x86-64 и ARM64.
-- [ ] **M4-polish:** native DWARF/backtrace, envp/auxv, TLS, сигналы.
+- [ ] **M4-polish:** native DWARF, envp/auxv, TLS, сигналы.
 - [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
 - [ ] **M5-polish:** полная SLG suspension, `query` sugar, modules.
 - [x] **M6a:** spawn/await, async fn, пул воркеров, --threads N, sleep.
@@ -1340,7 +1354,8 @@ fn main() {
 - [ ] **M6-runtime-polish:** epoll/nonblocking, отмена, native async.
 - [x] **M7:** fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
 - [x] **M8:** release-polish — symtab, backtrace, диагностики, `pl --version`.
-- [ ] **M9:** DWARF/line tables, native async/backtrace, модули, epoll.
+- [x] **M9:** native backtrace через shadow stack, source-имена кадров.
+- [ ] **M10:** DWARF/line tables, native async/stdlib, модули, epoll.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

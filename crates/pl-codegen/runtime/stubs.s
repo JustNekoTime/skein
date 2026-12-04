@@ -7,6 +7,9 @@
 # Адреса runtime-глобалов и heap. ELF-линкер резервирует этот сегмент.
 .set HEAP_CUR, 0x01000000
 .set HEAP_END, 0x01000008
+.set TRACE_DEPTH, 0x01000010
+.set TRACE_STACK, 0x01000018
+.set TRACE_MAX, 512
 
 # _start: передаёт argc/argv в __pl_entry; rel32 патчится линкером.
 .global _start
@@ -312,6 +315,7 @@ pl_panic:
     mov edi, 2
     mov eax, 1           # write
     syscall
+    call pl_trace_dump
     mov edi, 101
     mov eax, 60          # exit
     syscall
@@ -321,3 +325,54 @@ pl_panic:
 pl_exit:
     mov eax, 60
     syscall
+
+
+# ---------------------------------------------------------------------
+# Native backtrace: shadow stack активных PL-функций.
+# pl_trace_enter(Str* name), pl_trace_leave(), pl_trace_dump().
+# ---------------------------------------------------------------------
+.global pl_trace_enter
+pl_trace_enter:
+    mov rax, qword ptr [TRACE_DEPTH]
+    cmp rax, TRACE_MAX
+    jae .trace_enter_done
+    lea rcx, [TRACE_STACK]
+    mov qword ptr [rcx + rax*8], rdi
+    inc rax
+    mov qword ptr [TRACE_DEPTH], rax
+.trace_enter_done:
+    ret
+
+.global pl_trace_leave
+pl_trace_leave:
+    mov rax, qword ptr [TRACE_DEPTH]
+    test rax, rax
+    jz .trace_leave_done
+    dec rax
+    mov qword ptr [TRACE_DEPTH], rax
+.trace_leave_done:
+    ret
+
+.local pl_trace_dump
+pl_trace_dump:
+    mov r12, qword ptr [TRACE_DEPTH]
+.trace_dump_loop:
+    test r12, r12
+    jz .trace_dump_done
+    dec r12
+    lea rcx, [TRACE_STACK]
+    mov r13, qword ptr [rcx + r12*8]
+    mov rdx, qword ptr [r13]
+    lea rsi, [r13+8]
+    mov edi, 2
+    mov eax, 1           # write
+    syscall
+    mov byte ptr [rsp-1], 10
+    lea rsi, [rsp-1]
+    mov edx, 1
+    mov edi, 2
+    mov eax, 1           # write
+    syscall
+    jmp .trace_dump_loop
+.trace_dump_done:
+    ret

@@ -283,6 +283,7 @@ dependencies = [
 name = "pl-cli"
 version = "0.1.0"
 dependencies = [
+ "pl-ast",
  "pl-codegen",
  "pl-interp",
  "pl-ir",
