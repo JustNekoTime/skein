@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.13 (черновик)
+**Версия:** 0.14 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -584,7 +584,12 @@ lifetime-elision; возврат ссылки на локальное значе
 **M3d реализовано:** явные `'a` для проверки возврата ссылок, NLL-lite
 для временных заимствований, linear `File` API (`open`/`read`/`close`).
 
-**M3e:** полный NLL, borrow splitting по полям, file write/streaming.
+**M3e реализовано:** NLL для сохранённых прямых ссылок (release после
+последнего использования), `create`/`write`/`close` для linear File,
+запись содержимого на диск.
+
+**M3f:** полный NLL в циклах/лямбдах, borrow splitting по полям,
+file seek/streaming.
 
 ### 5.4 Логика
 
@@ -785,6 +790,7 @@ source
   `Ordering`, `Range`.
 - `io`: stdin/stdout/stderr, файлы, аргументы, env.
 - `fs`: пути, директории, чтение/запись, mmap.
+- `file`: linear `File`, `open`/`create`/`read`/`write`/`close` (M3e).
 - `sys`: безопасные syscall-обёртки.
 - `text`: UTF-8, split/join, парсинг чисел, форматирование.
 - `binary`: endian read/write, `u8..u64`, `Bytes`/`BytesMut`.
@@ -826,7 +832,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.13 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3d).
+- [x] Дизайн-док v0.14 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3e).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -924,10 +930,18 @@ pl repl
 - Linear `File`: `open(path)`, `read(&file)`, `close(file)`.
 - 109 тестов; примеры `return_ref.pl`, `file_api.pl`.
 
-### M3e — Полный borrow checker
+### M3e — NLL для сохранённых ссылок + File write (готово)
 
-- Полный NLL, borrow splitting по полям, drop elaboration.
-- File write/streaming, double-close/use-after-close проверки.
+- NLL release после последнего использования сохранённой прямой ссылки;
+  временные заимствования освобождаются после statement.
+- `create(path)`, `write(&mut File, Str)`, `close(File)` с записью на диск.
+- 114 тестов; примеры `nll.pl`, `file_write.pl`.
+- Ограничения: циклы/лямбды/копии ссылок консервативны; borrow splitting нет.
+
+### M3f — Полный NLL + borrow splitting + streaming
+
+- NLL в циклах/лямбдах, копирование ссылок, drop elaboration.
+- Borrow splitting по полям, file seek/streaming.
 - Acceptance: return-local-borrow отклоняется; файловый API проходит.
 
 ### M4 — Нативный код
@@ -1117,7 +1131,8 @@ fn main() -> Result[(), Error] {
 - [x] **M3b:** мерж веток, запись через `&mut`, linear-записи.
 - [x] **M3c:** возврат ссылок из ref-параметров, elided lifetimes.
 - [x] **M3d:** явные `'a`, NLL-lite, linear File API.
-- [ ] **M3e:** полный NLL, borrow splitting, file write/streaming.
+- [x] **M3e:** NLL для сохранённых ссылок, File write/close.
+- [ ] **M3f:** полный NLL в циклах/лямбдах, borrow splitting, streaming.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация до реализации M6.

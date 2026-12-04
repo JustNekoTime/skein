@@ -336,6 +336,8 @@ struct OwnedVar {
     state: OwnerState,
     linear: bool,
     span: Span,
+    borrow_target: Option<(String, bool)>,
+    remaining_uses: usize,
 }
 
 #[derive(Clone)]
@@ -395,6 +397,7 @@ struct Checker {
     owners: Vec<HashMap<String, OwnedVar>>,
     borrows: Vec<Vec<BorrowRecord>>,
     current_ref_params: Vec<Vec<RefParam>>,
+    current_block_tail: Vec<Stmt>,
 }
 
 impl Checker {
@@ -420,6 +423,7 @@ impl Checker {
             owners: Vec::new(),
             borrows: Vec::new(),
             current_ref_params: Vec::new(),
+            current_block_tail: Vec::new(),
         }
     }
 
@@ -1157,6 +1161,25 @@ impl Checker {
                 Box::new(Type::Str),
             )
         });
+        self.install_poly("create", 0, |_, _| {
+            Type::Function(
+                vec![Type::Str],
+                Box::new(Type::Adt("File".into(), Vec::new())),
+            )
+        });
+        self.install_poly("write", 0, |_, _| {
+            Type::Function(
+                vec![
+                    Type::Ref {
+                        mutable: true,
+                        lifetime: None,
+                        inner: Box::new(Type::Adt("File".into(), Vec::new())),
+                    },
+                    Type::Str,
+                ],
+                Box::new(Type::Unit),
+            )
+        });
         self.install_poly("close", 0, |_, _| {
             Type::Function(
                 vec![Type::Adt("File".into(), Vec::new())],
@@ -1728,6 +1751,8 @@ impl Checker {
                     state: OwnerState::Available,
                     linear,
                     span: Span::default(),
+                    borrow_target: None,
+                    remaining_uses: 0,
                 },
             );
         }
@@ -1882,7 +1907,9 @@ impl Checker {
         let Some(owner) = self.find_owner_mut(name) else {
             return Ok(());
         };
-        match owner.state {
+
+        let mut release = None;
+        let result = match owner.state {
             OwnerState::Moved => Err(TypeError::new(
                 format!("значение `{name}` уже перемещено"),
                 span,
@@ -1899,7 +1926,31 @@ impl Checker {
                 if !Self::is_copy_type(&owner.ty) {
                     owner.state = OwnerState::Moved;
                 }
+                if owner.borrow_target.is_some() && owner.remaining_uses > 0 {
+                    owner.remaining_uses -= 1;
+                    if owner.remaining_uses == 0 {
+                        release = owner.borrow_target.take();
+                    }
+                }
                 Ok(())
+            }
+        };
+
+        if let Some((target, mutable)) = release {
+            self.release_borrow_target(&target, mutable);
+        }
+        result
+    }
+
+    fn release_borrow_target(&mut self, target: &str, mutable: bool) {
+        for scope in self.borrows.iter_mut().rev() {
+            if let Some(index) = scope
+                .iter()
+                .rposition(|borrow| borrow.target == target && borrow.mutable == mutable)
+            {
+                let borrow = scope.remove(index);
+                self.release_borrow(&borrow);
+                return;
             }
         }
     }
@@ -1919,13 +1970,21 @@ impl Checker {
         };
 
         if mutable {
-            if owner.state != OwnerState::Available {
-                return Err(TypeError::new(
-                    format!("нельзя взять `&mut {}`", ident.name),
-                    span,
-                ));
+            match owner.state {
+                OwnerState::Available => owner.state = OwnerState::MutBorrowed,
+                OwnerState::Moved => {
+                    return Err(TypeError::new(
+                        format!("значение `{}` уже перемещено", ident.name),
+                        span,
+                    ));
+                }
+                _ => {
+                    return Err(TypeError::new(
+                        format!("нельзя взять `&mut {}`", ident.name),
+                        span,
+                    ));
+                }
             }
-            owner.state = OwnerState::MutBorrowed;
         } else {
             match owner.state {
                 OwnerState::Available => owner.state = OwnerState::Shared(1),
@@ -2451,8 +2510,13 @@ impl Checker {
         let mut last = Type::Unit;
         let mut error = None;
 
-        for stmt in &block.stmts {
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            let saved_tail = std::mem::replace(
+                &mut self.current_block_tail,
+                block.stmts[index + 1..].to_vec(),
+            );
             let result = self.infer_stmt(stmt);
+            self.current_block_tail = saved_tail;
             self.release_temporary_borrows();
             match result {
                 Ok(ty) => last = ty,
@@ -2497,6 +2561,25 @@ impl Checker {
                     self.generalize(&inferred)
                 };
                 self.insert_local(name.name.clone(), scheme);
+
+                if let Expr::Ref { mutable, expr, .. } = value {
+                    if let Expr::Ident(target) = expr.as_ref() {
+                        let (uses, unsafe_context) =
+                            count_uses_in_stmts(&self.current_block_tail, &name.name);
+                        let uses = if unsafe_context { usize::MAX } else { uses };
+                        if let Some(owner) = self.find_owner_mut(&name.name) {
+                            owner.borrow_target = Some((target.name.clone(), *mutable));
+                            owner.remaining_uses = uses;
+                        }
+                        if uses == 0 {
+                            self.release_borrow_target(&target.name, *mutable);
+                            if let Some(owner) = self.find_owner_mut(&name.name) {
+                                owner.borrow_target = None;
+                            }
+                        }
+                    }
+                }
+
                 Ok(Type::Unit)
             }
             Stmt::Assign { target, value, .. } => {
@@ -3489,6 +3572,197 @@ fn collect_impl_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::ImplDecl>
     }
 }
 
+fn count_uses_in_stmts(stmts: &[Stmt], name: &str) -> (usize, bool) {
+    let mut count = 0;
+    let mut unsafe_context = false;
+    for stmt in stmts {
+        let (stmt_count, stmt_unsafe) = count_uses_stmt(stmt, name, false);
+        count += stmt_count;
+        unsafe_context |= stmt_unsafe;
+    }
+    (count, unsafe_context)
+}
+
+fn count_uses_stmt(stmt: &Stmt, name: &str, in_loop: bool) -> (usize, bool) {
+    match stmt {
+        Stmt::Let { value, .. } => count_uses_expr(value, name, in_loop),
+        Stmt::Assign { target, value, .. } => {
+            let (mut count, mut unsafe_context) = count_uses_expr(value, name, in_loop);
+            let (target_count, target_unsafe) = count_uses_expr(target, name, in_loop);
+            count += target_count;
+            unsafe_context |= target_unsafe;
+            (count, unsafe_context)
+        }
+        Stmt::Expr(expr) => count_uses_expr(expr, name, in_loop),
+        Stmt::Return { value, .. } => value
+            .as_ref()
+            .map(|expr| count_uses_expr(expr, name, in_loop))
+            .unwrap_or((0, false)),
+        Stmt::Break { .. } | Stmt::Continue { .. } => (0, false),
+        Stmt::While { cond, body, .. } => {
+            let (mut count, mut unsafe_context) = count_uses_expr(cond, name, in_loop);
+            for stmt in &body.stmts {
+                let (body_count, body_unsafe) = count_uses_stmt(stmt, name, true);
+                count += body_count;
+                unsafe_context |= body_unsafe;
+            }
+            (count, unsafe_context)
+        }
+        Stmt::For { iterable, body, .. } => {
+            let (mut count, mut unsafe_context) = count_uses_expr(iterable, name, in_loop);
+            for stmt in &body.stmts {
+                let (body_count, body_unsafe) = count_uses_stmt(stmt, name, true);
+                count += body_count;
+                unsafe_context |= body_unsafe;
+            }
+            (count, unsafe_context)
+        }
+    }
+}
+
+fn count_uses_expr(expr: &Expr, name: &str, in_loop: bool) -> (usize, bool) {
+    match expr {
+        Expr::Ident(ident) => {
+            if ident.name == name {
+                (1, in_loop)
+            } else {
+                (0, false)
+            }
+        }
+        Expr::Path { segments, .. } => {
+            if segments.iter().any(|segment| segment.name == name) {
+                (1, in_loop)
+            } else {
+                (0, false)
+            }
+        }
+        Expr::List { items, .. } | Expr::Tuple { items, .. } => {
+            let mut count = 0;
+            let mut unsafe_context = false;
+            for item in items {
+                let (item_count, item_unsafe) = count_uses_expr(item, name, in_loop);
+                count += item_count;
+                unsafe_context |= item_unsafe;
+            }
+            (count, unsafe_context)
+        }
+        Expr::Record { fields, .. } => {
+            let mut count = 0;
+            let mut unsafe_context = false;
+            for (_, value) in fields {
+                let (value_count, value_unsafe) = count_uses_expr(value, name, in_loop);
+                count += value_count;
+                unsafe_context |= value_unsafe;
+            }
+            (count, unsafe_context)
+        }
+        Expr::Unary { expr, .. } | Expr::Question { expr, .. } | Expr::Ref { expr, .. } => {
+            count_uses_expr(expr, name, in_loop)
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            let (mut count, mut unsafe_context) = count_uses_expr(lhs, name, in_loop);
+            let (rhs_count, rhs_unsafe) = count_uses_expr(rhs, name, in_loop);
+            count += rhs_count;
+            unsafe_context |= rhs_unsafe;
+            (count, unsafe_context)
+        }
+        Expr::Pipeline { stages, .. } => {
+            let mut count = 0;
+            let mut unsafe_context = false;
+            for stage in stages {
+                let (stage_count, stage_unsafe) = count_uses_expr(stage, name, in_loop);
+                count += stage_count;
+                unsafe_context |= stage_unsafe;
+            }
+            (count, unsafe_context)
+        }
+        Expr::Call { callee, args, .. } => {
+            let (mut count, mut unsafe_context) = count_uses_expr(callee, name, in_loop);
+            for arg in args {
+                let (arg_count, arg_unsafe) = count_uses_expr(arg, name, in_loop);
+                count += arg_count;
+                unsafe_context |= arg_unsafe;
+            }
+            (count, unsafe_context)
+        }
+        Expr::Field { base, .. } => count_uses_expr(base, name, in_loop),
+        Expr::Index { base, index, .. } => {
+            let (mut count, mut unsafe_context) = count_uses_expr(base, name, in_loop);
+            let (index_count, index_unsafe) = count_uses_expr(index, name, in_loop);
+            count += index_count;
+            unsafe_context |= index_unsafe;
+            (count, unsafe_context)
+        }
+        Expr::Lambda { body, .. } => count_uses_expr(body, name, true),
+        Expr::If {
+            cond,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            let (mut count, mut unsafe_context) = count_uses_expr(cond, name, in_loop);
+            for stmt in &then_block.stmts {
+                let (body_count, body_unsafe) = count_uses_stmt(stmt, name, in_loop);
+                count += body_count;
+                unsafe_context |= body_unsafe;
+            }
+            if let Some(branch) = else_branch {
+                let (branch_count, branch_unsafe) = count_uses_expr(branch, name, in_loop);
+                count += branch_count;
+                unsafe_context |= branch_unsafe;
+            }
+            (count, unsafe_context)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            let (mut count, mut unsafe_context) = count_uses_expr(scrutinee, name, in_loop);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    let (guard_count, guard_unsafe) = count_uses_expr(guard, name, in_loop);
+                    count += guard_count;
+                    unsafe_context |= guard_unsafe;
+                }
+                let (body_count, body_unsafe) = count_uses_expr(&arm.body, name, in_loop);
+                count += body_count;
+                unsafe_context |= body_unsafe;
+            }
+            (count, unsafe_context)
+        }
+        Expr::Block(block) => {
+            let mut count = 0;
+            let mut unsafe_context = false;
+            for stmt in &block.stmts {
+                let (stmt_count, stmt_unsafe) = count_uses_stmt(stmt, name, in_loop);
+                count += stmt_count;
+                unsafe_context |= stmt_unsafe;
+            }
+            (count, unsafe_context)
+        }
+        Expr::SectionLeft { lhs, .. } => count_uses_expr(lhs, name, in_loop),
+        Expr::SectionRight { rhs, .. } => count_uses_expr(rhs, name, in_loop),
+        Expr::Quote { .. } => (0, false),
+        Expr::Await { expr, .. } => count_uses_expr(expr, name, in_loop),
+        Expr::Spawn { block, .. } => {
+            let mut count = 0;
+            let mut unsafe_context = false;
+            for stmt in &block.stmts {
+                let (stmt_count, stmt_unsafe) = count_uses_stmt(stmt, name, true);
+                count += stmt_count;
+                unsafe_context |= stmt_unsafe;
+            }
+            (count, unsafe_context)
+        }
+        Expr::Int { .. }
+        | Expr::Float { .. }
+        | Expr::Bool { .. }
+        | Expr::Str { .. }
+        | Expr::Char { .. }
+        | Expr::Bytes { .. }
+        | Expr::Unit { .. } => (0, false),
+    }
+}
+
 fn contains_ref(ty: &Type) -> bool {
     match ty {
         Type::Ref { .. } => true,
@@ -4124,6 +4398,57 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("перемещено"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_file_write() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let file = create(\"x\")\n\
+             \x20 write(&mut file, \"hello\")\n\
+             \x20 close(file)\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_write_after_close() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let file = create(\"x\")\n\
+             \x20 close(file)\n\
+             \x20 write(&mut file, \"hello\")\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("перемещено"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_nll_stored_borrow() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let r = &x\n\
+             \x20 println(*r)\n\
+             \x20 x := 2\n\
+             \x20 println(x)\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_borrow_used_after_mutation() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let r = &x\n\
+             \x20 x := 2\n\
+             \x20 println(*r)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("заимствовано"), "{error:?}");
     }
 
     #[test]
