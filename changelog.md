@@ -33,6 +33,10 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **00:07–00:10 — native nested ADT/records.** `ElemType::Adt`/`Record`,
+  вложенные конструкторы/поля, списки ADT; x86-64/ARM64. Зачем: native
+  был ограничен скалярными полями. Дало: вложенные ADT и записи;
+  `runs_native_nested_adt_and_records`.
 - **00:05–00:06 — native Bool/Char-интерполяция.** `pl_bool_to_str`,
   `pl_char_to_str`, `BoolToStr`/`CharToStr`; `{flag}`/`{ch}` (UTF-8).
   Зачем: базовые типы в логах. Дало: `true/false` и `é` на x86-64/ARM64.
@@ -44,7 +48,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–00:06 — проверка.** 229 тестов, clippy чист, все примеры,
+- **23:35–00:10 — проверка.** 230 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

@@ -2453,6 +2453,27 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_nested_adt_and_records() {
+        let elf = compile_src(
+            "type Inner = Val(Int) | Empty\n\
+             type Outer = Wrap(Inner) | Blank\n\
+             fn main() {\n\
+             \x20 let x = Wrap(Val(7))\n\
+             \x20 match x { Wrap(Val(n)) => println(n), _ => println(0) }\n\
+             \x20 let xs = [Val(1), Val(2)]\n\
+             \x20 for item in xs {\n\
+             \x20   match item { Val(n) => println(n), Empty => println(0) }\n\
+             \x20 }\n\
+             \x20 let rec = %{inner: %{value: 9}}\n\
+             \x20 println(rec.inner.value)\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n1\n2\n9\n");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
     fn runs_native_char() {
         let elf = compile_src(
             "fn classify(ch: Char) -> Str {\n\

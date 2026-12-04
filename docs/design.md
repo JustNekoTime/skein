@@ -1185,8 +1185,8 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - epoll-реактор, cancellation blocking I/O, blocking pool;
 - envp/auxv, TLS, сигналы;
 - полная SLG suspension;
-- native Float/Bytes, вложенные ADT, Float-интерполяция и format specs.
-- 229 тестов после M10a–f.2 (modules, Char, Str/Int/Bool/Char-интерполяция).
+- native Float/Bytes, Float-интерполяция и format specs.
+- 230 тестов после M10a–f.3 (modules, Char, интерполяция, nested ADT).
 
 ---
 
@@ -1388,7 +1388,8 @@ fn main() {
 - [x] **M10e:** native Char/UTF-8 и Str-интерполяция.
 - [x] **M10f.1:** native Int-интерполяция.
 - [x] **M10f.2:** native Bool/Char-интерполяция.
-- [ ] **M10f:** native async/stdlib, epoll, envp/TLS, SLG, Float-интерполяция.
+- [x] **M10f.3:** native nested ADT/records и списки ADT.
+- [ ] **M10f:** native async/stdlib, epoll, envp/TLS, SLG, native Float/Bytes, Float-интерполяция.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

@@ -19,6 +19,8 @@ pub enum ElemType {
     Bool,
     Str,
     Char,
+    Adt(AdtId),
+    Record(RecordId),
 }
 
 impl ElemType {
@@ -28,6 +30,8 @@ impl ElemType {
             ElemType::Bool => Type::Bool,
             ElemType::Str => Type::Str,
             ElemType::Char => Type::Char,
+            ElemType::Adt(id) => Type::Adt(id),
+            ElemType::Record(id) => Type::Record(id),
         }
     }
 
@@ -537,17 +541,7 @@ fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerErr
             let mut fields = Vec::new();
             for arg in args {
                 let ty = type_from_expr(arg, layouts)?;
-                let elem = match ty {
-                    Type::Int => ElemType::Int,
-                    Type::Bool => ElemType::Bool,
-                    Type::Str => ElemType::Str,
-                    other => {
-                        return Err(LowerError::new(
-                            format!("поле варианта типа {} пока не поддерживается", other.name()),
-                            arg.span(),
-                        ));
-                    }
-                };
+                let elem = elem_type_from(ty, arg.span())?;
                 fields.push(elem);
             }
             lowered.push(AdtVariant {
@@ -577,6 +571,24 @@ fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerErr
         }
     }
     Ok(())
+}
+
+fn elem_type_from(ty: Type, span: Span) -> Result<ElemType, LowerError> {
+    match ty {
+        Type::Int => Ok(ElemType::Int),
+        Type::Bool => Ok(ElemType::Bool),
+        Type::Str => Ok(ElemType::Str),
+        Type::Char => Ok(ElemType::Char),
+        Type::Adt(id) => Ok(ElemType::Adt(id)),
+        Type::Record(id) => Ok(ElemType::Record(id)),
+        other => Err(LowerError::new(
+            format!(
+                "значение типа {} пока не поддерживается здесь",
+                other.name()
+            ),
+            span,
+        )),
+    }
 }
 
 fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerError> {
@@ -619,20 +631,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
         TypeExpr::Tuple { items, .. } if items.is_empty() => Ok(Type::Unit),
         TypeExpr::List { inner, span } => {
             let elem = type_from_expr(inner, layouts)?;
-            let elem = match elem {
-                Type::Int => ElemType::Int,
-                Type::Bool => ElemType::Bool,
-                Type::Str => ElemType::Str,
-                other => {
-                    return Err(LowerError::new(
-                        format!(
-                            "нативный бэкенд M4b пока не поддерживает список из {}",
-                            other.name()
-                        ),
-                        *span,
-                    ));
-                }
-            };
+            let elem = elem_type_from(elem, *span)?;
             Ok(Type::List(elem))
         }
         TypeExpr::Record {
@@ -647,17 +646,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             let mut layout = Vec::new();
             for (name, ty) in fields {
                 let ty = type_from_expr(ty, layouts)?;
-                let elem = match ty {
-                    Type::Int => ElemType::Int,
-                    Type::Bool => ElemType::Bool,
-                    Type::Str => ElemType::Str,
-                    other => {
-                        return Err(LowerError::new(
-                            format!("поле записи типа {} пока не поддерживается", other.name()),
-                            name.span,
-                        ));
-                    }
-                };
+                let elem = elem_type_from(ty, name.span)?;
                 layout.push((name.name.clone(), elem));
             }
             let id = layouts.intern_record(layout);
@@ -1415,6 +1404,8 @@ impl<'a> FunctionLowerer<'a> {
             Type::Bool => Ok(ElemType::Bool),
             Type::Str => Ok(ElemType::Str),
             Type::Char => Ok(ElemType::Char),
+            Type::Adt(id) => Ok(ElemType::Adt(id)),
+            Type::Record(id) => Ok(ElemType::Record(id)),
             other => Err(LowerError::new(
                 format!(
                     "значение типа {} пока не поддерживается здесь",
@@ -2079,6 +2070,8 @@ impl<'a> FunctionLowerer<'a> {
             Type::Bool => ElemType::Bool,
             Type::Str => ElemType::Str,
             Type::Char => ElemType::Char,
+            Type::Adt(id) => ElemType::Adt(id),
+            Type::Record(id) => ElemType::Record(id),
             other => {
                 return Err(LowerError::new(
                     format!("список из {} пока не поддерживается", other.name()),

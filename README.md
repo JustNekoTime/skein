@@ -63,7 +63,7 @@ M10 добавляет module visibility для функций, типов, ти
 (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
 с UTF-8 и Str-интерполяцию
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 229 тестов; native async/stdlib,
+проверяет типы; `--no-check` отключает это. 230 тестов; native async/stdlib,
 полный epoll и envp/TLS остаются в M10f.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
@@ -480,4 +480,5 @@ crates/pl-parser/tests/
 - [x] M10e: native Char/UTF-8 и Str-интерполяция.
 - [x] M10f.1: native Int-интерполяция.
 - [x] M10f.2: native Bool/Char-интерполяция.
-- [ ] M10f: native async/stdlib, epoll, envp/TLS, SLG, Float-интерполяция.
+- [x] M10f.3: native nested ADT/records.
+- [ ] M10f: native async/stdlib, epoll, envp/TLS, SLG, native Float/Bytes, Float-интерполяция.
