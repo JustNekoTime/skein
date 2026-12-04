@@ -3,6 +3,33 @@
 Время указано локально (UTC+05). Записи добавляются по мере работы;
 в каждой — что изменено и зачем.
 
+## 2026-12-04 21:51 — M7: stdlib, калькулятор и ELF-патчер
+
+- **fs:** `read_file`/`write_file`/`read_file_bytes`/`write_file_bytes`/
+  `file_exists`.
+- **bytes:** аффинный `Bytes`, `bytes_len`/`bytes_get`/`bytes_slice`/
+  `bytes_concat`/`bytes_patch`/`bytes_to_str`/`str_bytes`,
+  `read_u32_le`/`write_u32_le`/`read_u64_le`/`write_u64_le`.
+- **elf:** `elf_is_valid`/`elf_section_exists`/`elf_section_offset`/
+  `elf_section_size`/`elf_section_addr`; только ELF64 little-endian,
+  все границы проверяются с checked-арифметикой.
+- **text:** `chars`/`trim`/`split`/`split_whitespace`/`starts_with`/
+  `ends_with`/`replace`/`slice`/`parse_int`/`parse_float`.
+- **fmt:** `fmt_hex`/`fmt_bin`/`fmt_fixed`.
+- Read-only stdlib-параметры стали `&Str`/`&Bytes`; type checker разрешает
+  временные ссылки на литералы и результаты вызовов.
+- Демо `examples/calculator.pl` (токенизатор + рекурсивный спуск)
+  и `examples/elf_patch.pl` (патч копии секции, исходник не меняется).
+- `pl run` выполняет интерпретатор в потоке со стеком 128 MiB, воркеры —
+  32 MiB; глубокая рекурсия теперь упирается в `MAX_CALL_DEPTH = 512`,
+  а не в segfault. Это важно для рекурсивного калькулятора.
+- 197 тестов, включая CLI-тесты `--threads` и запуск калькулятора;
+  README/design обновлены.
+
+**Зачем:** закрыть M7 практической stdlib и двумя acceptance-демо.
+Stdlib пока встроенный (интерпретатор), без модулей `pl-std`; native
+lowering fs/bytes/ELF/text/async остаётся на M8.
+
 ## 2026-12-04 21:26 — M6-polish: work-stealing, shared state, TCP
 
 - Пул воркеров переведён на per-worker deque + injector + stealing.

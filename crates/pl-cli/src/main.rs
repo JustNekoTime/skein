@@ -157,16 +157,29 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
         program_args = &program_args[2..];
     }
 
-    match pl_interp::run_with_threads(&program, program_args, threads) {
+    let program_args = program_args.to_vec();
+    match std::thread::Builder::new()
+        .name("pl-main".into())
+        .stack_size(128 * 1024 * 1024)
+        .spawn(move || {
+            pl_interp::run_with_threads(&program, &program_args, threads).map_err(|error| {
+                let exit_code = error.exit_code();
+                (error.message, exit_code)
+            })
+        })
+        .expect("spawn interpreter thread")
+        .join()
+        .expect("join interpreter thread")
+    {
         Ok(output) => {
             print!("{output}");
             ExitCode::SUCCESS
         }
-        Err(error) => {
-            if let Some(code) = error.exit_code() {
+        Err((message, exit_code)) => {
+            if let Some(code) = exit_code {
                 return ExitCode::from(code as u8);
             }
-            eprintln!("runtime error: {error}");
+            eprintln!("runtime error: {message}");
             ExitCode::FAILURE
         }
     }

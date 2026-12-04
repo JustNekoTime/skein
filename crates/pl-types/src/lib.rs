@@ -1300,7 +1300,14 @@ impl Checker {
             )
         });
         self.install_poly("chars", 0, |_, _| {
-            Type::Function(vec![Type::Str], Box::new(Type::List(Box::new(Type::Char))))
+            Type::Function(
+                vec![Type::Ref {
+                    mutable: false,
+                    lifetime: None,
+                    inner: Box::new(Type::Str),
+                }],
+                Box::new(Type::List(Box::new(Type::Char))),
+            )
         });
         self.install_poly("sleep", 0, |_, _| {
             Type::Function(vec![Type::Int(IntWidth::I64)], Box::new(Type::Unit))
@@ -1339,6 +1346,109 @@ impl Checker {
         self.install_poly("type_of", 1, |_, vars| {
             Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Str))
         });
+
+        let shared = |inner: Type| Type::Ref {
+            mutable: false,
+            lifetime: None,
+            inner: Box::new(inner),
+        };
+        let i64_ty = || Type::Int(IntWidth::I64);
+        let fixed: Vec<(&str, Vec<Type>, Type)> = vec![
+            ("read_file_bytes", vec![Type::Str], Type::Bytes),
+            ("write_file_bytes", vec![Type::Str, Type::Bytes], Type::Unit),
+            ("read_file", vec![Type::Str], Type::Str),
+            ("write_file", vec![Type::Str, Type::Str], Type::Unit),
+            ("file_exists", vec![Type::Str], Type::Bool),
+            ("bytes_len", vec![shared(Type::Bytes)], i64_ty()),
+            ("bytes_get", vec![shared(Type::Bytes), i64_ty()], i64_ty()),
+            (
+                "bytes_slice",
+                vec![shared(Type::Bytes), i64_ty(), i64_ty()],
+                Type::Bytes,
+            ),
+            (
+                "bytes_concat",
+                vec![shared(Type::Bytes), shared(Type::Bytes)],
+                Type::Bytes,
+            ),
+            (
+                "bytes_patch",
+                vec![shared(Type::Bytes), i64_ty(), Type::Bytes],
+                Type::Bytes,
+            ),
+            ("bytes_to_str", vec![shared(Type::Bytes)], Type::Str),
+            ("str_bytes", vec![Type::Str], Type::Bytes),
+            ("read_u32_le", vec![shared(Type::Bytes), i64_ty()], i64_ty()),
+            (
+                "write_u32_le",
+                vec![shared(Type::Bytes), i64_ty(), i64_ty()],
+                Type::Bytes,
+            ),
+            ("read_u64_le", vec![shared(Type::Bytes), i64_ty()], i64_ty()),
+            (
+                "write_u64_le",
+                vec![shared(Type::Bytes), i64_ty(), i64_ty()],
+                Type::Bytes,
+            ),
+            (
+                "elf_section_offset",
+                vec![shared(Type::Bytes), shared(Type::Str)],
+                i64_ty(),
+            ),
+            (
+                "elf_section_size",
+                vec![shared(Type::Bytes), shared(Type::Str)],
+                i64_ty(),
+            ),
+            (
+                "elf_section_addr",
+                vec![shared(Type::Bytes), shared(Type::Str)],
+                i64_ty(),
+            ),
+            ("elf_is_valid", vec![shared(Type::Bytes)], Type::Bool),
+            (
+                "elf_section_exists",
+                vec![shared(Type::Bytes), shared(Type::Str)],
+                Type::Bool,
+            ),
+            (
+                "split",
+                vec![shared(Type::Str), Type::Str],
+                Type::List(Box::new(Type::Str)),
+            ),
+            ("trim", vec![shared(Type::Str)], Type::Str),
+            (
+                "starts_with",
+                vec![shared(Type::Str), Type::Str],
+                Type::Bool,
+            ),
+            ("ends_with", vec![shared(Type::Str), Type::Str], Type::Bool),
+            (
+                "replace",
+                vec![shared(Type::Str), Type::Str, Type::Str],
+                Type::Str,
+            ),
+            (
+                "slice",
+                vec![shared(Type::Str), i64_ty(), i64_ty()],
+                Type::Str,
+            ),
+            ("parse_int", vec![shared(Type::Str)], i64_ty()),
+            ("parse_float", vec![shared(Type::Str)], Type::Float),
+            (
+                "split_whitespace",
+                vec![shared(Type::Str)],
+                Type::List(Box::new(Type::Str)),
+            ),
+            ("fmt_hex", vec![i64_ty()], Type::Str),
+            ("fmt_bin", vec![i64_ty()], Type::Str),
+            ("fmt_fixed", vec![Type::Float, i64_ty()], Type::Str),
+        ];
+        for (name, params, ret) in fixed {
+            self.install_poly(name, 0, |_, _| {
+                Type::Function(params.clone(), Box::new(ret.clone()))
+            });
+        }
 
         self.install_poly("open", 0, |_, _| {
             Type::Function(
@@ -2749,10 +2859,14 @@ impl Checker {
 
     fn infer_ref(&mut self, mutable: bool, expr: &Expr, span: Span) -> Result<Type, TypeError> {
         let Some((root, path)) = borrow_place(expr) else {
-            return Err(TypeError::new(
-                "заимствование поддерживается только для переменной, поля или индекса",
-                span,
-            ));
+            // Ссылка на временное значение: владелец не отслеживается, но
+            // runtime держит значение в Rc<RefCell<...>>, пока жива ссылка.
+            let inner = self.infer_expr(expr)?;
+            return Ok(Type::Ref {
+                mutable,
+                lifetime: None,
+                inner: Box::new(inner),
+            });
         };
         let inner = self.infer_place_type(expr)?;
 
@@ -5519,6 +5633,55 @@ mod tests {
                }
                println(recv(ch) + await t)
                }",
+        );
+    }
+
+    #[test]
+    fn checks_stdlib_bytes_text_and_fmt() {
+        expect_ok(
+            r#"fn main() {
+  let data = b"ABCD"
+  let patched = bytes_patch(&data, 1, b"xy")
+  println(bytes_len(&data) + bytes_get(&data, 0))
+  println(bytes_to_str(&patched))
+  println(bytes_to_str(&bytes_concat(&data, &b"!")))
+  println(fmt_hex(255) + " " + fmt_bin(5) + " " + fmt_fixed(2.5, 2))
+
+  let text = "  a,b  "
+  let trimmed = trim(&text)
+  let parts = split(&trimmed, ",")
+  println(trimmed)
+  println(len(parts))
+  println(starts_with(&text, "  a"))
+  println(ends_with(&text, "  "))
+  println(replace(&text, "a", "X"))
+  println(slice(&text, 2, 3))
+  println(parse_int(&" 42 "))
+  println(parse_float(&" 2.5 "))
+
+  write_file("/tmp/pl_m7_type_text.txt", "hello")
+  println(read_file("/tmp/pl_m7_type_text.txt"))
+  let bytes = str_bytes("payload")
+  write_file_bytes("/tmp/pl_m7_type_bytes.bin", bytes)
+  let readback = read_file_bytes("/tmp/pl_m7_type_bytes.bin")
+  println(file_exists("/tmp/pl_m7_type_bytes.bin"))
+  println(bytes_to_str(&bytes_slice(&readback, 0, 3)))
+}"#,
+        );
+    }
+
+    #[test]
+    fn checks_elf_helpers_and_temporary_borrows() {
+        expect_ok(
+            r#"fn main() {
+  let data = read_file_bytes("/proc/self/exe")
+  println(elf_is_valid(&data))
+  println(elf_section_exists(&data, &".text"))
+  println(elf_section_offset(&data, &".text"))
+  println(elf_section_size(&data, &".text"))
+  println(elf_section_addr(&data, &".text"))
+  println(bytes_to_str(&bytes_slice(&b"abcd", 1, 3)))
+}"#,
         );
     }
 

@@ -43,20 +43,24 @@ impl Executor {
             let injector = injector.clone();
             let shutdown = shutdown.clone();
             let all = queues.clone();
-            let handle = thread::spawn(move || {
-                loop {
-                    if shutdown.load(Ordering::Relaxed) {
-                        break;
+            let handle = thread::Builder::new()
+                .name(format!("pl-worker-{id}"))
+                .stack_size(32 * 1024 * 1024)
+                .spawn(move || {
+                    loop {
+                        if shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let job = pop_job(id, &worker_queue, &all, &injector);
+                        if let Some(job) = job {
+                            let _ = catch_unwind(AssertUnwindSafe(job));
+                            continue;
+                        }
+                        thread::yield_now();
+                        thread::sleep(Duration::from_micros(50));
                     }
-                    let job = pop_job(id, &worker_queue, &all, &injector);
-                    if let Some(job) = job {
-                        let _ = catch_unwind(AssertUnwindSafe(job));
-                        continue;
-                    }
-                    thread::yield_now();
-                    thread::sleep(Duration::from_micros(50));
-                }
-            });
+                })
+                .expect("spawn worker");
             workers.push(Worker {
                 queue,
                 handle: Some(handle),

@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M6-polish (work-stealing, shared state, TCP); M2e/M4/M5 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M7 (stdlib + демо); M2e/M4/M5/M6 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -43,15 +43,22 @@ M6a/M6b добавляет `spawn`/`await`, `async fn`, пул воркеров,
 Добавлены work-stealing пул (per-worker deque + steal), `Mutex`/`RwLock`/
 `Shared` (`mutex_get`/`mutex_set`/`mutex_update`, `rw_read`/`rw_write`,
 `shared_get`) и минимальный TCP API (`tcp_listen`/`tcp_accept`/
-`tcp_read`/`tcp_read_line`/`tcp_write`/`tcp_close`). 189 тестов;
-DWARF/backtrace и модульная видимость остаются в полировке.
+`tcp_read`/`tcp_read_line`/`tcp_write`/`tcp_close`).
+M7 добавляет stdlib интерпретатора: `read_file`/`write_file`/
+`read_file_bytes`/`write_file_bytes`, `Bytes` с `bytes_len`/`bytes_get`/
+`bytes_slice`/`bytes_concat`/`bytes_patch`, `read_u32_le`/`write_u32_le`/
+`read_u64_le`/`write_u64_le`, `elf_is_valid`/`elf_section_exists`/
+`elf_section_offset`/`elf_section_size`/`elf_section_addr`, text-функции
+(`trim`/`split`/`replace`/`slice`/`parse_int`/`parse_float`/...),
+`fmt_hex`/`fmt_bin`/`fmt_fixed` и демо `calculator.pl`/`elf_patch.pl`.
+197 тестов; DWARF/backtrace и модульная видимость остаются в полировке.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
 заимствование; async + multicore work-stealing с явными `Send`/`Sync`;
-логика с cut и табилизацией; `Task`/`spawn`/`await`, пул воркеров
-и `Chan[T]` уже работают. Work-stealing, `Mutex`/`RwLock`/`Shared`
-и сеть — в M6-polish/M7.
+логика с cut и табилизацией; `Task`/`spawn`/`await`, пул воркеров,
+`Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
+ELF/text/fmt уже работают. Дальше — M8: полировка, DWARF, native async.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Рабочее имя: PL (будет заменено)
@@ -167,6 +174,13 @@ pl run examples/shared_state.pl --threads 2
 pl run examples/network/echo_server.pl
 # клиент: nc 127.0.0.1 45678
 
+pl run examples/calculator.pl "2 + 3 * (4 - 1)"
+# 2 + 3 * (4 - 1)
+# 11
+
+pl run examples/elf_patch.pl
+# patched .comment at 0x... -> /tmp/pl_elf_patch_demo.elf
+
 pl build examples/native_hello.pl -o /tmp/pl-native-hello
 # build ok: /tmp/pl-native-hello
 pl build examples/native_arith.pl --release -o /tmp/pl-native-arith
@@ -269,6 +283,26 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Native async/Task ещё не кодогенерируется; всё работает в интерпретаторе.
 - `--threads N` задаёт число воркеров; по умолчанию — available_parallelism.
 
+## Ограничения M7
+
+- Stdlib реализован встроенными функциями интерпретатора, а не модулями
+  `pl-std`; namespaces и `use` всё ещё не имеют видимости.
+- `Bytes` — аффинный тип: читающие функции принимают `&Bytes`, а
+  преобразующие (`bytes_patch`, `write_u32_le`, ...) возвращают новый
+  `Bytes`; это копия, а не in-place мутация.
+- ELF-парсер поддерживает только ELF64 little-endian и таблицу секций;
+  program headers, релокации и запись in-place не реализованы.
+  `elf_patch.pl` пишет копию в `/tmp` и не запускает пропатченный файл.
+- `read_file`/`write_file` работают с UTF-8 `Str`; произвольные байты —
+  через `read_file_bytes`/`write_file_bytes`.
+- Калькулятор поддерживает целочисленные `+`, `-`, `*`, `/` и скобки
+  в одной строке; унарный минус, Float и приоритеты вне грамматики
+  не поддерживаются. Деление на ноль — `panic`.
+- `pl run` выполняет интерпретатор в потоке с увеличенным стеком
+  (128 MiB); глубокая рекурсия ограничена `MAX_CALL_DEPTH = 512` и
+  даёт диагностику «переполнение стека вызовов».
+- Native-бэкенд stdlib/ELF/bytes/text и async по-прежнему не lowering'ит.
+
 ## Структура
 
 ```text
@@ -276,8 +310,8 @@ crates/
   pl-lexer/    # токены, spans, лексер
   pl-ast/      # AST
   pl-parser/   # рекурсивный спуск, диагностики
-  pl-types/    # M2–M3h: HM, ADT, traits, records, move/linear/borrow/NLL
-  pl-interp/   # M1 tree-walking интерпретатор
+  pl-types/    # M2–M7: HM, ADT, traits, records, move/linear/borrow/NLL, stdlib
+  pl-interp/   # M1–M7 tree-walking интерпретатор, async, logic, stdlib
   pl-ir/       # M4a: core IR и lowering из AST
   pl-codegen/  # Cranelift, x86-64/ARM64 syscall-заглушки, ELF-линкер
   pl-cli/      # CLI: lex / parse / check / run / build
@@ -324,6 +358,8 @@ examples/
   async_parallel.pl
   async_channel.pl
   shared_state.pl
+  calculator.pl
+  elf_patch.pl
   network/echo_server.pl
 crates/pl-parser/tests/
   examples.rs  # все примеры обязаны парситься
@@ -365,3 +401,5 @@ crates/pl-parser/tests/
 - [x] M6b: `Chan[T]`/`send`/`recv` между задачами.
 - [x] M6-polish: work-stealing, `Mutex`/`RwLock`/`Shared`, TCP echo-сервер.
 - [ ] M6-runtime-polish: epoll/nonblocking, отмена, native async.
+- [x] M7: fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
+- [ ] M8: полировка, DWARF/backtrace, native async, релиз 0.1.

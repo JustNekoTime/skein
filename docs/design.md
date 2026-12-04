@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.32 (черновик)
+**Версия:** 0.33 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -875,7 +875,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.32 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6).
+- [x] Дизайн-док v0.33 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1067,8 +1067,8 @@ AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
 **M4 завершён.** Acceptance выполнен на x86-64 и ARM64: hello,
 арифметика, списки, строки; ELF статический, есть LOAD-сегменты,
 section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
-сигналы отложены в позднюю полировку; M2e, M5 и практическая часть M6
-закрыты, дальше — M6-polish и M7.
+сигналы отложены в позднюю полировку; M2e, M5, M6 и M7 закрыты,
+дальше — M8 (полировка, DWARF/backtrace, native async, релиз 0.1).
 
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
   `readelf` показывает корректные LOAD-сегменты и entry point.
@@ -1106,11 +1106,25 @@ section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
 - 189 тестов; примеры `async_tasks.pl`, `async_parallel.pl`,
   `async_channel.pl`, `shared_state.pl`, `network/echo_server.pl`.
 
-### M7 — Stdlib и демо
+### M7 — Stdlib и демо (готово в интерпретаторе)
 
-- `fs`, `bytes`, `elf`, `text`, `fmt`.
-- Демо: патчер ELF-секции; калькулятор-парсер.
-- Acceptance: безопасный патч файла, тесты, документация.
+- **fs:** `read_file`/`write_file`/`read_file_bytes`/`write_file_bytes`/
+  `file_exists`.
+- **bytes:** `Bytes`, `bytes_len`/`bytes_get`/`bytes_slice`/`bytes_concat`/
+  `bytes_patch`/`bytes_to_str`/`str_bytes`, `read_u32_le`/`write_u32_le`/
+  `read_u64_le`/`write_u64_le`.
+- **elf:** `elf_is_valid`/`elf_section_exists`/`elf_section_offset`/
+  `elf_section_size`/`elf_section_addr` для ELF64 little-endian.
+- **text:** `chars`/`trim`/`split`/`split_whitespace`/`starts_with`/
+  `ends_with`/`replace`/`slice`/`parse_int`/`parse_float`.
+- **fmt:** `fmt_hex`/`fmt_bin`/`fmt_fixed`.
+- Демо: `examples/calculator.pl` (рекурсивный спуск по `[Char]`) и
+  `examples/elf_patch.pl` (bounds-checked патч копии секции).
+- Type checker: аффинный `Bytes`, read-only параметры `&Str`/`&Bytes`,
+  временные ссылки на литералы и результаты вызовов.
+- 197 тестов; документированные ограничения — только интерпретатор,
+  нет in-place/mmap, ELF64 little-endian и таблица секций.
+- Acceptance: безопасный патч файла, калькулятор, тесты, документация.
 
 ### M8 — Полировка
 
@@ -1192,28 +1206,37 @@ fn main() {
 ### 11.5 Патчинг ELF
 
 ```text
-fn main(args: [Str]) -> Result[(), Error] {
-  let path = args.require(1)?
-  let file = fs::open_rw(path)?
-  let map = file.map_mut()?          # linear MappedFile
-  let off = elf::section_offset(&map, ".text")?
+fn patch_section(
+  data: &Bytes,
+  out: Str,
+  section: &Str,
+  offset: Int,
+  replacement: Bytes,
+) -> Bool {
+  if not elf_is_valid(data) { return false }
+  if offset < 0 { return false }
 
-  patch_u32(&mut map, off, 0xDEADBEEF)?
-  flush(map)?                        # потребляет линейное значение
-  Ok(())
+  let size = elf_section_size(data, section)
+  if offset + bytes_len(&replacement) > size { return false }
+
+  let start = elf_section_offset(data, section)
+  write_file_bytes(out, bytes_patch(data, start + offset, replacement))
+  true
 }
 ```
+
+Патчится копия файла: исходный ELF не меняется, границы секции
+проверяются до записи. Program headers и релокации пока не трогаются.
 
 ### 11.6 Async
 
 ```text
-fn main() -> Result[(), Error] {
+fn main() {
   let t = spawn {
-    sleep(1s)
+    sleep(1000)
     println("tick")
   }
   await t
-  Ok(())
 }
 ```
 
@@ -1295,8 +1318,10 @@ fn main() -> Result[(), Error] {
 - [x] **M6b:** Chan/Mutex/RwLock/Shared между задачами.
 - [x] **M6-polish:** work-stealing, TCP echo-сервер.
 - [ ] **M6-runtime-polish:** epoll/nonblocking, отмена, native async.
+- [x] **M7:** fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
+- [ ] **M8:** полировка, DWARF/backtrace, native async, релиз 0.1.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
-- [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
-  work-stealing и реактор — спецификация до реализации M6.
+- [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
+  work-stealing и реактор — спецификация и реализация M6.
 - [ ] **Линкер:** формат object-файлов Cranelift, таблицы символов,
   поддерживаемые релокации, layout сегментов.

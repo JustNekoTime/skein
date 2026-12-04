@@ -1465,6 +1465,299 @@ impl Interpreter {
                     ))),
                 }
             }
+            Builtin::ReadFileBytes => {
+                expect_arity(name, &args, 1)?;
+                let path = expect_str(&args.remove(0), name)?;
+                let data = fs::read(&path)
+                    .map_err(|error| RuntimeError::new(format!("read_file_bytes: {error}")))?;
+                Ok(Value::Bytes(data))
+            }
+            Builtin::WriteFileBytes => {
+                expect_arity(name, &args, 2)?;
+                let path = expect_str(&args.remove(0), name)?;
+                let data = args.remove(0);
+                with_bytes(&data, name, |bytes| {
+                    fs::write(&path, bytes)
+                        .map_err(|error| RuntimeError::new(format!("write_file_bytes: {error}")))?;
+                    Ok(Value::Unit)
+                })
+            }
+            Builtin::ReadFile => {
+                expect_arity(name, &args, 1)?;
+                let path = expect_str(&args.remove(0), name)?;
+                let text = fs::read_to_string(&path)
+                    .map_err(|error| RuntimeError::new(format!("read_file: {error}")))?;
+                Ok(Value::Str(text))
+            }
+            Builtin::WriteFile => {
+                expect_arity(name, &args, 2)?;
+                let path = expect_str(&args.remove(0), name)?;
+                let data = expect_str(&args.remove(0), name)?;
+                fs::write(&path, data)
+                    .map_err(|error| RuntimeError::new(format!("write_file: {error}")))?;
+                Ok(Value::Unit)
+            }
+            Builtin::FileExists => {
+                expect_arity(name, &args, 1)?;
+                let path = expect_str(&args.remove(0), name)?;
+                Ok(Value::Bool(std::path::Path::new(&path).exists()))
+            }
+            Builtin::BytesLen => {
+                expect_arity(name, &args, 1)?;
+                let data = args.remove(0);
+                with_bytes(&data, name, |bytes| Ok(Value::Int(bytes.len() as i64)))
+            }
+            Builtin::BytesGet => {
+                expect_arity(name, &args, 2)?;
+                let data = args.remove(0);
+                let index = expect_int(&args.remove(0), name)?;
+                with_bytes(&data, name, |bytes| {
+                    let index = usize::try_from(index)
+                        .map_err(|_| RuntimeError::new("`bytes_get`: индекс за границей"))?;
+                    let value = bytes
+                        .get(index)
+                        .copied()
+                        .ok_or_else(|| RuntimeError::new("`bytes_get`: индекс за границей"))?;
+                    Ok(Value::Int(i64::from(value)))
+                })
+            }
+            Builtin::BytesSlice => {
+                expect_arity(name, &args, 3)?;
+                let data = args.remove(0);
+                let start = expect_int(&args.remove(0), name)?;
+                let end = expect_int(&args.remove(0), name)?;
+                with_bytes(&data, name, |bytes| {
+                    let start = usize::try_from(start)
+                        .map_err(|_| RuntimeError::new("`bytes_slice`: start < 0"))?;
+                    let end = usize::try_from(end)
+                        .map_err(|_| RuntimeError::new("`bytes_slice`: end < 0"))?;
+                    if start > end || end > bytes.len() {
+                        return Err(RuntimeError::new("`bytes_slice`: границы вне Bytes"));
+                    }
+                    Ok(Value::Bytes(bytes[start..end].to_vec()))
+                })
+            }
+            Builtin::BytesConcat => {
+                expect_arity(name, &args, 2)?;
+                let left = args.remove(0);
+                let right = args.remove(0);
+                with_bytes(&left, name, |left| {
+                    with_bytes(&right, name, |right| {
+                        let mut bytes = Vec::with_capacity(left.len() + right.len());
+                        bytes.extend_from_slice(left);
+                        bytes.extend_from_slice(right);
+                        Ok(Value::Bytes(bytes))
+                    })
+                })
+            }
+            Builtin::BytesPatch => {
+                expect_arity(name, &args, 3)?;
+                let data = args.remove(0);
+                let offset = expect_int(&args.remove(0), name)?;
+                let replacement = args.remove(0);
+                with_bytes(&data, name, |data| {
+                    with_bytes(&replacement, name, |replacement| {
+                        let offset = usize::try_from(offset)
+                            .map_err(|_| RuntimeError::new("`bytes_patch`: offset < 0"))?;
+                        let end = offset
+                            .checked_add(replacement.len())
+                            .filter(|end| *end <= data.len())
+                            .ok_or_else(|| RuntimeError::new("`bytes_patch`: замена вне Bytes"))?;
+                        let mut out = data.to_vec();
+                        out[offset..end].copy_from_slice(replacement);
+                        Ok(Value::Bytes(out))
+                    })
+                })
+            }
+            Builtin::BytesToStr => {
+                expect_arity(name, &args, 1)?;
+                let data = args.remove(0);
+                with_bytes(&data, name, |bytes| {
+                    String::from_utf8(bytes.to_vec())
+                        .map(Value::Str)
+                        .map_err(|_| RuntimeError::new("`bytes_to_str`: невалидный UTF-8"))
+                })
+            }
+            Builtin::StrBytes => {
+                expect_arity(name, &args, 1)?;
+                let text = expect_str(&args.remove(0), name)?;
+                Ok(Value::Bytes(text.into_bytes()))
+            }
+            Builtin::ReadU32Le | Builtin::ReadU64Le => {
+                expect_arity(name, &args, 2)?;
+                let data = args.remove(0);
+                let offset = expect_int(&args.remove(0), name)?;
+                let width = if builtin == Builtin::ReadU32Le { 4 } else { 8 };
+                with_bytes(&data, name, |bytes| {
+                    let offset = usize::try_from(offset)
+                        .map_err(|_| RuntimeError::new(format!("`{name}`: offset < 0")))?;
+                    let end = offset
+                        .checked_add(width)
+                        .filter(|end| *end <= bytes.len())
+                        .ok_or_else(|| {
+                            RuntimeError::new(format!("`{name}`: offset за границей"))
+                        })?;
+                    let mut raw = [0u8; 8];
+                    raw[..width].copy_from_slice(&bytes[offset..end]);
+                    Ok(Value::Int(i64::from_le_bytes(raw)))
+                })
+            }
+            Builtin::WriteU32Le | Builtin::WriteU64Le => {
+                expect_arity(name, &args, 3)?;
+                let data = args.remove(0);
+                let offset = expect_int(&args.remove(0), name)?;
+                let value = expect_int(&args.remove(0), name)?;
+                let width = if builtin == Builtin::WriteU32Le { 4 } else { 8 };
+                with_bytes(&data, name, |bytes| {
+                    let offset = usize::try_from(offset)
+                        .map_err(|_| RuntimeError::new(format!("`{name}`: offset < 0")))?;
+                    let end = offset
+                        .checked_add(width)
+                        .filter(|end| *end <= bytes.len())
+                        .ok_or_else(|| {
+                            RuntimeError::new(format!("`{name}`: offset за границей"))
+                        })?;
+                    let mut out = bytes.to_vec();
+                    let raw = (value as u64).to_le_bytes();
+                    out[offset..end].copy_from_slice(&raw[..width]);
+                    Ok(Value::Bytes(out))
+                })
+            }
+            Builtin::ElfSectionOffset | Builtin::ElfSectionSize | Builtin::ElfSectionAddr => {
+                expect_arity(name, &args, 2)?;
+                let data = args.remove(0);
+                let section = expect_str(&args.remove(0), name)?;
+                with_bytes(&data, name, |bytes| {
+                    let (offset, size, addr) = elf_section_info(bytes, &section, name)?;
+                    Ok(Value::Int(match builtin {
+                        Builtin::ElfSectionOffset => offset as i64,
+                        Builtin::ElfSectionSize => size as i64,
+                        _ => addr as i64,
+                    }))
+                })
+            }
+            Builtin::ElfIsValid => {
+                expect_arity(name, &args, 1)?;
+                let data = args.remove(0);
+                with_bytes(&data, name, |bytes| {
+                    Ok(Value::Bool(elf_section_info(bytes, ".text", name).is_ok()))
+                })
+            }
+            Builtin::ElfSectionExists => {
+                expect_arity(name, &args, 2)?;
+                let data = args.remove(0);
+                let section = expect_str(&args.remove(0), name)?;
+                with_bytes(&data, name, |bytes| {
+                    Ok(Value::Bool(elf_section_info(bytes, &section, name).is_ok()))
+                })
+            }
+            Builtin::TextSplit => {
+                expect_arity(name, &args, 2)?;
+                let text = expect_str(&args.remove(0), name)?;
+                let separator = expect_str(&args.remove(0), name)?;
+                let parts: Vec<Value> = if separator.is_empty() {
+                    text.chars().map(|ch| Value::Str(ch.to_string())).collect()
+                } else {
+                    text.split(&separator)
+                        .map(|part| Value::Str(part.to_string()))
+                        .collect()
+                };
+                Ok(Value::List(parts))
+            }
+            Builtin::SplitWhitespace => {
+                expect_arity(name, &args, 1)?;
+                let text = expect_str(&args.remove(0), name)?;
+                Ok(Value::List(
+                    text.split_whitespace()
+                        .map(|part| Value::Str(part.to_string()))
+                        .collect(),
+                ))
+            }
+            Builtin::TextTrim => {
+                expect_arity(name, &args, 1)?;
+                let text = expect_str(&args.remove(0), name)?;
+                Ok(Value::Str(text.trim().to_string()))
+            }
+            Builtin::StartsWith | Builtin::EndsWith => {
+                expect_arity(name, &args, 2)?;
+                let text = expect_str(&args.remove(0), name)?;
+                let pattern = expect_str(&args.remove(0), name)?;
+                let matches = if builtin == Builtin::StartsWith {
+                    text.starts_with(&pattern)
+                } else {
+                    text.ends_with(&pattern)
+                };
+                Ok(Value::Bool(matches))
+            }
+            Builtin::TextReplace => {
+                expect_arity(name, &args, 3)?;
+                let text = expect_str(&args.remove(0), name)?;
+                let from = expect_str(&args.remove(0), name)?;
+                let to = expect_str(&args.remove(0), name)?;
+                Ok(Value::Str(text.replace(&from, &to)))
+            }
+            Builtin::TextSlice => {
+                expect_arity(name, &args, 3)?;
+                let text = expect_str(&args.remove(0), name)?;
+                let start = expect_int(&args.remove(0), name)?;
+                let end = expect_int(&args.remove(0), name)?;
+                let start =
+                    usize::try_from(start).map_err(|_| RuntimeError::new("`slice`: start < 0"))?;
+                let end =
+                    usize::try_from(end).map_err(|_| RuntimeError::new("`slice`: end < 0"))?;
+                if start > end
+                    || end > text.len()
+                    || !text.is_char_boundary(start)
+                    || !text.is_char_boundary(end)
+                {
+                    return Err(RuntimeError::new("`slice`: границы вне UTF-8"));
+                }
+                Ok(Value::Str(text[start..end].to_string()))
+            }
+            Builtin::ParseInt | Builtin::ParseFloat => {
+                expect_arity(name, &args, 1)?;
+                let text = expect_str(&args.remove(0), name)?;
+                if builtin == Builtin::ParseInt {
+                    text.trim()
+                        .parse::<i64>()
+                        .map(Value::Int)
+                        .map_err(|_| RuntimeError::new(format!("`{name}`: не число `{text}`")))
+                } else {
+                    text.trim()
+                        .parse::<f64>()
+                        .map(Value::Float)
+                        .map_err(|_| RuntimeError::new(format!("`{name}`: не число `{text}`")))
+                }
+            }
+            Builtin::FmtHex => {
+                expect_arity(name, &args, 1)?;
+                let value = expect_int(&args.remove(0), name)?;
+                Ok(Value::Str(format!("0x{:x}", value as u64)))
+            }
+            Builtin::FmtBin => {
+                expect_arity(name, &args, 1)?;
+                let value = expect_int(&args.remove(0), name)?;
+                Ok(Value::Str(format!("0b{:b}", value as u64)))
+            }
+            Builtin::FmtFixed => {
+                expect_arity(name, &args, 2)?;
+                let value = args.remove(0);
+                let digits = expect_int(&args.remove(0), name)?;
+                let precision = digits.clamp(0, 20) as usize;
+                let number = match value {
+                    Value::Float(value) => value,
+                    Value::Int(value) => value as f64,
+                    other => {
+                        return Err(RuntimeError::new(format!(
+                            "`fmt_fixed` ожидает Float, получено {other}"
+                        )));
+                    }
+                };
+                Ok(Value::Str(format!(
+                    "{number:.precision$}",
+                    precision = precision
+                )))
+            }
             Builtin::Sleep => {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
@@ -1717,12 +2010,7 @@ impl Interpreter {
             }
             Builtin::Chars => {
                 expect_arity(name, &args, 1)?;
-                let value = args.remove(0);
-                let Value::Str(text) = value else {
-                    return Err(RuntimeError::new(format!(
-                        "`chars` ожидает Str, получено {value}"
-                    )));
-                };
+                let text = expect_str(&args.remove(0), name)?;
                 Ok(Value::List(text.chars().map(Value::Char).collect()))
             }
             Builtin::Open => {
@@ -2793,6 +3081,39 @@ enum Builtin {
     TcpWrite,
     TcpLocalAddr,
     TcpClose,
+    ReadFileBytes,
+    WriteFileBytes,
+    ReadFile,
+    WriteFile,
+    FileExists,
+    BytesLen,
+    BytesGet,
+    BytesSlice,
+    BytesConcat,
+    BytesPatch,
+    BytesToStr,
+    StrBytes,
+    ReadU32Le,
+    WriteU32Le,
+    ReadU64Le,
+    WriteU64Le,
+    ElfSectionOffset,
+    ElfSectionSize,
+    ElfSectionAddr,
+    ElfIsValid,
+    ElfSectionExists,
+    TextSplit,
+    TextTrim,
+    StartsWith,
+    EndsWith,
+    TextReplace,
+    TextSlice,
+    ParseInt,
+    ParseFloat,
+    SplitWhitespace,
+    FmtHex,
+    FmtBin,
+    FmtFixed,
     Map,
     Where,
     Fold,
@@ -2865,6 +3186,39 @@ impl Builtin {
             Builtin::TcpWrite => "tcp_write",
             Builtin::TcpLocalAddr => "tcp_local_addr",
             Builtin::TcpClose => "tcp_close",
+            Builtin::ReadFileBytes => "read_file_bytes",
+            Builtin::WriteFileBytes => "write_file_bytes",
+            Builtin::ReadFile => "read_file",
+            Builtin::WriteFile => "write_file",
+            Builtin::FileExists => "file_exists",
+            Builtin::BytesLen => "bytes_len",
+            Builtin::BytesGet => "bytes_get",
+            Builtin::BytesSlice => "bytes_slice",
+            Builtin::BytesConcat => "bytes_concat",
+            Builtin::BytesPatch => "bytes_patch",
+            Builtin::BytesToStr => "bytes_to_str",
+            Builtin::StrBytes => "str_bytes",
+            Builtin::ReadU32Le => "read_u32_le",
+            Builtin::WriteU32Le => "write_u32_le",
+            Builtin::ReadU64Le => "read_u64_le",
+            Builtin::WriteU64Le => "write_u64_le",
+            Builtin::ElfSectionOffset => "elf_section_offset",
+            Builtin::ElfSectionSize => "elf_section_size",
+            Builtin::ElfSectionAddr => "elf_section_addr",
+            Builtin::ElfIsValid => "elf_is_valid",
+            Builtin::ElfSectionExists => "elf_section_exists",
+            Builtin::TextSplit => "split",
+            Builtin::TextTrim => "trim",
+            Builtin::StartsWith => "starts_with",
+            Builtin::EndsWith => "ends_with",
+            Builtin::TextReplace => "replace",
+            Builtin::TextSlice => "slice",
+            Builtin::ParseInt => "parse_int",
+            Builtin::ParseFloat => "parse_float",
+            Builtin::SplitWhitespace => "split_whitespace",
+            Builtin::FmtHex => "fmt_hex",
+            Builtin::FmtBin => "fmt_bin",
+            Builtin::FmtFixed => "fmt_fixed",
             Builtin::Map => "map",
             Builtin::Where => "where",
             Builtin::Fold => "fold",
@@ -2974,6 +3328,39 @@ impl Builtin {
             | Builtin::TcpLocalAddr
             | Builtin::TcpClose => 1,
             Builtin::TcpWrite => 2,
+            Builtin::ReadFileBytes
+            | Builtin::ReadFile
+            | Builtin::FileExists
+            | Builtin::BytesLen
+            | Builtin::BytesToStr
+            | Builtin::StrBytes
+            | Builtin::ElfIsValid
+            | Builtin::TextTrim
+            | Builtin::ParseInt
+            | Builtin::ParseFloat
+            | Builtin::SplitWhitespace
+            | Builtin::FmtHex
+            | Builtin::FmtBin => 1,
+            Builtin::WriteFileBytes
+            | Builtin::WriteFile
+            | Builtin::BytesGet
+            | Builtin::BytesConcat
+            | Builtin::ReadU32Le
+            | Builtin::ReadU64Le
+            | Builtin::ElfSectionOffset
+            | Builtin::ElfSectionSize
+            | Builtin::ElfSectionAddr
+            | Builtin::ElfSectionExists
+            | Builtin::TextSplit
+            | Builtin::StartsWith
+            | Builtin::EndsWith
+            | Builtin::FmtFixed => 2,
+            Builtin::BytesSlice
+            | Builtin::BytesPatch
+            | Builtin::WriteU32Le
+            | Builtin::WriteU64Le
+            | Builtin::TextReplace
+            | Builtin::TextSlice => 3,
         }
     }
 }
@@ -3003,6 +3390,39 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("tcp_write", Builtin::TcpWrite),
     ("tcp_local_addr", Builtin::TcpLocalAddr),
     ("tcp_close", Builtin::TcpClose),
+    ("read_file_bytes", Builtin::ReadFileBytes),
+    ("write_file_bytes", Builtin::WriteFileBytes),
+    ("read_file", Builtin::ReadFile),
+    ("write_file", Builtin::WriteFile),
+    ("file_exists", Builtin::FileExists),
+    ("bytes_len", Builtin::BytesLen),
+    ("bytes_get", Builtin::BytesGet),
+    ("bytes_slice", Builtin::BytesSlice),
+    ("bytes_concat", Builtin::BytesConcat),
+    ("bytes_patch", Builtin::BytesPatch),
+    ("bytes_to_str", Builtin::BytesToStr),
+    ("str_bytes", Builtin::StrBytes),
+    ("read_u32_le", Builtin::ReadU32Le),
+    ("write_u32_le", Builtin::WriteU32Le),
+    ("read_u64_le", Builtin::ReadU64Le),
+    ("write_u64_le", Builtin::WriteU64Le),
+    ("elf_section_offset", Builtin::ElfSectionOffset),
+    ("elf_section_size", Builtin::ElfSectionSize),
+    ("elf_section_addr", Builtin::ElfSectionAddr),
+    ("elf_is_valid", Builtin::ElfIsValid),
+    ("elf_section_exists", Builtin::ElfSectionExists),
+    ("split", Builtin::TextSplit),
+    ("trim", Builtin::TextTrim),
+    ("starts_with", Builtin::StartsWith),
+    ("ends_with", Builtin::EndsWith),
+    ("replace", Builtin::TextReplace),
+    ("slice", Builtin::TextSlice),
+    ("parse_int", Builtin::ParseInt),
+    ("parse_float", Builtin::ParseFloat),
+    ("split_whitespace", Builtin::SplitWhitespace),
+    ("fmt_hex", Builtin::FmtHex),
+    ("fmt_bin", Builtin::FmtBin),
+    ("fmt_fixed", Builtin::FmtFixed),
     ("map", Builtin::Map),
     ("where", Builtin::Where),
     ("filter", Builtin::Where),
@@ -3086,6 +3506,164 @@ fn logic_term_to_value(term: &LogicTerm) -> Result<Value, RuntimeError> {
                 .collect::<Result<Vec<_>, RuntimeError>>()?,
         )),
     }
+}
+
+fn expect_str(value: &Value, name: &str) -> Result<String, RuntimeError> {
+    match value {
+        Value::Str(text) => Ok(text.clone()),
+        Value::Ref { cell, .. } => match &*cell.borrow() {
+            Value::Str(text) => Ok(text.clone()),
+            other => Err(RuntimeError::new(format!(
+                "`{name}` ожидает Str, получено {other}"
+            ))),
+        },
+        other => Err(RuntimeError::new(format!(
+            "`{name}` ожидает Str, получено {other}"
+        ))),
+    }
+}
+
+fn expect_int(value: &Value, name: &str) -> Result<i64, RuntimeError> {
+    match value {
+        Value::Int(value) => Ok(*value),
+        Value::Ref { cell, .. } => match &*cell.borrow() {
+            Value::Int(value) => Ok(*value),
+            other => Err(RuntimeError::new(format!(
+                "`{name}` ожидает Int, получено {other}"
+            ))),
+        },
+        other => Err(RuntimeError::new(format!(
+            "`{name}` ожидает Int, получено {other}"
+        ))),
+    }
+}
+
+fn with_bytes<T>(
+    value: &Value,
+    name: &str,
+    f: impl FnOnce(&[u8]) -> Result<T, RuntimeError>,
+) -> Result<T, RuntimeError> {
+    match value {
+        Value::Bytes(bytes) => f(bytes),
+        Value::Ref { cell, .. } => {
+            let borrowed = cell.borrow();
+            match &*borrowed {
+                Value::Bytes(bytes) => f(bytes),
+                other => Err(RuntimeError::new(format!(
+                    "`{name}` ожидает Bytes, получено {other}"
+                ))),
+            }
+        }
+        other => Err(RuntimeError::new(format!(
+            "`{name}` ожидает Bytes, получено {other}"
+        ))),
+    }
+}
+
+fn elf_section_info(
+    data: &[u8],
+    name: &str,
+    context: &str,
+) -> Result<(usize, usize, u64), RuntimeError> {
+    if data.len() < 64 || &data[..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 {
+        return Err(RuntimeError::new(format!(
+            "{context}: невалидный ELF64 файл"
+        )));
+    }
+    let shoff = read_u64_raw(data, 0x28)? as usize;
+    let shentsize = read_u16_raw(data, 0x3a)? as usize;
+    let shnum = read_u16_raw(data, 0x3c)? as usize;
+    let shstrndx = read_u16_raw(data, 0x3e)? as usize;
+    if shentsize < 64 || shnum == 0 || shstrndx >= shnum {
+        return Err(RuntimeError::new(format!(
+            "{context}: некорректная таблица секций"
+        )));
+    }
+    let table_size = shnum
+        .checked_mul(shentsize)
+        .ok_or_else(|| RuntimeError::new(format!("{context}: размер таблицы секций")))?;
+    shoff
+        .checked_add(table_size)
+        .filter(|end| *end <= data.len())
+        .ok_or_else(|| RuntimeError::new(format!("{context}: таблица секций вне файла")))?;
+    let shstr = shoff
+        .checked_add(
+            shstrndx
+                .checked_mul(shentsize)
+                .ok_or_else(|| RuntimeError::new(format!("{context}: shstrndx")))?,
+        )
+        .ok_or_else(|| RuntimeError::new(format!("{context}: shstrndx")))?;
+    let shstr_offset = read_u64_raw(data, shstr + 0x18)? as usize;
+    let shstr_size = read_u64_raw(data, shstr + 0x20)? as usize;
+    let shstr_end = shstr_offset
+        .checked_add(shstr_size)
+        .filter(|end| *end <= data.len())
+        .ok_or_else(|| RuntimeError::new(format!("{context}: shstrtab вне файла")))?;
+    for index in 0..shnum {
+        let header = shoff + index * shentsize;
+        let name_offset = read_u32_raw(data, header)? as usize;
+        if name_offset >= shstr_size {
+            continue;
+        }
+        let start = shstr_offset + name_offset;
+        let end = data[start..shstr_end]
+            .iter()
+            .position(|byte| *byte == 0)
+            .map(|length| start + length)
+            .unwrap_or(shstr_end);
+        let section_name = std::str::from_utf8(&data[start..end]).unwrap_or("");
+        if section_name == name {
+            let offset = read_u64_raw(data, header + 0x18)? as usize;
+            let size = read_u64_raw(data, header + 0x20)? as usize;
+            let addr = read_u64_raw(data, header + 0x10)?;
+            offset
+                .checked_add(size)
+                .filter(|end| *end <= data.len())
+                .ok_or_else(|| {
+                    RuntimeError::new(format!("{context}: секция `{name}` вне файла"))
+                })?;
+            return Ok((offset, size, addr));
+        }
+    }
+    Err(RuntimeError::new(format!(
+        "{context}: секция `{name}` не найдена"
+    )))
+}
+
+fn read_u16_raw(data: &[u8], offset: usize) -> Result<u16, RuntimeError> {
+    let end = offset
+        .checked_add(2)
+        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?;
+    let bytes: [u8; 2] = data
+        .get(offset..end)
+        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?
+        .try_into()
+        .expect("slice length");
+    Ok(u16::from_le_bytes(bytes))
+}
+
+fn read_u32_raw(data: &[u8], offset: usize) -> Result<u32, RuntimeError> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?;
+    let bytes: [u8; 4] = data
+        .get(offset..end)
+        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?
+        .try_into()
+        .expect("slice length");
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn read_u64_raw(data: &[u8], offset: usize) -> Result<u64, RuntimeError> {
+    let end = offset
+        .checked_add(8)
+        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?;
+    let bytes: [u8; 8] = data
+        .get(offset..end)
+        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?
+        .try_into()
+        .expect("slice length");
+    Ok(u64::from_le_bytes(bytes))
 }
 
 fn flow_value(flow: Flow) -> Result<Value, RuntimeError> {
@@ -3733,6 +4311,115 @@ mod tests {
             "42
 "
         );
+    }
+
+    #[test]
+    fn runs_bytes_text_and_fmt() {
+        let output = run_src(
+            r#"fn main() {
+  let data = b"ABCD"
+  println(bytes_len(&data))
+  println(bytes_get(&data, 1))
+  let patched = bytes_patch(&data, 1, b"xy")
+  println(bytes_to_str(&patched))
+  let wide = write_u32_le(&data, 0, 0x44434241)
+  println(bytes_to_str(&wide))
+  println(bytes_to_str(&bytes_concat(&data, &b"!")))
+
+  let text = "  a,b  "
+  let trimmed = trim(&text)
+  let parts = split(&trimmed, ",")
+  println(trimmed)
+  println(len(parts))
+  println(starts_with(&text, "  a"))
+  println(ends_with(&text, "  "))
+  println(replace(&text, "a", "X"))
+  println(slice(&text, 2, 3))
+  println(parse_int(&" 42 "))
+  println(parse_float(&" 2.5 "))
+  println(fmt_hex(255))
+  println(fmt_bin(5))
+  println(fmt_fixed(2.5, 2))
+}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "4\n66\nAxyD\nABCD\nABCD!\na,b\n2\ntrue\ntrue\n  X,b  \na\n42\n2.5\n0xff\n0b101\n2.50\n"
+        );
+    }
+
+    #[test]
+    fn runs_file_stdlib_roundtrip() {
+        let base = std::env::temp_dir().join(format!("pl_m7_fs_{}", std::process::id()));
+        let text_path = base.with_extension("txt");
+        let bytes_path = base.with_extension("bin");
+        let text_path_src = text_path.display().to_string();
+        let bytes_path_src = bytes_path.display().to_string();
+        let source = format!(
+            r#"fn main() {{
+  write_file("{text_path_src}", "hello")
+  println(read_file("{text_path_src}"))
+  println(file_exists("{text_path_src}"))
+  let data = str_bytes("payload")
+  write_file_bytes("{bytes_path_src}", data)
+  let readback = read_file_bytes("{bytes_path_src}")
+  println(bytes_to_str(&readback))
+  println(bytes_len(&readback))
+}}"#
+        );
+        let output = run_src(&source).unwrap();
+        assert_eq!(output, "hello\ntrue\npayload\n7\n");
+        let _ = std::fs::remove_file(text_path);
+        let _ = std::fs::remove_file(bytes_path);
+    }
+
+    #[test]
+    fn runs_elf_section_patch() {
+        let input = std::env::current_exe()
+            .expect("current exe")
+            .display()
+            .to_string();
+        let output_path = std::env::temp_dir()
+            .join(format!("pl_m7_elf_{}.elf", std::process::id()))
+            .display()
+            .to_string();
+        let source = format!(
+            r#"fn main() {{
+  let data = read_file_bytes("{input}")
+  assert(elf_is_valid(&data))
+  assert(elf_section_exists(&data, ".text"))
+  let offset = elf_section_offset(&data, ".text")
+  let size = elf_section_size(&data, ".text")
+  assert(size > 2)
+  let patched = bytes_patch(&data, offset, b"PL")
+  write_file_bytes("{output_path}", patched)
+  let check = read_file_bytes("{output_path}")
+  assert(eq(bytes_slice(&check, offset, offset + 2), b"PL"))
+  println(bytes_get(&check, offset))
+}}"#
+        );
+        let output = run_src(&source).unwrap();
+        assert_eq!(output, "80\n");
+        let _ = std::fs::remove_file(output_path);
+    }
+
+    #[test]
+    fn runs_calculator_example() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/calculator.pl");
+        let source = std::fs::read_to_string(path).expect("calculator example");
+        let output = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let program = parse_source(&source).expect("parse calculator");
+                run(&program, &["2 + 3 * (4 - 1)".to_string()]).map_err(|error| error.message)
+            })
+            .expect("calculator thread")
+            .join()
+            .expect("calculator thread")
+            .unwrap();
+        assert_eq!(output, "2 + 3 * (4 - 1)\n11\n");
     }
 
     #[test]
