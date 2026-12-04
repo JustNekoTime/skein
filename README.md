@@ -87,6 +87,13 @@ pl check examples/file_stream.pl
 pl check examples/borrow_nested.pl
 # main: () -> ()
 
+pl check examples/borrow_dynamic.pl
+# main: () -> ()
+
+pl check examples/linear_loop.pl
+# consume: (Linear<%{id: u64}>) -> u64
+# main: () -> ()
+
 pl check examples/file_write_modes.pl
 # main: () -> ()
 ```
@@ -151,6 +158,8 @@ examples/
   file_write_modes.pl
   borrow_split.pl
   borrow_nested.pl
+  borrow_dynamic.pl
+  linear_loop.pl
   nll.pl
 crates/pl-parser/tests/
   examples.rs  # все примеры обязаны парситься

@@ -979,7 +979,7 @@ pl repl
   `while true { ...; break }`; списки linear-значений.
 - File: `write` перезаписывает с текущей позиции, `append` и `truncate`;
   проверки границ UTF-8 при перезаписи.
-- 143 теста; пример `file_write_modes.pl`.
+- 143 теста; примеры `borrow_dynamic.pl`, `linear_loop.pl`, `file_write_modes.pl`.
 - Остаточное: замыкания с linear и произвольный control-flow.
 
 ### M4 — Нативный код
