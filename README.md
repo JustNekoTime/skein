@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f.12 (modules, cancellable TCP/epoll, DWARF, native Float/Char/Bytes/fs/env/TLS/signals/async/text/interpolation/format specs); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f.13 (modules, epoll reactor/cancellable TCP, DWARF, native Float/Char/Bytes/fs/env/TLS/signals/async/text/interpolation/format specs); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -63,7 +63,7 @@ M10 добавляет module visibility для функций, типов, ти
 (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
 с UTF-8 и Str-интерполяцию
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 246 тестов; native stdlib/logic, настоящий параллельный async и постоянный epoll reactor-loop остаются в M10f.
+проверяет типы; `--no-check` отключает это. 247 тестов; native stdlib/logic, параллельный async и blocking pool остаются в M10f.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — M10f: native stdlib/logic, параллельный async, постоянный epoll reactor-loop и SLG-suspension.
+Дальше — M10f: native stdlib/logic, параллельный async, blocking pool и SLG-suspension.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -309,7 +309,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - `Task` линейный: handle нужно `await`-ить; задача без await — ошибка.
 - `Mutex`/`RwLock` API упрощён: `get`/`set`/`update`, без guard-объектов;
   `Shared` неизменяемый.
-- `tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write` прерываются `cancel` через epoll-wait; постоянного reactor-loop и eventfd пока нет.
+- `tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write` прерываются `cancel` через постоянный epoll reactor с eventfd.
 - Native async снижен последовательно (`spawn`/`await`/`async fn`);
   настоящего параллелизма в native пока нет.
 - `--threads N` задаёт число воркеров; по умолчанию — available_parallelism.
@@ -346,7 +346,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Модульная видимость (`mod`/`use`/`pub`) всё ещё не enforced.
 - Native ELF/text-remainder и логика не lowering'ятся; Bytes, fs,
   последовательный async и базовый text уже есть.
-- TCP: nonblocking-примитивы (M10b) и epoll-wait с проверкой `cancel` (M10f.8); постоянного reactor-loop нет.
+- TCP: nonblocking-примитивы (M10b) и общий epoll reactor с eventfd (M10f.13); blocking pool нет.
 
 ## Ограничения M9
 
@@ -363,10 +363,10 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 - Модульная видимость enforced для функций, типов, типажей и вариантов;
   методы типажей остаются глобальными именами.
-- `cancel` прерывает blocking TCP через epoll-wait; fs-операции не
-  прерываются.
-- `tcp_accept_opt`/`tcp_read_opt` — nonblocking-примитивы; epoll-wait
-  используется в blocking-вариантах, постоянного reactor-loop нет.
+- `cancel` прерывает blocking TCP через epoll reactor/eventfd;
+  fs-операции не прерываются.
+- `tcp_accept_opt`/`tcp_read_opt` — nonblocking-примитивы; общий
+  epoll reactor используется в blocking-вариантах; blocking pool нет.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
 - Native stdlib/logic, настоящий параллельный async, blocking pool и
@@ -475,7 +475,7 @@ crates/pl-parser/tests/
 - [x] M6-polish: work-stealing, `Mutex`/`RwLock`/`Shared`, TCP echo-сервер.
 - [x] M6-runtime-polish: nonblocking TCP и отмена задач (M10b).
 - [x] M10b/M10f.8: nonblocking TCP, epoll-wait и отмена blocking TCP.
-- [ ] M6-runtime-polish: постоянный epoll reactor-loop, параллельный native async, blocking pool.
+- [ ] M6-runtime-polish: параллельный native async, blocking pool.
 - [x] M7: fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
 - [x] M8: release-polish — symtab, backtrace, диагностики, `pl --version`.
 - [x] M9: native backtrace через shadow stack, source-имена кадров.
@@ -496,4 +496,5 @@ crates/pl-parser/tests/
 - [x] M10f.10: стратификация таблиц и отложенная негация.
 - [x] M10f.11: native последовательный async, sleep/cancel, assert/fmt.
 - [x] M10f.12: native text builtins (`trim`/`starts_with`/`ends_with`/`parse_int`).
+- [x] M10f.13: постоянный epoll reactor с eventfd.
 - [ ] M10f: native logic/ELF/text-remainder, параллельный async, blocking pool, SLG-suspension.

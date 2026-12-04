@@ -33,6 +33,11 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **00:58–01:00 — постоянный epoll reactor и eventfd-отмена.**
+  `Reactor` с одним epoll-fd на Executor, `CancelHandle` с eventfd;
+  `cancel` будит `tcp_accept`/`tcp_read` сразу, а не через 50 мс.
+  Зачем: настоящий reactor и быстрая отмена. Дало: тест
+  `cancels_blocking_tcp_accept` (<2 с). Ограничение: blocking pool нет.
 - **00:51–00:58 — стратификация таблиц, native async и text.**
   негативные зависимости table-отношений разносят по stratum'ам,
   негативный цикл отвергается; native `spawn`/`await`/`async fn`
@@ -88,7 +93,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–00:58 — проверка.** 246 тестов, clippy чист, все примеры,
+- **23:35–01:00 — проверка.** 247 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

@@ -25,6 +25,7 @@ pub struct Executor {
     injector: Arc<Mutex<VecDeque<Job>>>,
     shutdown: Arc<AtomicBool>,
     next: AtomicUsize,
+    pub(crate) reactor: Arc<crate::Reactor>,
 }
 
 impl Executor {
@@ -72,6 +73,7 @@ impl Executor {
             injector,
             shutdown,
             next: AtomicUsize::new(0),
+            reactor: Arc::new(crate::Reactor::new().expect("epoll_create1")),
         }
     }
 

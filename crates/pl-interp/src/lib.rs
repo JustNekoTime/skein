@@ -132,6 +132,139 @@ pub fn run_with_threads(
     }
 }
 
+pub(crate) struct Reactor {
+    epoll: RawFd,
+}
+
+impl Reactor {
+    pub(crate) fn new() -> std::io::Result<Self> {
+        let epoll = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+        if epoll < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self { epoll })
+    }
+
+    pub(crate) fn wait(
+        &self,
+        fd: RawFd,
+        events: u32,
+        cancel: Option<&CancelHandle>,
+    ) -> Result<(), RuntimeError> {
+        if cancel.is_some_and(CancelHandle::is_cancelled) {
+            return Err(RuntimeError::new("задача отменена"));
+        }
+        let mut target = libc::epoll_event { events, u64: 1 };
+        if unsafe { libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_ADD, fd, &mut target) } < 0 {
+            return Err(RuntimeError::new(format!(
+                "epoll_ctl: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let cancel_fd = cancel.map(|cancel| cancel.event);
+        if let Some(cancel_fd) = cancel_fd {
+            let mut event = libc::epoll_event {
+                events: libc::EPOLLIN as u32,
+                u64: 2,
+            };
+            if unsafe { libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_ADD, cancel_fd, &mut event) }
+                < 0
+            {
+                unsafe {
+                    libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut());
+                }
+                return Err(RuntimeError::new(format!(
+                    "epoll_ctl(cancel): {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+        let result = loop {
+            if cancel.is_some_and(CancelHandle::is_cancelled) {
+                break Err(RuntimeError::new("задача отменена"));
+            }
+            let mut ready = libc::epoll_event { events: 0, u64: 0 };
+            let count = unsafe { libc::epoll_wait(self.epoll, &mut ready, 1, 50) };
+            if count > 0 {
+                if ready.u64 == 2 || cancel.is_some_and(CancelHandle::is_cancelled) {
+                    break Err(RuntimeError::new("задача отменена"));
+                }
+                break Ok(());
+            }
+            if count == 0 {
+                continue;
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break Err(RuntimeError::new(format!("epoll_wait: {error}")));
+        };
+        unsafe {
+            libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut());
+            if let Some(cancel_fd) = cancel_fd {
+                libc::epoll_ctl(
+                    self.epoll,
+                    libc::EPOLL_CTL_DEL,
+                    cancel_fd,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+        result
+    }
+}
+
+impl Drop for Reactor {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.epoll);
+        }
+    }
+}
+
+pub(crate) struct CancelHandle {
+    flag: AtomicBool,
+    event: RawFd,
+}
+
+impl CancelHandle {
+    pub(crate) fn new() -> std::io::Result<Self> {
+        let event = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if event < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
+            flag: AtomicBool::new(false),
+            event,
+        })
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.flag.store(true, AtomicOrdering::Relaxed);
+        let value = 1u64;
+        unsafe {
+            libc::write(
+                self.event,
+                &value as *const u64 as *const libc::c_void,
+                std::mem::size_of::<u64>(),
+            );
+        }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.flag.load(AtomicOrdering::Relaxed)
+    }
+}
+
+impl Drop for CancelHandle {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.event);
+        }
+    }
+}
+
 pub struct Interpreter {
     pub output: String,
     global: Env,
@@ -143,7 +276,8 @@ pub struct Interpreter {
     logic: LogicProgram,
     program: Option<Program>,
     executor: Arc<Executor>,
-    cancel: Option<Arc<AtomicBool>>,
+    reactor: Arc<Reactor>,
+    cancel: Option<Arc<CancelHandle>>,
 }
 
 impl Default for Interpreter {
@@ -192,6 +326,7 @@ impl Interpreter {
             default_methods: HashMap::new(),
             logic: LogicProgram::default(),
             program: None,
+            reactor: executor.reactor.clone(),
             executor,
             cancel: None,
         }
@@ -1024,7 +1159,7 @@ impl Interpreter {
         let captures = env.sendable_captures();
         let block = block.clone();
         let executor = self.executor.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(CancelHandle::new().expect("eventfd"));
         let child_cancel = cancel.clone();
         let handle = self.executor.spawn(move || {
             let mut interpreter = Interpreter::with_executor(executor);
@@ -1085,7 +1220,7 @@ impl Interpreter {
             send_args.push((name, SendValue::from_value(&value)?));
         }
         let executor = self.executor.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(CancelHandle::new().expect("eventfd"));
         let child_cancel = cancel.clone();
         let handle = self.executor.spawn(move || {
             let mut interpreter = Interpreter::with_executor(executor);
@@ -1127,7 +1262,7 @@ impl Interpreter {
         if self
             .cancel
             .as_ref()
-            .is_some_and(|cancel| cancel.load(AtomicOrdering::Relaxed))
+            .is_some_and(|cancel| cancel.is_cancelled())
         {
             Err(RuntimeError::new("задача отменена"))
         } else {
@@ -1136,7 +1271,7 @@ impl Interpreter {
     }
 
     fn wait_fd(&self, fd: RawFd, events: u32) -> Result<(), RuntimeError> {
-        wait_fd_cancellable(fd, events, self.cancel.as_ref())
+        self.reactor.wait(fd, events, self.cancel.as_deref())
     }
 
     fn call_value(&mut self, callee: Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
@@ -1341,7 +1476,7 @@ impl Interpreter {
                 let Value::Task(task) = value else {
                     return Err(RuntimeError::new("`cancel` ожидает Task"));
                 };
-                task.cancel.store(true, AtomicOrdering::Relaxed);
+                task.cancel.cancel();
                 let handle = task.handle.borrow_mut().take();
                 if let Some(handle) = handle {
                     let _ = handle.join();
@@ -2923,7 +3058,7 @@ struct ChanShared {
 
 struct TaskState {
     handle: RefCell<Option<TaskHandle<TaskOutcome>>>,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<CancelHandle>,
 }
 
 struct TaskOutcome {
@@ -4413,49 +4548,6 @@ fn fd_is_nonblocking(fd: RawFd) -> bool {
     flags >= 0 && flags & libc::O_NONBLOCK != 0
 }
 
-fn wait_fd_cancellable(
-    fd: RawFd,
-    events: u32,
-    cancel: Option<&Arc<AtomicBool>>,
-) -> Result<(), RuntimeError> {
-    let epoll = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
-    if epoll < 0 {
-        return Err(RuntimeError::new(format!(
-            "epoll_create1: {}",
-            std::io::Error::last_os_error()
-        )));
-    }
-    let mut event = libc::epoll_event {
-        events,
-        u64: fd as u64,
-    };
-    if unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd, &mut event) } < 0 {
-        let error = std::io::Error::last_os_error();
-        unsafe { libc::close(epoll) };
-        return Err(RuntimeError::new(format!("epoll_ctl: {error}")));
-    }
-    let result = loop {
-        if cancel.is_some_and(|cancel| cancel.load(AtomicOrdering::Relaxed)) {
-            break Err(RuntimeError::new("задача отменена"));
-        }
-        let mut ready = libc::epoll_event { events: 0, u64: 0 };
-        let count = unsafe { libc::epoll_wait(epoll, &mut ready, 1, 50) };
-        if count > 0 {
-            break Ok(());
-        }
-        if count == 0 {
-            continue;
-        }
-        let error = std::io::Error::last_os_error();
-        if error.kind() == std::io::ErrorKind::Interrupted {
-            continue;
-        }
-        break Err(RuntimeError::new(format!("epoll_wait: {error}")));
-    };
-    unsafe { libc::close(epoll) };
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4653,7 +4745,10 @@ mod tests {
         use std::os::unix::net::UnixStream;
         let (mut left, mut right) = UnixStream::pair().expect("pair");
         right.write_all(b"x").expect("write");
-        wait_fd_cancellable(left.as_raw_fd(), libc::EPOLLIN as u32, None).expect("ready");
+        let reactor = Reactor::new().expect("reactor");
+        reactor
+            .wait(left.as_raw_fd(), libc::EPOLLIN as u32, None)
+            .expect("ready");
         let mut byte = [0u8; 1];
         left.read_exact(&mut byte).expect("read");
         assert_eq!(byte, [b'x']);
@@ -4664,18 +4759,48 @@ mod tests {
         use std::os::unix::net::UnixStream;
         use std::time::{Duration, Instant};
         let (left, _right) = UnixStream::pair().expect("pair");
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(CancelHandle::new().expect("eventfd"));
         let flag = cancel.clone();
         let setter = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
-            flag.store(true, AtomicOrdering::Relaxed);
+            flag.cancel();
         });
+        let reactor = Reactor::new().expect("reactor");
         let started = Instant::now();
-        let error =
-            wait_fd_cancellable(left.as_raw_fd(), libc::EPOLLIN as u32, Some(&cancel)).unwrap_err();
-        assert!(started.elapsed() < Duration::from_secs(2));
+        let error = reactor
+            .wait(
+                left.as_raw_fd(),
+                libc::EPOLLIN as u32,
+                Some(cancel.as_ref()),
+            )
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_millis(500));
         assert!(error.message.contains("отменена"), "{error:?}");
         setter.join().expect("setter");
+    }
+
+    #[test]
+    fn cancels_blocking_tcp_accept() {
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        let output = run_src(
+            r#"fn main() {
+  let worker = spawn {
+    let listener = tcp_listen("127.0.0.1:0")
+    tcp_accept(listener)
+  }
+  sleep(50)
+  cancel(worker)
+  println("cancelled")
+}"#,
+        )
+        .unwrap();
+        assert_eq!(output, "cancelled\n");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

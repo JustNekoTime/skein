@@ -67,9 +67,9 @@ cargo build --release -p pl-cli
   методы типажей остаются глобальными именами.
 - `pl run` работает через интерпретатор; `pl build` — нативный путь.
 - Native-интерполяция поддерживает Int-format specs, но не Float-format specs.
-- `cancel` прерывает blocking TCP через epoll-wait, но не fs.
+- `cancel` прерывает blocking TCP через epoll reactor, но не fs.
 - envp/auxv/TLS и фатальные сигналы есть; auxv/TLS не выведены в stdlib.
-- TCP: есть nonblocking-примитивы, cooperative cancel, epoll-wait
-  и отмена blocking TCP; постоянного reactor-loop нет.
+- TCP: есть nonblocking-примитивы, cooperative cancel, общий epoll
+  reactor с eventfd и отмена blocking TCP; blocking pool нет.
 - stdlib реализован встроенными функциями, без пакетов/namespace.
 - Глубина вызовов интерпретатора ограничена `MAX_CALL_DEPTH = 512`.
