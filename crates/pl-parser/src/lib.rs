@@ -240,6 +240,52 @@ impl Parser {
         Ok(params)
     }
 
+    fn parse_type_params_only(&mut self) -> Result<Vec<TypeParam>, ParseError> {
+        let mut type_params = Vec::new();
+        self.skip_newlines();
+        if self.eat(&TokenKind::LBracket).is_none() {
+            return Ok(type_params);
+        }
+        self.skip_newlines();
+        if !self.check(&TokenKind::RBracket) {
+            loop {
+                let param_name = self.expect_ident("параметр типа")?;
+                let mut bounds = Vec::new();
+                if self.eat(&TokenKind::Colon).is_some() {
+                    loop {
+                        self.skip_newlines();
+                        bounds.push(self.expect_ident("trait в границе типа")?);
+                        self.skip_newlines();
+                        if self.eat(&TokenKind::Plus).is_none() {
+                            break;
+                        }
+                    }
+                }
+                let span = param_name.span.join(
+                    bounds
+                        .last()
+                        .map(|bound| bound.span)
+                        .unwrap_or(param_name.span),
+                );
+                type_params.push(TypeParam {
+                    name: param_name,
+                    bounds,
+                    span,
+                });
+                self.skip_newlines();
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+                self.skip_newlines();
+                if self.check(&TokenKind::RBracket) {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RBracket, "`]` после параметров типа")?;
+        Ok(type_params)
+    }
+
     fn parse_fn(&mut self, start: usize, is_pub: bool, is_async: bool) -> Result<Item, ParseError> {
         self.expect(&TokenKind::Fn, "`fn`")?;
         let name = self.expect_ident("имя функции")?;
@@ -414,15 +460,25 @@ impl Parser {
             } else {
                 None
             };
-            let end = ret
+            let saved = self.pos;
+            self.skip_newlines();
+            let body = if self.check(&TokenKind::LBrace) {
+                Some(self.parse_block()?)
+            } else {
+                self.pos = saved;
+                None
+            };
+            let end = body
                 .as_ref()
-                .map(|ty| ty.span().end)
+                .map(|body| body.span.end)
+                .or_else(|| ret.as_ref().map(|ty| ty.span().end))
                 .or_else(|| method_params.last().map(|param| param.span.end))
                 .unwrap_or(method_name.span.end);
             methods.push(TraitMethodDecl {
                 name: method_name,
                 params: method_params,
                 ret,
+                body,
                 span: Span::new(method_start, end),
             });
 
@@ -445,6 +501,7 @@ impl Parser {
 
     fn parse_impl(&mut self, start: usize) -> Result<Item, ParseError> {
         self.expect(&TokenKind::Impl, "`impl`")?;
+        let type_params = self.parse_type_params_only()?;
         let trait_name = self.expect_ident("имя типажа в `impl`")?;
 
         self.expect(&TokenKind::LBracket, "`[` после имени типажа")?;
@@ -493,6 +550,7 @@ impl Parser {
 
         let close = self.expect(&TokenKind::RBrace, "`}` в конце impl")?;
         Ok(Item::Impl(ImplDecl {
+            type_params,
             trait_name,
             trait_args,
             methods,

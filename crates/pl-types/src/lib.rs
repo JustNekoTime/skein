@@ -260,6 +260,8 @@ impl std::error::Error for TypeError {}
 #[derive(Debug, Clone)]
 pub struct CheckOutput {
     pub functions: Vec<(String, String)>,
+    /// Стек-эффекты функций в форме `(..a Inputs -- ..a Output)`.
+    pub effects: Vec<(String, String)>,
 }
 
 pub fn check(program: &Program) -> Result<CheckOutput, TypeError> {
@@ -314,12 +316,15 @@ struct TraitMethodDef {
     name: String,
     params: Vec<Type>,
     ret: Type,
+    has_default: bool,
 }
 
 #[derive(Clone)]
 struct ImplDef {
     trait_name: String,
     ty: Type,
+    type_vars: Vec<TypeVar>,
+    bounds: Vec<(usize, Vec<String>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -454,57 +459,64 @@ impl Checker {
     }
 
     fn output(&self) -> CheckOutput {
-        let functions = self
-            .functions
-            .iter()
-            .map(|function| {
-                let names: HashMap<TypeVar, String> = function
-                    .type_vars
-                    .iter()
-                    .zip(function.decl.type_params.iter())
-                    .map(|(var, param)| (*var, param.name.name.clone()))
-                    .collect();
-                let params = function
-                    .params
-                    .iter()
-                    .map(|ty| self.display_type(&self.resolve(ty), &names))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let ret = self.display_type(&self.resolve(&function.ret), &names);
-                let mut generic_parts = function
-                    .decl
-                    .lifetimes
-                    .iter()
-                    .map(|lifetime| format!("'{lifetime}"))
-                    .collect::<Vec<_>>();
-                generic_parts.extend(function.decl.type_params.iter().map(|param| {
-                    if param.bounds.is_empty() {
-                        param.name.name.clone()
-                    } else {
-                        format!(
-                            "{}: {}",
-                            param.name.name,
-                            param
-                                .bounds
-                                .iter()
-                                .map(|bound| bound.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(" + ")
-                        )
-                    }
-                }));
-                let generics = if generic_parts.is_empty() {
-                    String::new()
+        let mut functions = Vec::new();
+        let mut effects = Vec::new();
+        for function in &self.functions {
+            let names: HashMap<TypeVar, String> = function
+                .type_vars
+                .iter()
+                .zip(function.decl.type_params.iter())
+                .map(|(var, param)| (*var, param.name.name.clone()))
+                .collect();
+            let rendered_params = function
+                .params
+                .iter()
+                .map(|ty| self.display_type(&self.resolve(ty), &names))
+                .collect::<Vec<_>>();
+            let params = rendered_params.join(", ");
+            let ret = self.display_type(&self.resolve(&function.ret), &names);
+            let mut generic_parts = function
+                .decl
+                .lifetimes
+                .iter()
+                .map(|lifetime| format!("'{lifetime}"))
+                .collect::<Vec<_>>();
+            generic_parts.extend(function.decl.type_params.iter().map(|param| {
+                if param.bounds.is_empty() {
+                    param.name.name.clone()
                 } else {
-                    format!("[{}]", generic_parts.join(", "))
-                };
-                (
-                    function.name.clone(),
-                    format!("{generics}({params}) -> {ret}"),
-                )
-            })
-            .collect();
-        CheckOutput { functions }
+                    format!(
+                        "{}: {}",
+                        param.name.name,
+                        param
+                            .bounds
+                            .iter()
+                            .map(|bound| bound.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" + ")
+                    )
+                }
+            }));
+            let generics = if generic_parts.is_empty() {
+                String::new()
+            } else {
+                format!("[{}]", generic_parts.join(", "))
+            };
+            functions.push((
+                function.name.clone(),
+                format!("{generics}({params}) -> {ret}"),
+            ));
+            let inputs = rendered_params.join(" ");
+            effects.push((
+                function.name.clone(),
+                if inputs.is_empty() {
+                    format!("(..a -- ..a {ret})")
+                } else {
+                    format!("(..a {inputs} -- ..a {ret})")
+                },
+            ));
+        }
+        CheckOutput { functions, effects }
     }
 
     fn display_type(&self, ty: &Type, names: &HashMap<TypeVar, String>) -> String {
@@ -1046,12 +1058,13 @@ impl Checker {
                 Box::new(Type::Var(vars[1])),
             )
         });
-        self.install_poly("sum", 0, |_, _| {
+        self.install_poly("sum", 1, |_, vars| {
             Type::Function(
-                vec![Type::List(Box::new(Type::Int(IntWidth::I64)))],
-                Box::new(Type::Int(IntWidth::I64)),
+                vec![Type::List(Box::new(Type::Var(vars[0])))],
+                Box::new(Type::Var(vars[0])),
             )
         });
+        self.set_bounds("sum", vec![(0, vec!["Sum"])]);
         self.install_poly("odd", 0, |_, _| {
             Type::Function(vec![Type::Int(IntWidth::I64)], Box::new(Type::Bool))
         });
@@ -1076,12 +1089,14 @@ impl Checker {
         if let Some(str_scheme) = self.globals.get("str").cloned() {
             self.globals.insert("show".into(), str_scheme);
         }
-        self.install_poly("int", 0, |_, _| {
-            Type::Function(vec![Type::Str], Box::new(Type::Int(IntWidth::I64)))
+        self.install_poly("int", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Int(IntWidth::I64)))
         });
-        self.install_poly("float", 0, |_, _| {
-            Type::Function(vec![Type::Int(IntWidth::I64)], Box::new(Type::Float))
+        self.set_bounds("int", vec![(0, vec!["ToInt"])]);
+        self.install_poly("float", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Float))
         });
+        self.set_bounds("float", vec![(0, vec!["ToFloat"])]);
         self.install_poly("head", 1, |_, vars| {
             Type::Function(
                 vec![Type::List(Box::new(Type::Var(vars[0])))],
@@ -1154,12 +1169,10 @@ impl Checker {
                 Box::new(Type::Var(vars[0])),
             )
         });
-        self.install_poly("abs", 0, |_, _| {
-            Type::Function(
-                vec![Type::Int(IntWidth::I64)],
-                Box::new(Type::Int(IntWidth::I64)),
-            )
+        self.install_poly("abs", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Var(vars[0])))
         });
+        self.set_bounds("abs", vec![(0, vec!["Num"])]);
         self.install_poly("type_of", 1, |_, vars| {
             Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Str))
         });
@@ -1414,13 +1427,58 @@ impl Checker {
                     name: method_name,
                     params,
                     ret,
+                    has_default: method.body.is_some(),
                 });
+            }
+
+            self.rigid.insert(param_var);
+            self.var_bounds
+                .entry(param_var)
+                .or_default()
+                .insert(name.clone());
+            for method in &decl.methods {
+                if let Some(body) = &method.body {
+                    let mut params = Vec::new();
+                    for param in &method.params {
+                        params.push(self.resolve_type_expr(&param.ty, &param_map)?);
+                    }
+                    let ret = match &method.ret {
+                        Some(ty) => self.resolve_type_expr(ty, &param_map)?,
+                        None => Type::Unit,
+                    };
+                    self.check_trait_default_body(body, &method.params, &params, &ret)?;
+                }
             }
 
             self.traits.insert(name, TraitDef { param_var, methods });
         }
 
         Ok(())
+    }
+
+    fn check_trait_default_body(
+        &mut self,
+        body: &Block,
+        params: &[pl_ast::Param],
+        param_types: &[Type],
+        ret: &Type,
+    ) -> Result<(), TypeError> {
+        self.push_scope();
+        for (param, ty) in params.iter().zip(param_types.iter()) {
+            self.insert_local(param.name.name.clone(), Scheme::mono(ty.clone()));
+        }
+        self.current_return.push(ret.clone());
+        self.current_ref_params.push(Vec::new());
+        let body_ty = self.infer_block(body);
+        let result = match body_ty {
+            Ok(ty) => self.unify_or(&ty, ret, body.span),
+            Err(error) => Err(error),
+        };
+        self.current_ref_params.pop();
+        self.current_return.pop();
+        let exit = self.pop_scope();
+        result?;
+        exit
     }
 
     fn collect_impls(&mut self, program: &Program) -> Result<(), TypeError> {
@@ -1441,12 +1499,48 @@ impl Checker {
                     decl.span,
                 ));
             }
-            let impl_ty = self.resolve_type_expr(&decl.trait_args[0], &HashMap::new())?;
-            if !is_concrete_impl_type(&impl_ty) {
-                return Err(TypeError::new(
-                    "impl пока поддерживает только конкретные primitive/ADT-типы",
-                    decl.trait_args[0].span(),
-                ));
+
+            let mut type_vars = Vec::new();
+            let mut type_map = HashMap::new();
+            let mut bounds = Vec::new();
+            for (index, param) in decl.type_params.iter().enumerate() {
+                let var = self.fresh_var();
+                type_vars.push(var);
+                type_map.insert(param.name.name.clone(), var);
+                self.var_names.insert(var, param.name.name.clone());
+                self.rigid.insert(var);
+                if !param.bounds.is_empty() {
+                    let names: Vec<String> = param
+                        .bounds
+                        .iter()
+                        .map(|bound| bound.name.clone())
+                        .collect();
+                    self.var_bounds
+                        .entry(var)
+                        .or_default()
+                        .extend(names.iter().cloned());
+                    bounds.push((index, names));
+                }
+            }
+
+            let impl_ty = self.resolve_type_expr(&decl.trait_args[0], &type_map)?;
+            if type_vars.is_empty() {
+                if !is_concrete_impl_type(&impl_ty) {
+                    return Err(TypeError::new(
+                        "impl пока поддерживает только конкретные primitive/ADT-типы \
+                         или generic-параметры через `impl[T]`",
+                        decl.trait_args[0].span(),
+                    ));
+                }
+            } else {
+                let mut used = HashSet::new();
+                impl_ty.free_vars(&mut used);
+                if !type_vars.iter().any(|var| used.contains(var)) {
+                    return Err(TypeError::new(
+                        "generic impl не использует свои параметры типа",
+                        decl.span,
+                    ));
+                }
             }
             if self
                 .impls
@@ -1467,6 +1561,9 @@ impl Checker {
                     .iter()
                     .find(|function| function.name.name == trait_method.name)
                 else {
+                    if trait_method.has_default {
+                        continue;
+                    }
                     return Err(TypeError::new(
                         format!("в impl отсутствует метод `{}`", trait_method.name),
                         decl.span,
@@ -1506,13 +1603,13 @@ impl Checker {
 
                 let mut actual_params = Vec::new();
                 for param in &function.params {
-                    actual_params.push(self.resolve_type_expr(&param.ty, &HashMap::new())?);
+                    actual_params.push(self.resolve_type_expr(&param.ty, &type_map)?);
                 }
                 for (actual, expected) in actual_params.iter().zip(expected_params.iter()) {
                     self.unify_or(actual, expected, function.span)?;
                 }
                 let actual_ret = match &function.ret {
-                    Some(ty) => self.resolve_type_expr(ty, &HashMap::new())?,
+                    Some(ty) => self.resolve_type_expr(ty, &type_map)?,
                     None => self.fresh(),
                 };
                 self.unify_or(&actual_ret, &expected_ret, function.span)?;
@@ -1574,6 +1671,8 @@ impl Checker {
             self.impls.push(ImplDef {
                 trait_name,
                 ty: impl_ty,
+                type_vars,
+                bounds,
             });
         }
 
@@ -2421,13 +2520,44 @@ impl Checker {
     }
 
     fn type_supports_trait(&self, ty: &Type, trait_name: &str) -> bool {
+        self.type_supports_trait_depth(ty, trait_name, 0)
+    }
+
+    fn type_supports_trait_depth(&self, ty: &Type, trait_name: &str, depth: usize) -> bool {
+        if depth > 32 {
+            return false;
+        }
         if self.traits.contains_key(trait_name) {
-            self.impls
-                .iter()
-                .any(|impl_def| impl_def.trait_name == trait_name && impl_def.ty == *ty)
+            self.impls.iter().any(|impl_def| {
+                impl_def.trait_name == trait_name
+                    && (impl_def.ty == *ty
+                        || (!impl_def.type_vars.is_empty()
+                            && self.generic_impl_matches(impl_def, ty, depth + 1)))
+            })
         } else {
             builtin_type_supports_trait(ty, trait_name)
         }
+    }
+
+    fn generic_impl_matches(&self, impl_def: &ImplDef, ty: &Type, depth: usize) -> bool {
+        let mut subst = HashMap::new();
+        if !match_impl_pattern(&impl_def.ty, ty, &mut subst) {
+            return false;
+        }
+        for (index, traits) in &impl_def.bounds {
+            let Some(var) = impl_def.type_vars.get(*index) else {
+                return false;
+            };
+            let Some(matched) = subst.get(var) else {
+                return false;
+            };
+            for trait_name in traits {
+                if !self.type_supports_trait_depth(matched, trait_name, depth + 1) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn resolve(&self, ty: &Type) -> Type {
@@ -3282,29 +3412,118 @@ impl Checker {
     }
 
     fn infer_pipeline(&mut self, stages: &[Expr], span: Span) -> Result<Type, TypeError> {
+        // Пайплайн типизируется как стек-эффект над неизвестной row-переменной
+        // `..a`: значения выше row потребляются и производятся ступенями,
+        // сама row остаётся нетронутой (row-полиморфизм).
         let Some(first) = stages.first() else {
             return Err(TypeError::new("пустой пайплайн", span));
         };
-        let mut subject = self.infer_expr(first)?;
+        let mut stack = vec![self.infer_expr(first)?];
 
         for stage in &stages[1..] {
-            subject = match stage {
-                Expr::Call { callee, args, .. } => {
-                    let callee_ty = self.infer_expr(callee)?;
-                    let mut arg_types = vec![subject];
-                    for arg in args {
-                        arg_types.push(self.infer_expr(arg)?);
+            if let Expr::Call { callee, args, .. } = stage {
+                let callee_ty = self.infer_expr(callee)?;
+                let (params, ret) = self.stage_signature(&callee_ty, stage.span())?;
+                if args.len() > params.len() {
+                    return Err(TypeError::new(
+                        format!(
+                            "ступень получает {} явных аргументов, а функция принимает {}",
+                            args.len(),
+                            params.len()
+                        ),
+                        stage.span(),
+                    ));
+                }
+                for arg in args {
+                    let ty = self.infer_expr(arg)?;
+                    stack.push(ty);
+                }
+                self.apply_stack_stage(stage, &params, &ret, &mut stack)?;
+            } else {
+                let stage_ty = self.infer_expr(stage)?;
+                match self.resolve(&stage_ty) {
+                    Type::Function(params, ret) => {
+                        self.apply_stack_stage(stage, &params, &ret, &mut stack)?;
                     }
-                    self.apply_function(callee_ty, arg_types, stage.span())?
+                    _ => stack.push(stage_ty),
                 }
-                _ => {
-                    let callee_ty = self.infer_expr(stage)?;
-                    self.apply_function(callee_ty, vec![subject], stage.span())?
-                }
-            };
+            }
         }
 
-        Ok(subject)
+        if stack.len() != 1 {
+            return Err(TypeError::new(
+                format!(
+                    "пайплайн оставляет {} значений на стеке; нужен ровно один результат",
+                    stack.len()
+                ),
+                span,
+            ));
+        }
+        Ok(stack.pop().expect("pipeline result"))
+    }
+
+    fn stage_signature(&self, ty: &Type, span: Span) -> Result<(Vec<Type>, Type), TypeError> {
+        match self.resolve(ty) {
+            Type::Function(params, ret) => Ok((params, *ret)),
+            other => Err(TypeError::new(
+                format!("ступень пайплайна должна быть функцией, получено {other}"),
+                span,
+            )),
+        }
+    }
+
+    fn apply_stack_stage(
+        &mut self,
+        stage: &Expr,
+        params: &[Type],
+        ret: &Type,
+        stack: &mut Vec<Type>,
+    ) -> Result<(), TypeError> {
+        if stack.len() < params.len() {
+            let available = stack.iter().map(ToString::to_string).collect::<Vec<_>>();
+            let available = if available.is_empty() {
+                "пусто".to_string()
+            } else {
+                available.join(" ")
+            };
+            return Err(TypeError::new(
+                format!(
+                    "недостаточно значений на стеке для ступени: нужно {}, доступно {} [{available}] (эффект {})",
+                    params.len(),
+                    stack.len(),
+                    self.effect_string(params, ret)
+                ),
+                stage.span(),
+            ));
+        }
+        let start = stack.len() - params.len();
+        for (expected, actual) in params.iter().zip(stack[start..].iter()) {
+            self.unify(expected, actual).map_err(|message| {
+                TypeError::new(
+                    format!(
+                        "{message} (эффект ступени {})",
+                        self.effect_string(params, ret)
+                    ),
+                    stage.span(),
+                )
+            })?;
+        }
+        stack.truncate(start);
+        stack.push(ret.clone());
+        Ok(())
+    }
+
+    fn effect_string(&self, params: &[Type], ret: &Type) -> String {
+        let inputs = params
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if inputs.is_empty() {
+            format!("(..a -- ..a {ret})")
+        } else {
+            format!("(..a {inputs} -- ..a {ret})")
+        }
     }
 
     fn infer_question(&mut self, inner: Type, span: Span) -> Result<Type, TypeError> {
@@ -4200,6 +4419,92 @@ fn contains_ref(ty: &Type) -> bool {
     }
 }
 
+fn match_impl_pattern(pattern: &Type, target: &Type, subst: &mut HashMap<TypeVar, Type>) -> bool {
+    match pattern {
+        Type::Var(var) => match subst.get(var) {
+            Some(existing) => existing == target,
+            None => {
+                subst.insert(*var, target.clone());
+                true
+            }
+        },
+        Type::Int(width) => matches!(target, Type::Int(target_width) if target_width == width),
+        Type::Float => matches!(target, Type::Float),
+        Type::Bool => matches!(target, Type::Bool),
+        Type::Str => matches!(target, Type::Str),
+        Type::Char => matches!(target, Type::Char),
+        Type::Bytes => matches!(target, Type::Bytes),
+        Type::Unit => matches!(target, Type::Unit),
+        Type::Never => matches!(target, Type::Never),
+        Type::List(inner) => match target {
+            Type::List(target_inner) => match_impl_pattern(inner, target_inner, subst),
+            _ => false,
+        },
+        Type::Tuple(items) => match target {
+            Type::Tuple(target_items) => {
+                items.len() == target_items.len()
+                    && items
+                        .iter()
+                        .zip(target_items.iter())
+                        .all(|(pattern, target)| match_impl_pattern(pattern, target, subst))
+            }
+            _ => false,
+        },
+        Type::Record { fields, .. } => match target {
+            Type::Record {
+                fields: target_fields,
+                ..
+            } => fields.iter().all(|(name, pattern)| {
+                target_fields
+                    .iter()
+                    .find(|(target_name, _)| target_name == name)
+                    .is_some_and(|(_, target)| match_impl_pattern(pattern, target, subst))
+            }),
+            _ => false,
+        },
+        Type::Adt(name, args) => match target {
+            Type::Adt(target_name, target_args) if name == target_name => {
+                args.len() == target_args.len()
+                    && args
+                        .iter()
+                        .zip(target_args.iter())
+                        .all(|(pattern, target)| match_impl_pattern(pattern, target, subst))
+            }
+            _ => false,
+        },
+        Type::Function(params, ret) => match target {
+            Type::Function(target_params, target_ret) => {
+                params.len() == target_params.len()
+                    && params
+                        .iter()
+                        .zip(target_params.iter())
+                        .all(|(pattern, target)| match_impl_pattern(pattern, target, subst))
+                    && match_impl_pattern(ret, target_ret, subst)
+            }
+            _ => false,
+        },
+        Type::Ref {
+            mutable,
+            inner,
+            lifetime: _,
+        } => match target {
+            Type::Ref {
+                mutable: target_mutable,
+                inner: target_inner,
+                ..
+            } if mutable == target_mutable => match_impl_pattern(inner, target_inner, subst),
+            _ => false,
+        },
+        Type::Linear { inner, .. } => match target {
+            Type::Linear {
+                inner: target_inner,
+                ..
+            } => match_impl_pattern(inner, target_inner, subst),
+            _ => false,
+        },
+    }
+}
+
 fn is_concrete_impl_type(ty: &Type) -> bool {
     match ty {
         Type::Int(IntWidth::I64)
@@ -4257,7 +4562,20 @@ fn subst_type(ty: &Type, map: &HashMap<TypeVar, Type>) -> Type {
 fn is_builtin_trait(name: &str) -> bool {
     matches!(
         name,
-        "Eq" | "Ord" | "Show" | "Add" | "Sub" | "Mul" | "Div" | "Index" | "Iter" | "Send" | "Sync"
+        "Eq" | "Ord"
+            | "Show"
+            | "Add"
+            | "Sub"
+            | "Mul"
+            | "Div"
+            | "Num"
+            | "Sum"
+            | "ToInt"
+            | "ToFloat"
+            | "Index"
+            | "Iter"
+            | "Send"
+            | "Sync"
     )
 }
 
@@ -4297,7 +4615,11 @@ fn builtin_type_supports_trait(ty: &Type, trait_name: &str) -> bool {
             _ => false,
         },
         "Add" => matches!(ty, Type::Int(_) | Type::Float | Type::Str | Type::List(_)),
-        "Sub" | "Mul" | "Div" => matches!(ty, Type::Int(_) | Type::Float),
+        "Sub" | "Mul" | "Div" | "Num" | "Sum" => {
+            matches!(ty, Type::Int(_) | Type::Float)
+        }
+        "ToInt" => matches!(ty, Type::Int(_) | Type::Float | Type::Bool | Type::Str),
+        "ToFloat" => matches!(ty, Type::Int(_) | Type::Float | Type::Str),
         "Index" | "Iter" => matches!(ty, Type::List(_) | Type::Str | Type::Bytes),
         "Send" | "Sync" => !matches!(ty, Type::Function(_, _) | Type::Never),
         _ => false,
@@ -4457,6 +4779,87 @@ mod tests {
              \x20 println(ys)\n\
              }",
         );
+    }
+
+    #[test]
+    fn checks_generic_impls_and_default_methods() {
+        expect_ok(
+            "trait Describe[T] {\n\
+             \x20 fn describe(x: T) -> Str\n\
+             \x20 fn greet(x: T) -> Str { \"hi \" + describe(x) }\n\
+             }\n\
+             impl Describe[Int] {\n\
+             \x20 fn describe(x: Int) -> Str { \"int\" }\n\
+             }\n\
+             impl[T: Describe] Describe[[T]] {\n\
+             \x20 fn describe(xs: [T]) -> Str { \"list\" }\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(greet(1))\n\
+             \x20 println(describe([[1], [2]]))\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_generic_impl_without_bound() {
+        let error = check_src(
+            "trait Describe[T] { fn describe(x: T) -> Str }\n\
+             impl Describe[Int] { fn describe(x: Int) -> Str { \"int\" } }\n\
+             impl[T] Describe[[T]] { fn describe(xs: [T]) -> Str { describe(xs[0]) } }\n\
+             fn main() { println(describe([[1], [2]])) }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("Describe"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_numeric_overloading() {
+        expect_ok(
+            "fn magnitude[T: Num](x: T) -> T { abs(x) }\n\
+             fn total[T: Sum](xs: [T]) -> T { sum(xs) }\n\
+             fn main() {\n\
+             \x20 println(abs(-3.5))\n\
+             \x20 println(sum([1.5, 2.5]))\n\
+             \x20 println(int(2.9))\n\
+             \x20 println(float(2))\n\
+             \x20 println(int(\"42\"))\n\
+             \x20 println(magnitude(-7.5))\n\
+             \x20 println(total([1, 2, 3]))\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn checks_stack_effect_pipeline() {
+        let output = expect_ok(
+            "fn sub(a: Int, b: Int) -> Int { a - b }\n\
+             fn main() {\n\
+             \x20 println(1 | 2 | add | 4 | mul)\n\
+             \x20 println(10 | 3 | sub)\n\
+             \x20 println(10 | sub(3))\n\
+             \x20 }",
+        );
+        let effect = output
+            .effects
+            .iter()
+            .find(|(name, _)| name == "sub")
+            .map(|(_, effect)| effect.as_str())
+            .unwrap();
+        assert_eq!(effect, "(..a Int Int -- ..a Int)");
+    }
+
+    #[test]
+    fn rejects_pipeline_leftover_values() {
+        let error = check_src("fn main() { let x = 1 | 2 }").unwrap_err();
+        assert!(error.message.contains("оставляет"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_pipeline_stack_underflow() {
+        let error = check_src("fn main() { let x = 1 | add }").unwrap_err();
+        assert!(error.message.contains("недостаточно"), "{error:?}");
+        assert!(error.message.contains("..a"), "{error:?}");
     }
 
     #[test]

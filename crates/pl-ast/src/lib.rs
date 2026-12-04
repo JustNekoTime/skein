@@ -61,11 +61,14 @@ pub struct TraitMethodDecl {
     pub name: Ident,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
+    /// Тело default-метода; `None` — метод обязателен в impl.
+    pub body: Option<Block>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImplDecl {
+    pub type_params: Vec<TypeParam>,
     pub trait_name: Ident,
     pub trait_args: Vec<TypeExpr>,
     pub methods: Vec<FnDecl>,

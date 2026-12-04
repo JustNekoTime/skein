@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M4 завершён. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M2e завершён (M4 уже закрыт). Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -33,8 +33,11 @@ Bool, записям и guard'ам. `main(args: [Str])` получает argv, `
 opt_level=speed; `--target aarch64` собирает статический ARM64 ELF
 с AArch64 syscall-заглушками. M4 acceptance выполнен: нативные hello,
 арифметика, списки и строки на x86-64 и ARM64, `ldd` пуст,
-`readelf` видит корректные LOAD и секции. DWARF/backtrace вынесены
-в позднюю полировку; следующий крупный блок — M2e/M5.
+`readelf` видит корректные LOAD и секции. M2e добавляет
+row-полиморфные стек-эффекты пайплайнов, generic `impl`,
+default-методы и перегрузку `sum`/`abs`/`int`/`float`.
+DWARF/backtrace и модульная видимость вынесены в позднюю полировку.
+173 теста; следующий крупный блок — M5 (логика).
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -117,6 +120,20 @@ pl check examples/linear_loop.pl
 pl check examples/file_write_modes.pl
 # main: () -> ()
 
+pl check examples/stack_effects.pl --effects
+# sub: (Int, Int) -> Int
+#   effect: (..a Int Int -- ..a Int)
+# main: () -> ()
+#   effect: (..a -- ..a ())
+
+pl check examples/generic_impl.pl
+# main: () -> ()
+
+pl check examples/numeric_overload.pl
+# magnitude: [T: Num](T) -> T
+# total: [T: Sum]([T]) -> T
+# main: () -> ()
+
 pl build examples/native_hello.pl -o /tmp/pl-native-hello
 # build ok: /tmp/pl-native-hello
 pl build examples/native_arith.pl --release -o /tmp/pl-native-arith
@@ -143,8 +160,11 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 ## Ограничения M3
 
-- Пайплайны типизируются value-threaded, полные row-полиморфные
-  стек-эффекты — M2e/M4.
+- Пайплайны типизируются row-полиморфными стек-эффектами:
+  значения копятся на стеке, ступени потребляют верхние значения,
+  `..a` сохраняется. Native-бэкенд пайплайны пока не lowering'ит.
+- Модули (`mod`/`use`) пока не имеют настоящей видимости: имена
+  сосуществуют глобально; `pub` парсится, но не ограничивает доступ.
 - NLL покрывает прямые ссылки, копии, циклы, `if`/`match` и сохранённые
   лямбды; сложный control-flow консервативен, замыкания с ссылками
   нельзя вернуть из функции.
@@ -238,6 +258,9 @@ examples/
   native_arith.pl
   native_adt.pl
   native_strings.pl
+  stack_effects.pl
+  generic_impl.pl
+  numeric_overload.pl
 crates/pl-parser/tests/
   examples.rs  # все примеры обязаны парситься
 ```
@@ -250,7 +273,9 @@ crates/pl-parser/tests/
 - [x] M2b: generic-функции и встроенные trait-границы.
 - [x] M2c: row-полиморфные открытые записи и проверка исчерпывающности.
 - [x] M2d: пользовательские `trait`/`impl` с динамической диспетчеризацией.
-- [ ] M2e: row-полиморфные стек-эффекты (после stack IR).
+- [x] M2e: row-полиморфные стек-эффекты, generic impl/default-методы,
+  перегрузка sum/abs/int/float.
+- [ ] M2e-polish: модульная видимость `mod`/`use`, настоящие namespaces.
 - [x] M3a: move-семантика, `&`/`&mut`/`*`, linear ADT, borrow checker.
 - [x] M3b: мерж веток, запись через `&mut`, linear-записи.
 - [x] M3c: возврат ссылок из ref-параметров (elided lifetimes).
@@ -271,7 +296,5 @@ crates/pl-parser/tests/
 - [x] M4c.2b: ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] M4: acceptance достигнут на x86-64 и ARM64.
 - [ ] M4-polish: DWARF, backtrace, envp/auxv, TLS, сигналы.
-- [ ] M4c: ARM64, нормальные section headers, отладочная информация.
-- [ ] M2e: row-полиморфные стек-эффекты (IR уже есть).
 - [ ] M5: логика с cut и табилизацией.
 - [ ] M6: async + multicore work-stealing.

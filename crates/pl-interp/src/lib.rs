@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::rc::Rc;
@@ -79,6 +79,8 @@ pub struct Interpreter {
     call_depth: usize,
     variant_to_adt: HashMap<String, String>,
     trait_impls: HashMap<(String, String, String), Rc<UserFunction>>,
+    generic_impls: Vec<GenericImpl>,
+    default_methods: HashMap<(String, String), Rc<UserFunction>>,
 }
 
 impl Default for Interpreter {
@@ -111,13 +113,20 @@ impl Interpreter {
             call_depth: 0,
             variant_to_adt,
             trait_impls: HashMap::new(),
+            generic_impls: Vec::new(),
+            default_methods: HashMap::new(),
         }
     }
 
     pub fn run_program(&mut self, program: &Program, args: &[String]) -> Result<(), RuntimeError> {
         define_constructors(&program.items, &self.global, &mut self.variant_to_adt);
-        define_traits(&program.items, &self.global);
-        define_impls(&program.items, &self.global, &mut self.trait_impls);
+        define_traits(&program.items, &self.global, &mut self.default_methods);
+        define_impls(
+            &program.items,
+            &self.global,
+            &mut self.trait_impls,
+            &mut self.generic_impls,
+        );
         define_functions(&program.items, &self.global);
 
         let main = self
@@ -398,34 +407,75 @@ impl Interpreter {
         let first = stages
             .first()
             .ok_or_else(|| RuntimeError::new("пустой пайплайн"))?;
-        let mut value = self.eval_value(first, env)?;
+        let mut stack = vec![self.eval_value(first, env)?];
 
         for stage in &stages[1..] {
-            value = self.apply_stage(stage, value, env)?;
+            match stage {
+                Expr::Call { callee, args, .. } => {
+                    let callee = self.eval_value(callee, env)?;
+                    let Some(arity) = self.value_arity(&callee) else {
+                        return Err(RuntimeError::new("ступень пайплайна должна быть функцией"));
+                    };
+                    if args.len() > arity {
+                        return Err(RuntimeError::new(format!(
+                            "ступень получает {} явных аргументов, а функция принимает {arity}",
+                            args.len()
+                        )));
+                    }
+                    let from_stack = arity - args.len();
+                    if stack.len() < from_stack {
+                        return Err(RuntimeError::new(format!(
+                            "недостаточно значений на стеке для ступени: нужно {arity}, доступно {}",
+                            stack.len()
+                        )));
+                    }
+                    let split = stack.len() - from_stack;
+                    let mut values: Vec<Value> = stack.drain(split..).collect();
+                    for arg in args {
+                        values.push(self.eval_value(arg, env)?);
+                    }
+                    let result = self.call_value(callee, values)?;
+                    stack.push(result);
+                }
+                _ => {
+                    let stage_value = self.eval_value(stage, env)?;
+                    let Some(arity) = self.value_arity(&stage_value) else {
+                        stack.push(stage_value);
+                        continue;
+                    };
+                    if stack.len() < arity {
+                        return Err(RuntimeError::new(format!(
+                            "недостаточно значений на стеке для ступени: нужно {arity}, доступно {}",
+                            stack.len()
+                        )));
+                    }
+                    let split = stack.len() - arity;
+                    let values: Vec<Value> = stack.drain(split..).collect();
+                    let result = self.call_value(stage_value, values)?;
+                    stack.push(result);
+                }
+            }
         }
-        Ok(value)
+
+        if stack.len() != 1 {
+            return Err(RuntimeError::new(format!(
+                "пайплайн оставляет {} значений на стеке; нужен ровно один результат",
+                stack.len()
+            )));
+        }
+        stack
+            .pop()
+            .ok_or_else(|| RuntimeError::new("пустой пайплайн"))
     }
 
-    fn apply_stage(
-        &mut self,
-        stage: &Expr,
-        subject: Value,
-        env: &Env,
-    ) -> Result<Value, RuntimeError> {
-        match stage {
-            Expr::Call { callee, args, .. } => {
-                let callee = self.eval_value(callee, env)?;
-                let mut values = Vec::with_capacity(args.len() + 1);
-                values.push(subject);
-                for arg in args {
-                    values.push(self.eval_value(arg, env)?);
-                }
-                self.call_value(callee, values)
-            }
-            _ => {
-                let callee = self.eval_value(stage, env)?;
-                self.call_value(callee, vec![subject])
-            }
+    fn value_arity(&self, value: &Value) -> Option<usize> {
+        match value {
+            Value::Function(function) => Some(function.params.len()),
+            Value::Builtin(builtin) => Some(builtin.arity()),
+            Value::Section(_) => Some(1),
+            Value::Constructor(constructor) => Some(constructor.arity),
+            Value::TraitDispatch(dispatch) => Some(dispatch.arity),
+            _ => None,
         }
     }
 
@@ -874,14 +924,28 @@ impl Interpreter {
                     ));
                 };
                 let type_key = runtime_type_key(receiver, &self.variant_to_adt);
+                let key = (
+                    dispatch.trait_name.clone(),
+                    type_key.clone(),
+                    dispatch.method.clone(),
+                );
                 let function = self
                     .trait_impls
-                    .get(&(
-                        dispatch.trait_name.clone(),
-                        type_key.clone(),
-                        dispatch.method.clone(),
-                    ))
+                    .get(&key)
                     .cloned()
+                    .or_else(|| {
+                        self.generic_impls.iter().find_map(|generic| {
+                            (generic.trait_name == dispatch.trait_name
+                                && generic.pattern_matches(receiver, &self.variant_to_adt))
+                            .then(|| generic.methods.get(&dispatch.method).cloned())
+                            .flatten()
+                        })
+                    })
+                    .or_else(|| {
+                        self.default_methods
+                            .get(&(dispatch.trait_name.clone(), dispatch.method.clone()))
+                            .cloned()
+                    })
                     .ok_or_else(|| {
                         RuntimeError::new(format!(
                             "нет реализации `{}` для `{type_key}`",
@@ -1133,11 +1197,13 @@ impl Interpreter {
                 let value = args.remove(0);
                 match value {
                     Value::Int(value) => Ok(Value::Int(value)),
+                    Value::Float(value) => Ok(Value::Int(value as i64)),
+                    Value::Bool(value) => Ok(Value::Int(i64::from(value))),
                     Value::Str(text) => text.trim().parse::<i64>().map(Value::Int).map_err(|_| {
                         RuntimeError::new(format!("не удалось разобрать Int: `{text}`"))
                     }),
                     other => Err(RuntimeError::new(format!(
-                        "`int` ожидает Int или Str, получено {other}"
+                        "`int` ожидает число, Bool или Str, получено {other}"
                     ))),
                 }
             }
@@ -1147,13 +1213,14 @@ impl Interpreter {
                 match value {
                     Value::Float(value) => Ok(Value::Float(value)),
                     Value::Int(value) => Ok(Value::Float(value as f64)),
+                    Value::Bool(value) => Ok(Value::Float(if value { 1.0 } else { 0.0 })),
                     Value::Str(text) => {
                         text.trim().parse::<f64>().map(Value::Float).map_err(|_| {
                             RuntimeError::new(format!("не удалось разобрать Float: `{text}`"))
                         })
                     }
                     other => Err(RuntimeError::new(format!(
-                        "`float` ожидает число или Str, получено {other}"
+                        "`float` ожидает число, Bool или Str, получено {other}"
                     ))),
                 }
             }
@@ -2038,6 +2105,20 @@ struct Constructor {
 struct TraitDispatch {
     trait_name: String,
     method: String,
+    arity: usize,
+}
+
+struct GenericImpl {
+    trait_name: String,
+    params: HashSet<String>,
+    pattern: TypeExpr,
+    methods: HashMap<String, Rc<UserFunction>>,
+}
+
+impl GenericImpl {
+    fn pattern_matches(&self, value: &Value, variant_to_adt: &HashMap<String, String>) -> bool {
+        type_pattern_matches(&self.pattern, &self.params, value, variant_to_adt)
+    }
 }
 
 #[derive(Clone)]
@@ -2152,6 +2233,57 @@ impl Builtin {
             Builtin::TypeOf => "type_of",
         }
     }
+
+    fn arity(self) -> usize {
+        match self {
+            Builtin::Println
+            | Builtin::Print
+            | Builtin::Len
+            | Builtin::Sum
+            | Builtin::Odd
+            | Builtin::Even
+            | Builtin::Str
+            | Builtin::Show
+            | Builtin::Int
+            | Builtin::Float
+            | Builtin::Head
+            | Builtin::Last
+            | Builtin::Reverse
+            | Builtin::Chars
+            | Builtin::Open
+            | Builtin::Create
+            | Builtin::Read
+            | Builtin::ReadLine
+            | Builtin::Truncate
+            | Builtin::Close
+            | Builtin::Assert
+            | Builtin::Panic
+            | Builtin::Exit
+            | Builtin::Abs
+            | Builtin::TypeOf => 1,
+            Builtin::Map
+            | Builtin::Where
+            | Builtin::Push
+            | Builtin::Range
+            | Builtin::Take
+            | Builtin::Drop
+            | Builtin::Join
+            | Builtin::Write
+            | Builtin::ReadBytes
+            | Builtin::Seek
+            | Builtin::Append
+            | Builtin::AssertEq
+            | Builtin::Eq
+            | Builtin::Compare
+            | Builtin::Add
+            | Builtin::Sub
+            | Builtin::Mul
+            | Builtin::Div
+            | Builtin::Min
+            | Builtin::Max => 2,
+            Builtin::Fold => 3,
+        }
+    }
 }
 
 const BUILTINS: &[(&str, Builtin)] = &[
@@ -2254,7 +2386,11 @@ fn define_constructors(items: &[Item], global: &Env, variant_to_adt: &mut HashMa
     }
 }
 
-fn define_traits(items: &[Item], global: &Env) {
+fn define_traits(
+    items: &[Item],
+    global: &Env,
+    defaults: &mut HashMap<(String, String), Rc<UserFunction>>,
+) {
     for item in items {
         match item {
             Item::Trait(decl) => {
@@ -2264,11 +2400,27 @@ fn define_traits(items: &[Item], global: &Env) {
                         Value::TraitDispatch(Rc::new(TraitDispatch {
                             trait_name: decl.name.name.clone(),
                             method: method.name.name.clone(),
+                            arity: method.params.len(),
                         })),
                     );
+                    if let Some(body) = &method.body {
+                        defaults.insert(
+                            (decl.name.name.clone(), method.name.name.clone()),
+                            Rc::new(UserFunction {
+                                name: format!("{}::{}", decl.name.name, method.name.name),
+                                params: method
+                                    .params
+                                    .iter()
+                                    .map(|param| param.name.name.clone())
+                                    .collect(),
+                                body: FnBody::Block(body.clone()),
+                                env: global.clone(),
+                            }),
+                        );
+                    }
                 }
             }
-            Item::Mod(module) => define_traits(&module.items, global),
+            Item::Mod(module) => define_traits(&module.items, global, defaults),
             _ => {}
         }
     }
@@ -2278,6 +2430,7 @@ fn define_impls(
     items: &[Item],
     global: &Env,
     impls: &mut HashMap<(String, String, String), Rc<UserFunction>>,
+    generic_impls: &mut Vec<GenericImpl>,
 ) {
     for item in items {
         match item {
@@ -2285,29 +2438,45 @@ fn define_impls(
                 let Some(type_expr) = decl.trait_args.first() else {
                     continue;
                 };
-                let type_key = type_expr_key(type_expr);
-                for method in &decl.methods {
-                    let function = UserFunction {
-                        name: format!("{}::{}", decl.trait_name.name, method.name.name),
-                        params: method
-                            .params
+                let methods: HashMap<String, Rc<UserFunction>> = decl
+                    .methods
+                    .iter()
+                    .map(|method| {
+                        let function = UserFunction {
+                            name: format!("{}::{}", decl.trait_name.name, method.name.name),
+                            params: method
+                                .params
+                                .iter()
+                                .map(|param| param.name.name.clone())
+                                .collect(),
+                            body: FnBody::Block(method.body.clone()),
+                            env: global.clone(),
+                        };
+                        (method.name.name.clone(), Rc::new(function))
+                    })
+                    .collect();
+                if decl.type_params.is_empty() {
+                    let type_key = type_expr_key(type_expr);
+                    for (method, function) in methods {
+                        impls.insert(
+                            (decl.trait_name.name.clone(), type_key.clone(), method),
+                            function,
+                        );
+                    }
+                } else {
+                    generic_impls.push(GenericImpl {
+                        trait_name: decl.trait_name.name.clone(),
+                        params: decl
+                            .type_params
                             .iter()
                             .map(|param| param.name.name.clone())
                             .collect(),
-                        body: FnBody::Block(method.body.clone()),
-                        env: global.clone(),
-                    };
-                    impls.insert(
-                        (
-                            decl.trait_name.name.clone(),
-                            type_key.clone(),
-                            method.name.name.clone(),
-                        ),
-                        Rc::new(function),
-                    );
+                        pattern: type_expr.clone(),
+                        methods,
+                    });
                 }
             }
-            Item::Mod(module) => define_impls(&module.items, global, impls),
+            Item::Mod(module) => define_impls(&module.items, global, impls, generic_impls),
             _ => {}
         }
     }
@@ -2319,7 +2488,37 @@ fn type_expr_key(expr: &TypeExpr) -> String {
             .last()
             .map(|segment| segment.name.clone())
             .unwrap_or_else(|| "?".into()),
-        _ => "?".into(),
+        TypeExpr::List { .. } => "List".into(),
+        TypeExpr::Tuple { .. } => "Tuple".into(),
+        TypeExpr::Record { .. } => "Record".into(),
+        TypeExpr::Ref { .. } => "Ref".into(),
+        TypeExpr::Unit { .. } => "Unit".into(),
+        TypeExpr::Sum { .. } => "Variant".into(),
+    }
+}
+
+fn type_pattern_matches(
+    pattern: &TypeExpr,
+    params: &HashSet<String>,
+    value: &Value,
+    variant_to_adt: &HashMap<String, String>,
+) -> bool {
+    match pattern {
+        TypeExpr::Named { path, .. } => {
+            let Some(name) = path.last() else {
+                return false;
+            };
+            if params.contains(&name.name) {
+                return true;
+            }
+            runtime_type_key(value, variant_to_adt) == name.name
+        }
+        TypeExpr::List { .. } => matches!(value, Value::List(_)),
+        TypeExpr::Tuple { .. } => matches!(value, Value::Tuple(_)),
+        TypeExpr::Record { .. } => matches!(value, Value::Record(_)),
+        TypeExpr::Ref { .. } => matches!(value, Value::Ref { .. }),
+        TypeExpr::Unit { .. } => matches!(value, Value::Unit),
+        TypeExpr::Sum { .. } => true,
     }
 }
 
@@ -2666,6 +2865,61 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "result = 18\n");
+    }
+
+    #[test]
+    fn runs_generic_impls_and_default_methods() {
+        let output = run_src(
+            "trait Describe[T] {\n\
+             \x20 fn describe(x: T) -> Str\n\
+             \x20 fn greet(x: T) -> Str { \"hi \" + describe(x) }\n\
+             }\n\
+             impl Describe[Int] {\n\
+             \x20 fn describe(x: Int) -> Str { \"int\" }\n\
+             }\n\
+             impl[T: Describe] Describe[[T]] {\n\
+             \x20 fn describe(xs: [T]) -> Str { \"list\" }\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(greet(1))\n\
+             \x20 println(describe([[1], [2]]))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "hi int\nlist\n");
+    }
+
+    #[test]
+    fn runs_numeric_overloading() {
+        let output = run_src(
+            "fn magnitude[T: Num](x: T) -> T { abs(x) }\n\
+             fn total[T: Sum](xs: [T]) -> T { sum(xs) }\n\
+             fn main() {\n\
+             \x20 println(abs(-3.5))\n\
+             \x20 println(sum([1.5, 2.5]))\n\
+             \x20 println(int(2.9))\n\
+             \x20 println(float(2))\n\
+             \x20 println(int(\"42\"))\n\
+             \x20 println(magnitude(-7.5))\n\
+             \x20 println(total([1, 2, 3]))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "3.5\n4\n2\n2\n42\n7.5\n6\n");
+    }
+
+    #[test]
+    fn runs_stack_effect_pipeline() {
+        let output = run_src(
+            "fn sub(a: Int, b: Int) -> Int { a - b }\n\
+             fn main() {\n\
+             \x20 println(1 | 2 | add | 4 | mul)\n\
+             \x20 println(10 | 3 | sub)\n\
+             \x20 println(10 | sub(3))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "12\n7\n7\n");
     }
 
     #[test]

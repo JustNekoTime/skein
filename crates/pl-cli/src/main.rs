@@ -17,7 +17,7 @@ fn main() -> ExitCode {
             None => usage("parse требует путь к файлу"),
         },
         Some("check") => match args.get(2) {
-            Some(path) => run_check(path),
+            Some(path) => run_check(path, &args[3..]),
             None => usage("check требует путь к файлу"),
         },
         Some("run") => match args.get(2) {
@@ -83,7 +83,8 @@ fn run_parse(path: &str) -> ExitCode {
     }
 }
 
-fn run_check(path: &str) -> ExitCode {
+fn run_check(path: &str, args: &[String]) -> ExitCode {
+    let show_effects = args.iter().any(|arg| arg == "--effects");
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
         Err(error) => {
@@ -103,8 +104,13 @@ fn run_check(path: &str) -> ExitCode {
     match pl_types::check(&program) {
         Ok(output) => {
             println!("check ok: {} functions", output.functions.len());
-            for (name, signature) in output.functions {
+            for ((name, signature), (_, effect)) in
+                output.functions.iter().zip(output.effects.iter())
+            {
                 println!("  {name}: {signature}");
+                if show_effects {
+                    println!("    effect: {effect}");
+                }
             }
             ExitCode::SUCCESS
         }
@@ -274,7 +280,7 @@ fn print_usage() {
     eprintln!("usage:");
     eprintln!("  pl lex <file.pl>                 показать токены");
     eprintln!("  pl parse <file.pl>               показать AST");
-    eprintln!("  pl check <file.pl>               проверить типы");
+    eprintln!("  pl check <file.pl> [--effects]   проверить типы и стек-эффекты");
     eprintln!("  pl run <file.pl> [args...]       выполнить в M1-интерпретаторе");
     eprintln!("  pl build <file.pl> [-o path] [--release]  статический ELF x86-64 (a.out)");
 }
