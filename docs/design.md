@@ -1176,7 +1176,11 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
   .debug_line_str/.debug_str`; `addr2line`/`readelf` работают.
 - Размечаются начала функций, не каждая инструкция.
 
-**M10e (открыто):**
+**M10e (готово): native Char и Str-интерполяция.**
+- `Type::Char`/`ElemType::Char`, Char в match/list, UTF-8 `println`.
+- Str-интерполяция `{name}`/`{{`/`}}`; Int/Float/format spec пока нет.
+
+**M10f (открыто):**
 - native lowering async/logic/stdlib;
 - epoll-реактор, cancellation blocking I/O, blocking pool;
 - envp/auxv, TLS, сигналы;
@@ -1381,7 +1385,8 @@ fn main() {
 - [x] **M10b:** отмена задач и nonblocking TCP.
 - [x] **M10c:** DWARF v4 line info для native.
 - [x] **M10d:** полная видимость модулей: функции, типы, варианты, типажи.
-- [ ] **M10e:** native async/stdlib, epoll, envp/TLS, SLG.
+- [x] **M10e:** native Char/UTF-8 и Str-интерполяция.
+- [ ] **M10f:** native async/stdlib, epoll, envp/TLS, SLG.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

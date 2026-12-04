@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10 (modules, cancellation, nonblocking TCP, DWARF); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10e (modules, cancellation, nonblocking TCP, DWARF, native Char/interpolation); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -60,10 +60,11 @@ M9 добавляет native backtrace: теневой стек имён фун�
 работает на x86-64 и ARM64.
 M10 добавляет module visibility для функций, типов, типажей и вариантов (`mod`/`use`/`pub`),
 кооперативную отмену задач (`cancel`), nonblocking TCP
-(`tcp_accept_opt`/`tcp_read_opt`) и DWARF v4 line info
+(`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
+с UTF-8 и Str-интерполяцию
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
 проверяет типы; `--no-check` отключает это. 228 тестов; native async/stdlib,
-полный epoll и envp/TLS остаются в M10e.
+полный epoll и envp/TLS остаются в M10f.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -72,7 +73,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — M10e: native async/stdlib, epoll-реактор, envp/TLS и полная SLG.
+Дальше — M10f: native async/stdlib, epoll-реактор, envp/TLS и полная SLG.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -352,7 +353,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Имена кадров передаёт `pl build`; при прямом вызове codegen без
   `trace_names` печатаются только имена функций.
 - DWARF line tables добавлены в M10c; native async/stdlib и epoll
-  остаются в M10e.
+  остаются в M10f.
 
 ## Ограничения M10
 
@@ -363,7 +364,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   реактор; `tcp_write` остаётся блокирующим.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
-- Native async/stdlib/логика, epoll, envp/TLS и полная SLG остаются в M10e.
+- Native async/stdlib/логика, epoll, envp/TLS и полная SLG остаются в M10f.
 
 ## Структура
 
@@ -476,4 +477,5 @@ crates/pl-parser/tests/
 - [x] M10b: отмена задач, nonblocking TCP.
 - [x] M10c: DWARF v4 line info для native.
 - [x] M10d: видимость функций, типов, типажей и вариантов завершена.
-- [ ] M10e: native async/stdlib, epoll, envp/TLS, SLG.
+- [x] M10e: native Char/UTF-8 и Str-интерполяция.
+- [ ] M10f: native async/stdlib, epoll, envp/TLS, SLG.

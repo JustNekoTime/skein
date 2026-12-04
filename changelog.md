@@ -40,7 +40,8 @@
 - **23:35–23:56 — проверка.** 228 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
-- M10e: native async/stdlib/логика, epoll, envp/TLS, SLG.
+- M10e: native Char/UTF-8 и Str-интерполяция (готово).
+- M10f: native async/stdlib/логика, epoll, envp/TLS, SLG.
 
 **Зачем:** M10 закрывает три крупных слоя: namespaces/visibility,
 управление задачами и nonblocking I/O, стандартный debug info.
