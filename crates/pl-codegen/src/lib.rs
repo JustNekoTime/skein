@@ -1256,7 +1256,7 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     bool_to_str: 0x7ac,
     char_to_str: 0x838,
     print_float: 0x964,
-    float_to_str: 0x9a8,
+    float_to_str: 0x9b0,
     list_get_safe: 0x5d0,
 };
 
@@ -2532,10 +2532,13 @@ mod tests {
     fn runs_native_float_and_containers() {
         let elf = compile_src(
             "type Boxed = Box(Float) | Empty\n\
+             fn scale(x: Float, k: Float) -> Float { x * k }\n\
+             fn absf(x: Float) -> Float { if x < 0.0 { -x } else { x } }\n\
              fn main() {\n\
              \x20 let x = 2.5\n\
-             \x20 let y = x * 2.0\n\
+             \x20 let y = scale(x, 2.0)\n\
              \x20 println(y)\n\
+             \x20 println(absf(-3.25))\n\
              \x20 println(x < y)\n\
              \x20 let xs = [1.5, 2.5]\n\
              \x20 for item in xs { println(item) }\n\
@@ -2549,7 +2552,49 @@ mod tests {
         let output = run_elf(&elf);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "5.000000\ntrue\n1.500000\n2.500000\n3.500000\n4.250000\ninterp = 2.500000/5.000000\n"
+            "5.000000\n3.250000\ntrue\n1.500000\n2.500000\n3.500000\n4.250000\ninterp = 2.500000/5.000000\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_float_aarch64_when_qemu_is_available() {
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let elf = compile_src_with(
+            "fn scale(x: Float, k: Float) -> Float { x * k }\n\
+             fn absf(x: Float) -> Float { if x < 0.0 { -x } else { x } }\n\
+             fn main() {\n\
+             \x20 println(scale(1.5, 2.0))\n\
+             \x20 println(absf(-3.25))\n\
+             \x20 let x = 1.25\n\
+             \x20 println(\"x = {x}\")\n\
+             }",
+            Target::Aarch64,
+        );
+        let path = std::env::temp_dir().join(format!(
+            "pl_native_arm_float_{}_{}.elf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, &elf).expect("write elf");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let mut command = Command::new("qemu-aarch64-static");
+        command.arg(&path);
+        let output = run_command(command);
+        let _ = std::fs::remove_file(path);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "3.000000\n3.250000\nx = 1.250000\n"
         );
         assert_eq!(output.status.code(), Some(0));
     }

@@ -761,6 +761,7 @@ pl_char_to_str:
 .global pl_println_float
 pl_println_float:
     sub sp, sp, #16
+    str x30, [sp, #8]
     bl .float_to_str_local
     mov x1, x0
     ldr x2, [x1]
@@ -775,6 +776,7 @@ pl_println_float:
     mov x0, #1
     mov x8, #64
     svc #0
+    ldr x30, [sp, #8]
     add sp, sp, #16
     ret
 

@@ -45,15 +45,15 @@
 
 ## M10 — прогресс
 
-M10a–e закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.4 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
 - DWARF v4 line info;
-- native Char/UTF-8 и Str-интерполяция.
+- native Char/Float, nested ADT/records и Str/Int/Bool/Char/Float-интерполяция.
 
-Осталось в M10f: native async/stdlib/логика, epoll-реактор,
-TLS/envp/auxv/сигналы, полная SLG, native Float/Char/Bytes и интерполяция.
+Осталось в M10f: native Bytes/format specs, async/stdlib/логика,
+epoll-реактор, TLS/envp/auxv/сигналы и полная SLG.
 
 ## Итог
 

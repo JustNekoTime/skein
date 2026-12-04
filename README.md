@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f (modules, cancellation, nonblocking TCP, DWARF, native Char/interpolation); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f.4 (modules, cancellation, nonblocking TCP, DWARF, native Float/Char/nested ADT/interpolation); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -63,7 +63,7 @@ M10 добавляет module visibility для функций, типов, ти
 (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
 с UTF-8 и Str-интерполяцию
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 231 тест; native async/stdlib,
+проверяет типы; `--no-check` отключает это. 232 теста; native async/stdlib,
 полный epoll и envp/TLS остаются в M10f.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
@@ -364,7 +364,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   реактор; `tcp_write` остаётся блокирующим.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
-- Native async/stdlib/логика, epoll, envp/TLS и полная SLG остаются в M10f.
+- Native Bytes/format specs, async/stdlib/логика, epoll, envp/TLS
+  и полная SLG остаются в M10f.
 
 ## Структура
 

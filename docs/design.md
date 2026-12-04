@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.37 (черновик)
+**Версия:** 0.38 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.37 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–d).
+- [x] Дизайн-док v0.38 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.4).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1154,8 +1154,8 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–e — 228.
-- Остаточное (M10): DWARF line tables, native async/stdlib/логика,
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.4 — 232.
+- Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
 ### M10 — Modules, async I/O и DWARF
@@ -1186,7 +1186,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - envp/auxv, TLS, сигналы;
 - полная SLG suspension;
 - native Bytes и format specs.
-- 231 тест после M10a–f.4 (modules, Char, Float, интерполяция, nested ADT).
+- 232 теста после M10a–f.4 (modules, Char, Float, интерполяция, nested ADT).
 
 ---
 
