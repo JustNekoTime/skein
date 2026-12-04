@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use pl_ast::{BinOp as AstBinOp, Block, Expr, Item, Program, Stmt, TypeExpr, UnOp};
+use pl_ast::{
+    BinOp as AstBinOp, Block, Expr, Item, Literal, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp,
+};
 use pl_lexer::Span;
 
 /// Скалярный тип элемента списка.
@@ -46,6 +48,22 @@ pub struct RecordLayout {
     pub fields: Vec<RecordField>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AdtId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdtVariant {
+    pub name: String,
+    pub fields: Vec<ElemType>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdtLayout {
+    pub name: String,
+    pub variants: Vec<AdtVariant>,
+    pub max_fields: u32,
+}
+
 /// Тип значения в core IR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -55,6 +73,7 @@ pub enum Type {
     Unit,
     List(ElemType),
     Record(RecordId),
+    Adt(AdtId),
 }
 
 impl Type {
@@ -66,6 +85,7 @@ impl Type {
             Type::Unit => "()".to_string(),
             Type::List(elem) => format!("[{}]", elem.name()),
             Type::Record(id) => format!("record#{}", id.0),
+            Type::Adt(id) => format!("adt#{}", id.0),
         }
     }
 }
@@ -178,6 +198,16 @@ pub enum Inst {
         offset: u32,
         ty: ElemType,
     },
+    AdtMake {
+        dst: Reg,
+        adt: AdtId,
+        variant: u32,
+        values: Vec<Reg>,
+    },
+    AdtTag {
+        dst: Reg,
+        src: Reg,
+    },
     Call {
         dst: Option<Reg>,
         function: String,
@@ -219,6 +249,7 @@ impl Function {
 pub struct Module {
     pub functions: Vec<Function>,
     pub records: Vec<RecordLayout>,
+    pub adts: Vec<AdtLayout>,
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +278,16 @@ impl std::error::Error for LowerError {}
 #[derive(Default)]
 struct Layouts {
     records: Vec<RecordLayout>,
+    adts: Vec<AdtLayout>,
+    adt_by_name: HashMap<String, AdtId>,
+    constructors: HashMap<String, ConstructorInfo>,
+}
+
+#[derive(Clone, Debug)]
+struct ConstructorInfo {
+    adt: AdtId,
+    variant: u32,
+    fields: Vec<ElemType>,
 }
 
 impl Layouts {
@@ -300,6 +341,7 @@ impl Value {
 
 pub fn lower(program: &Program) -> Result<Module, LowerError> {
     let mut layouts = Layouts::default();
+    collect_adts(program, &mut layouts)?;
     let mut decls = Vec::new();
     for item in &program.items {
         if let Item::Fn(function) = item {
@@ -335,6 +377,7 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
     Ok(Module {
         functions,
         records: layouts.records,
+        adts: layouts.adts,
     })
 }
 
@@ -391,7 +434,7 @@ fn lower_function(
                         elem,
                         elems: Vec::new(),
                     }),
-                    Type::Record(_) => {
+                    Type::Record(_) | Type::Adt(_) => {
                         lowerer.emit(Inst::ConstInt { dst: reg, value: 0 });
                     }
                     Type::Unit => {}
@@ -405,12 +448,113 @@ fn lower_function(
     Ok(lowerer.function)
 }
 
+fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerError> {
+    for item in &program.items {
+        let Item::Type(decl) = item else {
+            continue;
+        };
+        if !decl.params.is_empty() {
+            continue;
+        }
+        let is_adt = matches!(decl.value, TypeExpr::Sum { .. } | TypeExpr::Named { .. });
+        if !is_adt {
+            continue;
+        }
+        if layouts.adt_by_name.contains_key(&decl.name.name) {
+            continue;
+        }
+        let id = AdtId(layouts.adts.len() as u32);
+        layouts.adts.push(AdtLayout {
+            name: decl.name.name.clone(),
+            variants: Vec::new(),
+            max_fields: 0,
+        });
+        layouts.adt_by_name.insert(decl.name.name.clone(), id);
+    }
+
+    for item in &program.items {
+        let Item::Type(decl) = item else {
+            continue;
+        };
+        let Some(id) = layouts.adt_by_name.get(&decl.name.name).copied() else {
+            continue;
+        };
+        let variants = match &decl.value {
+            TypeExpr::Sum { variants, .. } => variants.clone(),
+            TypeExpr::Named { .. } => vec![decl.value.clone()],
+            _ => continue,
+        };
+        let mut lowered = Vec::new();
+        for variant in &variants {
+            let TypeExpr::Named { path, args, span } = &variant else {
+                return Err(LowerError::new(
+                    "вариант ADT должен иметь имя",
+                    variant.span(),
+                ));
+            };
+            let Some(name) = path.last() else {
+                return Err(LowerError::new("пустое имя варианта", *span));
+            };
+            let mut fields = Vec::new();
+            for arg in args {
+                let ty = type_from_expr(arg, layouts)?;
+                let elem = match ty {
+                    Type::Int => ElemType::Int,
+                    Type::Bool => ElemType::Bool,
+                    Type::Str => ElemType::Str,
+                    other => {
+                        return Err(LowerError::new(
+                            format!("поле варианта типа {} пока не поддерживается", other.name()),
+                            arg.span(),
+                        ));
+                    }
+                };
+                fields.push(elem);
+            }
+            lowered.push(AdtVariant {
+                name: name.name.clone(),
+                fields,
+            });
+        }
+        let max_fields = lowered
+            .iter()
+            .map(|variant| variant.fields.len() as u32)
+            .max()
+            .unwrap_or(0);
+        layouts.adts[id.0 as usize].variants = lowered;
+        layouts.adts[id.0 as usize].max_fields = max_fields;
+    }
+
+    for (adt_index, adt) in layouts.adts.iter().enumerate() {
+        for (variant_index, variant) in adt.variants.iter().enumerate() {
+            layouts.constructors.insert(
+                variant.name.clone(),
+                ConstructorInfo {
+                    adt: AdtId(adt_index as u32),
+                    variant: variant_index as u32,
+                    fields: variant.fields.clone(),
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
 fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerError> {
     match ty {
-        TypeExpr::Named { path, span, .. } => {
+        TypeExpr::Named { path, args, span } => {
             let Some(name) = path.last() else {
                 return Err(LowerError::new("пустой тип", *span));
             };
+            if let Some(id) = layouts.adt_by_name.get(&name.name).copied() {
+                if !args.is_empty() {
+                    return Err(LowerError::new(
+                        "generic ADT в native пока не поддерживаются",
+                        *span,
+                    ));
+                }
+                return Ok(Type::Adt(id));
+            }
             let lower = name.name.to_ascii_lowercase();
             if is_integer_type(&lower) {
                 Ok(Type::Int)
@@ -530,16 +674,19 @@ impl<'a> FunctionLowerer<'a> {
         label
     }
 
-    fn lookup(&self, name: &str, span: Span) -> Result<Value, LowerError> {
+    fn try_lookup(&self, name: &str) -> Option<Value> {
         for scope in self.locals.iter().rev() {
             if let Some(value) = scope.get(name) {
-                return Ok(*value);
+                return Some(*value);
             }
         }
-        Err(LowerError::new(
-            format!("нативный бэкенд: неизвестное имя `{name}`"),
-            span,
-        ))
+        None
+    }
+
+    fn lookup(&self, name: &str, span: Span) -> Result<Value, LowerError> {
+        self.try_lookup(name).ok_or_else(|| {
+            LowerError::new(format!("нативный бэкенд: неизвестное имя `{name}`"), span)
+        })
     }
 
     fn define(&mut self, name: String, value: Value) {
@@ -675,7 +822,39 @@ impl<'a> FunctionLowerer<'a> {
                 });
                 Ok(Value::scalar(Type::Str, dst))
             }
-            Expr::Ident(ident) => self.lookup(&ident.name, ident.span),
+            Expr::Ident(ident) => {
+                if let Some(value) = self.try_lookup(&ident.name) {
+                    return Ok(value);
+                }
+                if let Some(info) = self.layouts.constructors.get(&ident.name).cloned() {
+                    if info.fields.is_empty() {
+                        return self.lower_constructor(&info, &[], ident.span);
+                    }
+                }
+                Err(LowerError::new(
+                    format!("нативный бэкенд: неизвестное имя `{}`", ident.name),
+                    ident.span,
+                ))
+            }
+            Expr::Path { segments, span } => {
+                let Some(last) = segments.last() else {
+                    return Err(LowerError::new("пустой путь", *span));
+                };
+                if let Some(info) = self.layouts.constructors.get(&last.name).cloned() {
+                    if info.fields.is_empty() {
+                        return self.lower_constructor(&info, &[], *span);
+                    }
+                }
+                Err(LowerError::new(
+                    format!("нативный бэкенд: неизвестный путь `{}`", last.name),
+                    *span,
+                ))
+            }
+            Expr::Match {
+                scrutinee,
+                arms,
+                span,
+            } => self.lower_match(scrutinee, arms, *span),
             Expr::Unary { op, expr, span } => {
                 let value = self.lower_expr(expr)?;
                 let (op, ty) = match op {
@@ -724,16 +903,25 @@ impl<'a> FunctionLowerer<'a> {
                 span,
             } => self.lower_if(cond, then_block, else_branch.as_deref(), *span),
             Expr::Call { callee, args, span } => {
-                let Expr::Ident(ident) = callee.as_ref() else {
-                    return Err(LowerError::new(
-                        "нативный бэкенд M4a поддерживает только прямые вызовы функций",
-                        *span,
-                    ));
+                let (name, name_span) = match callee.as_ref() {
+                    Expr::Ident(ident) => (ident.name.clone(), ident.span),
+                    Expr::Path { segments, span } => {
+                        let Some(last) = segments.last() else {
+                            return Err(LowerError::new("пустой путь вызова", *span));
+                        };
+                        (last.name.clone(), *span)
+                    }
+                    _ => {
+                        return Err(LowerError::new(
+                            "нативный бэкенд поддерживает только прямые вызовы функций",
+                            *span,
+                        ));
+                    }
                 };
-                if ident.name == "println" {
+                if name == "println" {
                     return self.lower_println(args, *span);
                 }
-                if ident.name == "len" && args.len() == 1 {
+                if name == "len" && args.len() == 1 {
                     let value = self.lower_expr(&args[0])?;
                     if value.ty == Type::Str {
                         let Some(src) = value.reg else {
@@ -756,17 +944,19 @@ impl<'a> FunctionLowerer<'a> {
                         args[0].span(),
                     ));
                 }
-                let Some(signature) = self.signatures.get(&ident.name).cloned() else {
+                if let Some(info) = self.layouts.constructors.get(&name).cloned() {
+                    return self.lower_constructor(&info, args, *span);
+                }
+                let Some(signature) = self.signatures.get(&name).cloned() else {
                     return Err(LowerError::new(
-                        format!("неизвестная функция `{}`", ident.name),
-                        *span,
+                        format!("неизвестная функция `{name}`"),
+                        name_span,
                     ));
                 };
                 if args.len() != signature.params.len() {
                     return Err(LowerError::new(
                         format!(
-                            "`{}` ожидает {} аргументов, получено {}",
-                            ident.name,
+                            "`{name}` ожидает {} аргументов, получено {}",
                             signature.params.len(),
                             args.len()
                         ),
@@ -779,8 +969,7 @@ impl<'a> FunctionLowerer<'a> {
                     if value.ty != *expected {
                         return Err(LowerError::new(
                             format!(
-                                "аргумент `{}` ожидает {}, получено {}",
-                                ident.name,
+                                "аргумент `{name}` ожидает {}, получено {}",
                                 expected.name(),
                                 value.ty.name()
                             ),
@@ -799,7 +988,7 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 self.emit(Inst::Call {
                     dst,
-                    function: ident.name.clone(),
+                    function: name,
                     args: lowered,
                 });
                 Ok(match dst {
@@ -947,6 +1136,391 @@ impl<'a> FunctionLowerer<'a> {
                 span,
             )),
         }
+    }
+
+    fn lower_constructor(
+        &mut self,
+        info: &ConstructorInfo,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if args.len() != info.fields.len() {
+            return Err(LowerError::new(
+                format!(
+                    "конструктор ожидает {} аргументов, получено {}",
+                    info.fields.len(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        let mut values = Vec::new();
+        for (arg, expected) in args.iter().zip(info.fields.iter()) {
+            let value = self.lower_expr(arg)?;
+            if value.ty != expected.ty() {
+                return Err(LowerError::new(
+                    format!(
+                        "аргумент конструктора ожидает {}, получено {}",
+                        expected.ty().name(),
+                        value.ty.name()
+                    ),
+                    arg.span(),
+                ));
+            }
+            let Some(reg) = value.reg else {
+                return Err(LowerError::new(
+                    "аргумент конструктора без регистра",
+                    arg.span(),
+                ));
+            };
+            values.push(reg);
+        }
+        let dst = self.alloc_reg(Type::Adt(info.adt));
+        self.emit(Inst::AdtMake {
+            dst,
+            adt: info.adt,
+            variant: info.variant,
+            values,
+        });
+        Ok(Value::scalar(Type::Adt(info.adt), dst))
+    }
+
+    fn combine_cond(&mut self, cond: &mut Option<Reg>, new: Reg) {
+        match cond.take() {
+            None => *cond = Some(new),
+            Some(previous) => {
+                let dst = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst,
+                    op: BinaryOp::And,
+                    lhs: previous,
+                    rhs: new,
+                });
+                *cond = Some(dst);
+            }
+        }
+    }
+
+    fn emit_default(&mut self, ty: Type, span: Span) -> Result<Reg, LowerError> {
+        let dst = self.alloc_reg(ty);
+        match ty {
+            Type::Int => self.emit(Inst::ConstInt { dst, value: 0 }),
+            Type::Bool => self.emit(Inst::ConstBool { dst, value: false }),
+            Type::Str => self.emit(Inst::ConstStr {
+                dst,
+                value: String::new(),
+            }),
+            Type::List(elem) => self.emit(Inst::ListMake {
+                dst,
+                elem,
+                elems: Vec::new(),
+            }),
+            Type::Record(_) | Type::Adt(_) => {
+                self.emit(Inst::ConstInt { dst, value: 0 });
+            }
+            Type::Unit => {
+                return Err(LowerError::new("у () нет значения по умолчанию", span));
+            }
+        }
+        Ok(dst)
+    }
+
+    fn lower_constructor_pattern(
+        &mut self,
+        info: &ConstructorInfo,
+        args: &[Pattern],
+        source: Reg,
+        source_ty: Type,
+        cond: &mut Option<Reg>,
+        span: Span,
+    ) -> Result<(), LowerError> {
+        let Type::Adt(adt) = source_ty else {
+            return Err(LowerError::new("конструкторный паттерн ожидает ADT", span));
+        };
+        if adt != info.adt {
+            return Err(LowerError::new("конструктор из другого ADT", span));
+        }
+        if args.len() != info.fields.len() {
+            return Err(LowerError::new(
+                "несовпадение числа полей конструктора",
+                span,
+            ));
+        }
+        let tag = self.alloc_reg(Type::Int);
+        self.emit(Inst::AdtTag {
+            dst: tag,
+            src: source,
+        });
+        let expected = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: expected,
+            value: i64::from(info.variant),
+        });
+        let equal = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: equal,
+            op: BinaryOp::Eq,
+            lhs: tag,
+            rhs: expected,
+        });
+        self.combine_cond(cond, equal);
+        for (index, (arg, field)) in args.iter().zip(info.fields.iter()).enumerate() {
+            let field_reg = self.alloc_reg(field.ty());
+            self.emit(Inst::FieldLoad {
+                dst: field_reg,
+                base: source,
+                offset: 8 + (index as u32) * 8,
+                ty: *field,
+            });
+            self.lower_pattern(arg, field_reg, field.ty(), cond)?;
+        }
+        Ok(())
+    }
+
+    fn lower_pattern(
+        &mut self,
+        pattern: &Pattern,
+        source: Reg,
+        source_ty: Type,
+        cond: &mut Option<Reg>,
+    ) -> Result<(), LowerError> {
+        match pattern {
+            Pattern::Wildcard { .. } => Ok(()),
+            Pattern::Ident(ident) => {
+                if let Some(info) = self.layouts.constructors.get(&ident.name).cloned() {
+                    if info.fields.is_empty() {
+                        return self.lower_constructor_pattern(
+                            &info,
+                            &[],
+                            source,
+                            source_ty,
+                            cond,
+                            ident.span,
+                        );
+                    }
+                    return Err(LowerError::new(
+                        format!(
+                            "конструктор `{}` требует {} аргументов",
+                            ident.name,
+                            info.fields.len()
+                        ),
+                        ident.span,
+                    ));
+                }
+                self.define(ident.name.clone(), Value::scalar(source_ty, source));
+                Ok(())
+            }
+            Pattern::Literal { value, span } => {
+                let literal = match (value, source_ty) {
+                    (Literal::Int(value), Type::Int) => {
+                        let reg = self.alloc_reg(Type::Int);
+                        self.emit(Inst::ConstInt {
+                            dst: reg,
+                            value: *value,
+                        });
+                        reg
+                    }
+                    (Literal::Bool(value), Type::Bool) => {
+                        let reg = self.alloc_reg(Type::Bool);
+                        self.emit(Inst::ConstBool {
+                            dst: reg,
+                            value: *value,
+                        });
+                        reg
+                    }
+                    (Literal::Str(value), Type::Str) => {
+                        let reg = self.alloc_reg(Type::Str);
+                        self.emit(Inst::ConstStr {
+                            dst: reg,
+                            value: value.clone(),
+                        });
+                        reg
+                    }
+                    _ => {
+                        return Err(LowerError::new(
+                            "литеральный паттерн не совпадает с типом match",
+                            *span,
+                        ));
+                    }
+                };
+                let equal = self.alloc_reg(Type::Bool);
+                if source_ty == Type::Str {
+                    self.emit(Inst::StrEq {
+                        dst: equal,
+                        lhs: source,
+                        rhs: literal,
+                    });
+                } else {
+                    self.emit(Inst::Binary {
+                        dst: equal,
+                        op: BinaryOp::Eq,
+                        lhs: source,
+                        rhs: literal,
+                    });
+                }
+                self.combine_cond(cond, equal);
+                Ok(())
+            }
+            Pattern::Constructor { path, args, span } => {
+                let Some(name) = path.last() else {
+                    return Err(LowerError::new("пустой конструктор в паттерне", *span));
+                };
+                let Some(info) = self.layouts.constructors.get(&name.name).cloned() else {
+                    return Err(LowerError::new(
+                        format!("неизвестный конструктор `{}`", name.name),
+                        *span,
+                    ));
+                };
+                self.lower_constructor_pattern(&info, args, source, source_ty, cond, *span)
+            }
+            Pattern::Record { fields, span } => {
+                let Type::Record(id) = source_ty else {
+                    return Err(LowerError::new("record-паттерн ожидает запись", *span));
+                };
+                let layout = self.layouts.records[id.0 as usize].clone();
+                for (name, pattern) in fields {
+                    let Some((index, field)) = layout
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, field)| field.name == name.name)
+                    else {
+                        return Err(LowerError::new(
+                            format!("в записи нет поля `{}`", name.name),
+                            name.span,
+                        ));
+                    };
+                    let field_reg = self.alloc_reg(field.ty.ty());
+                    self.emit(Inst::FieldLoad {
+                        dst: field_reg,
+                        base: source,
+                        offset: (index as u32) * 8,
+                        ty: field.ty,
+                    });
+                    match pattern {
+                        Some(pattern) => {
+                            self.lower_pattern(pattern, field_reg, field.ty.ty(), cond)?;
+                        }
+                        None => {
+                            self.define(name.name.clone(), Value::scalar(field.ty.ty(), field_reg))
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Pattern::Or { span, .. } => Err(LowerError::new(
+                "or-паттерны в native пока не поддерживаются",
+                *span,
+            )),
+            Pattern::List { span, .. } => Err(LowerError::new(
+                "list-паттерны в native пока не поддерживаются",
+                *span,
+            )),
+            Pattern::Tuple { span, .. } => Err(LowerError::new(
+                "tuple-паттерны в native пока не поддерживаются",
+                *span,
+            )),
+        }
+    }
+
+    fn lower_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let value = self.lower_expr(scrutinee)?;
+        let Some(source) = value.reg else {
+            return Err(LowerError::new("match по значению без регистра", span));
+        };
+        let source_ty = value.ty;
+        let fallback = self.fresh_label();
+        let end = self.fresh_label();
+        let mut result: Option<(Type, Reg)> = None;
+
+        for (index, arm) in arms.iter().enumerate() {
+            let body_label = self.fresh_label();
+            let fail = if index + 1 == arms.len() {
+                fallback
+            } else {
+                self.fresh_label()
+            };
+            self.locals.push(HashMap::new());
+            let mut cond = None;
+            self.lower_pattern(&arm.pattern, source, source_ty, &mut cond)?;
+            if let Some(cond) = cond {
+                self.emit(Inst::BrIf {
+                    cond,
+                    then_label: body_label,
+                    else_label: fail,
+                });
+            } else {
+                self.emit(Inst::Jump(body_label));
+            }
+            self.emit(Inst::Label(body_label));
+            if let Some(guard) = &arm.guard {
+                let guard = self.lower_expr(guard)?;
+                if guard.ty != Type::Bool {
+                    return Err(LowerError::new("guard должен быть Bool", arm.span));
+                }
+                let Some(guard) = guard.reg else {
+                    return Err(LowerError::new("guard без регистра", arm.span));
+                };
+                let ok = self.fresh_label();
+                self.emit(Inst::BrIf {
+                    cond: guard,
+                    then_label: ok,
+                    else_label: fail,
+                });
+                self.emit(Inst::Label(ok));
+            }
+            let body = self.lower_expr(&arm.body)?;
+            if body.ty != Type::Unit {
+                match &result {
+                    None => {
+                        let dst = self.alloc_reg(body.ty);
+                        result = Some((body.ty, dst));
+                    }
+                    Some((ty, _)) if *ty == body.ty => {}
+                    Some((ty, _)) => {
+                        return Err(LowerError::new(
+                            format!(
+                                "ветви match имеют разные типы: {} и {}",
+                                ty.name(),
+                                body.ty.name()
+                            ),
+                            arm.body.span(),
+                        ));
+                    }
+                }
+                let (_, dst) = result.expect("result allocated");
+                let Some(src) = body.reg else {
+                    return Err(LowerError::new("ветвь match без регистра", arm.body.span()));
+                };
+                self.emit(Inst::Copy { dst, src });
+            }
+            self.locals.pop();
+            self.emit(Inst::Jump(end));
+            if index + 1 != arms.len() {
+                self.emit(Inst::Label(fail));
+            }
+        }
+
+        self.emit(Inst::Label(fallback));
+        if let Some((ty, dst)) = result {
+            let fallback_value = self.emit_default(ty, span)?;
+            self.emit(Inst::Copy {
+                dst,
+                src: fallback_value,
+            });
+        }
+        self.emit(Inst::Jump(end));
+        self.emit(Inst::Label(end));
+
+        Ok(match result {
+            Some((ty, reg)) => Value::scalar(ty, reg),
+            None => Value::unit(),
+        })
     }
 
     fn lower_record(
@@ -1503,6 +2077,31 @@ mod tests {
             main.body
                 .iter()
                 .any(|inst| matches!(inst, Inst::PrintStrValue(_)))
+        );
+    }
+
+    #[test]
+    fn lowers_adt_and_match() {
+        let module = lower_src(
+            "type Maybe = Nothing | Just(Int)\n\
+             fn get(value: Maybe) -> Int {\n\
+             \x20 match value { Nothing => 0, Just(x) => x }\n\
+             \x20 }\n\
+             fn main() { println(get(Just(7))) }",
+        );
+        assert_eq!(module.adts.len(), 1);
+        assert_eq!(module.adts[0].variants.len(), 2);
+        let main = module.functions.iter().find(|f| f.name == "main").unwrap();
+        assert!(
+            main.body
+                .iter()
+                .any(|inst| matches!(inst, Inst::AdtMake { .. }))
+        );
+        let get = module.functions.iter().find(|f| f.name == "get").unwrap();
+        assert!(
+            get.body
+                .iter()
+                .any(|inst| matches!(inst, Inst::AdtTag { .. }))
         );
     }
 

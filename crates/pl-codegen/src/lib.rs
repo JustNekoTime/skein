@@ -20,7 +20,7 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use object::read::{Object as _, ObjectSection as _, ObjectSymbol as _};
 use object::{RelocationKind, RelocationTarget, SectionIndex, SectionKind, SymbolIndex};
-use pl_ir::{BinaryOp, ElemType, Inst, RecordLayout, Type, UnaryOp};
+use pl_ir::{AdtLayout, BinaryOp, ElemType, Inst, RecordLayout, Type, UnaryOp};
 
 #[derive(Clone, Debug)]
 pub struct CodegenError {
@@ -51,7 +51,7 @@ pub fn compile(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
 
 fn cl_type(ty: Type) -> Option<cl::Type> {
     match ty {
-        Type::Int | Type::Str | Type::List(_) | Type::Record(_) => Some(cl::I64),
+        Type::Int | Type::Str | Type::List(_) | Type::Record(_) | Type::Adt(_) => Some(cl::I64),
         Type::Bool => Some(cl::I8),
         Type::Unit => None,
     }
@@ -89,6 +89,7 @@ struct CompiledModule {
     list_concat_id: FuncId,
     data_ids: HashMap<String, DataId>,
     records: Vec<RecordLayout>,
+    adts: Vec<AdtLayout>,
 }
 
 fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
@@ -235,6 +236,7 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
         list_concat_id,
         data_ids,
         records: module.records.clone(),
+        adts: module.adts.clone(),
     };
 
     for function in &module.functions {
@@ -497,6 +499,50 @@ fn compile_function(
                 if *ty == ElemType::Bool {
                     value = builder.ins().ireduce(cl::I8, value);
                 }
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::AdtMake {
+                dst,
+                adt,
+                variant,
+                values,
+            } => {
+                let layout = compiled
+                    .adts
+                    .get(adt.0 as usize)
+                    .ok_or_else(|| CodegenError::new("неизвестный layout ADT"))?;
+                let Some(variant_layout) = layout.variants.get(*variant as usize) else {
+                    return Err(CodegenError::new("неизвестный вариант ADT"));
+                };
+                if variant_layout.fields.len() != values.len() {
+                    return Err(CodegenError::new("AdtMake: несовпадение полей"));
+                }
+                let size = builder
+                    .ins()
+                    .iconst(cl::I64, (8 + i64::from(layout.max_fields) * 8).max(8));
+                let alloc = compiled
+                    .module
+                    .declare_func_in_func(compiled.alloc_id, builder.func);
+                let call = builder.ins().call(alloc, &[size]);
+                let ptr = builder.inst_results(call)[0];
+                let tag = builder.ins().iconst(cl::I64, i64::from(*variant));
+                builder.ins().store(MemFlags::new(), tag, ptr, 0);
+                for (index, (field, reg)) in
+                    variant_layout.fields.iter().zip(values.iter()).enumerate()
+                {
+                    let mut value = builder.use_var(variables[reg.0 as usize]);
+                    if *field == ElemType::Bool {
+                        value = builder.ins().uextend(cl::I64, value);
+                    }
+                    builder
+                        .ins()
+                        .store(MemFlags::new(), value, ptr, 8 + (index as i32) * 8);
+                }
+                builder.def_var(variables[dst.0 as usize], ptr);
+            }
+            Inst::AdtTag { dst, src } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let value = builder.ins().load(cl::I64, MemFlags::new(), src, 0);
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::Call {
@@ -1212,6 +1258,52 @@ mod tests {
         );
         let output = run_elf(&elf);
         assert_eq!(String::from_utf8_lossy(&output.stdout), "Bob\nAda\ntrue\n");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_adt_and_match() {
+        let elf = compile_src(
+            "type Maybe = Nothing | Just(Int)\n\
+             type Shape = Circle(Int) | Rect(Int, Int)\n\
+             fn unwrap(value: Maybe, fallback: Int) -> Int {\n\
+             \x20 match value {\n\
+             \x20   Nothing => fallback\n\
+             \x20   Just(x) => x\n\
+             \x20 }\n\
+             \x20 }\n\
+             fn area(shape: Shape) -> Int {\n\
+             \x20 match shape {\n\
+             \x20   Circle(r) => 3 * r * r\n\
+             \x20   Rect(w, h) => w * h\n\
+             \x20 }\n\
+             \x20 }\n\
+             fn sign(n: Int) -> Int {\n\
+             \x20 match n {\n\
+             \x20   x if x > 0 => 1\n\
+             \x20   0 => 0\n\
+             \x20   _ => -1\n\
+             \x20 }\n\
+             \x20 }\n\
+             fn record_name(user: %{name: Str, age: Int}) -> Str {\n\
+             \x20 match user { %{name} => name }\n\
+             \x20 }\n\
+             fn main() -> Int {\n\
+             \x20 println(unwrap(Just(42), 0))\n\
+             \x20 println(unwrap(Nothing, 7))\n\
+             \x20 println(area(Circle(2)))\n\
+             \x20 println(area(Rect(3, 4)))\n\
+             \x20 println(sign(10))\n\
+             \x20 println(sign(-5))\n\
+             \x20 println(record_name(%{name: \"Ada\", age: 42}))\n\
+             \x20 0\n\
+             \x20 }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "42\n7\n12\n12\n1\n-1\nAda\n"
+        );
         assert_eq!(output.status.code(), Some(0));
     }
 
