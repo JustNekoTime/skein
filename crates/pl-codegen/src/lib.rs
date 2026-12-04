@@ -158,6 +158,11 @@ struct CompiledModule {
     file_exists_id: FuncId,
     env_get_id: FuncId,
     raise_id: FuncId,
+    sleep_id: FuncId,
+    str_starts_id: FuncId,
+    str_ends_id: FuncId,
+    str_trim_id: FuncId,
+    parse_int_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -348,6 +353,28 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let raise_id = object_module
         .declare_function("pl_raise", Linkage::Import, &println_str_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_raise: {error}")))?;
+    let sleep_id = object_module
+        .declare_function("pl_sleep", Linkage::Import, &println_str_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_sleep: {error}")))?;
+    let str_bool_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::I8));
+        sig
+    };
+    let str_starts_id = object_module
+        .declare_function("pl_str_starts", Linkage::Import, &str_bool_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_starts: {error}")))?;
+    let str_ends_id = object_module
+        .declare_function("pl_str_ends", Linkage::Import, &str_bool_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_ends: {error}")))?;
+    let str_trim_id = object_module
+        .declare_function("pl_str_trim", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_trim: {error}")))?;
+    let parse_int_id = object_module
+        .declare_function("pl_parse_int", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_parse_int: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -498,6 +525,11 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         file_exists_id,
         env_get_id,
         raise_id,
+        sleep_id,
+        str_starts_id,
+        str_ends_id,
+        str_trim_id,
+        parse_int_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -1004,6 +1036,51 @@ fn compile_function(
                     .declare_func_in_func(compiled.write_file_id, builder.func);
                 builder.ins().call(callee, &[path, content]);
             }
+            Inst::StrStartsWith { dst, text, pattern } => {
+                let text = builder.use_var(variables[text.0 as usize]);
+                let pattern = builder.use_var(variables[pattern.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_starts_id, builder.func);
+                let call = builder.ins().call(callee, &[text, pattern]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrEndsWith { dst, text, pattern } => {
+                let text = builder.use_var(variables[text.0 as usize]);
+                let pattern = builder.use_var(variables[pattern.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_ends_id, builder.func);
+                let call = builder.ins().call(callee, &[text, pattern]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrTrim { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_trim_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ParseInt { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.parse_int_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::Sleep { millis } => {
+                let millis = builder.use_var(variables[millis.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.sleep_id, builder.func);
+                builder.ins().call(callee, &[millis]);
+            }
             Inst::Raise { signal } => {
                 let signal = builder.use_var(variables[signal.0 as usize]);
                 let callee = compiled
@@ -1500,6 +1577,11 @@ struct StubLayout {
     file_exists: usize,
     env_get: usize,
     raise: usize,
+    sleep: usize,
+    str_starts: usize,
+    str_ends: usize,
+    str_trim: usize,
+    parse_int: usize,
     list_get_safe: usize,
 }
 
@@ -1689,6 +1771,11 @@ fn link_object(
         ("pl_file_exists", Some(stubs.file_exists)),
         ("pl_env_get", Some(stubs.env_get)),
         ("pl_raise", Some(stubs.raise)),
+        ("pl_sleep", Some(stubs.sleep)),
+        ("pl_str_starts", Some(stubs.str_starts)),
+        ("pl_str_ends", Some(stubs.str_ends)),
+        ("pl_str_trim", Some(stubs.str_trim)),
+        ("pl_parse_int", Some(stubs.parse_int)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -3210,6 +3297,109 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
         assert!(String::from_utf8_lossy(&output.stderr).contains("fatal signal"));
         assert_eq!(output.status.code(), Some(139));
+    }
+
+    #[test]
+    fn runs_native_async_sequential_and_assert() {
+        let source = "async fn twice(x: Int) -> Int { x * 2 }\n\
+             fn main() {\n\
+             \x20 assert(1 < 2)\n\
+             \x20 assert_eq(2 + 2, 4)\n\
+             \x20 println(fmt_hex(255))\n\
+             \x20 println(fmt_bin(5))\n\
+             \x20 let t = spawn { 21 }\n\
+             \x20 println(await t)\n\
+             \x20 println(await twice(5))\n\
+             \x20 let u = spawn {\n\
+             \x20   sleep(1)\n\
+             \x20   7\n\
+             \x20 }\n\
+             \x20 println(await u)\n\
+             }";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "0xff\n0b101\n21\n10\n7\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+
+        let fail = compile_src("fn main() { assert(false) }");
+        let output = run_elf(&fail);
+        assert_eq!(output.status.code(), Some(101));
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_async_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "0xff\n0b101\n21\n10\n7\n"
+            );
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_text_builtins() {
+        let source = "fn main() {\n\
+             \x20 println(starts_with(&\"hello\", \"he\"))\n\
+             \x20 println(starts_with(&\"hello\", \"lo\"))\n\
+             \x20 println(ends_with(&\"hello\", \"lo\"))\n\
+             \x20 println(ends_with(&\"hello\", \"he\"))\n\
+             \x20 println(trim(&\"  hi \\n\"))\n\
+             \x20 println(parse_int(&\"  -42 \"))\n\
+             \x20 println(parse_int(&\"+7\"))\n\
+             }";
+        let expected = "true\nfalse\ntrue\nfalse\nhi\n-42\n7\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_text_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
     }
 
     #[test]

@@ -1655,3 +1655,220 @@ pl_raise:
     mov eax, 62
     syscall
     ret
+
+
+# pl_sleep(i64 millis).
+.p2align 4
+.global pl_sleep
+pl_sleep:
+    sub rsp, 16
+    mov rax, rdi
+    xor edx, edx
+    mov rcx, 1000
+    div rcx
+    mov [rsp], rax
+    imul rdx, rdx, 1000000
+    mov [rsp+8], rdx
+    mov rdi, rsp
+    xor esi, esi
+    mov eax, 35
+    syscall
+    add rsp, 16
+    ret
+
+
+# pl_str_starts(Str*, Str*) -> Bool.
+.p2align 4
+.global pl_str_starts
+pl_str_starts:
+    mov r8, [rdi]
+    mov r9, [rsi]
+    cmp r9, r8
+    ja .str_starts_no
+    lea r10, [rdi+8]
+    lea r11, [rsi+8]
+    xor ecx, ecx
+.str_starts_loop:
+    cmp rcx, r9
+    jae .str_starts_yes
+    mov al, [r10+rcx]
+    cmp al, [r11+rcx]
+    jne .str_starts_no
+    inc rcx
+    jmp .str_starts_loop
+.str_starts_yes:
+    mov eax, 1
+    ret
+.str_starts_no:
+    xor eax, eax
+    ret
+
+# pl_str_ends(Str*, Str*) -> Bool.
+.p2align 4
+.global pl_str_ends
+pl_str_ends:
+    mov r8, [rdi]
+    mov r9, [rsi]
+    cmp r9, r8
+    ja .str_ends_no
+    mov rdx, r8
+    sub rdx, r9
+    lea r10, [rdi+8]
+    lea r11, [rsi+8]
+    xor ecx, ecx
+.str_ends_loop:
+    cmp rcx, r9
+    jae .str_ends_yes
+    mov al, [r10+rdx]
+    add r10, 1
+    cmp al, [r11+rcx]
+    jne .str_ends_no
+    inc rcx
+    jmp .str_ends_loop
+.str_ends_yes:
+    mov eax, 1
+    ret
+.str_ends_no:
+    xor eax, eax
+    ret
+
+# pl_str_trim(Str*) -> Str*.
+.p2align 4
+.global pl_str_trim
+pl_str_trim:
+    mov r8, [rdi]
+    lea r9, [rdi+8]
+    xor r10d, r10d
+    mov r11, r8
+.str_trim_start:
+    cmp r10, r11
+    jae .str_trim_ready
+    movzx eax, byte ptr [r9+r10]
+    cmp al, ' '
+    je .str_trim_start_yes
+    cmp al, 9
+    jb .str_trim_start_no
+    cmp al, 13
+    jbe .str_trim_start_yes
+    jmp .str_trim_start_no
+.str_trim_start_yes:
+    inc r10
+    jmp .str_trim_start
+.str_trim_start_no:
+.str_trim_end:
+    cmp r11, r10
+    jbe .str_trim_ready
+    movzx eax, byte ptr [r9+r11-1]
+    cmp al, ' '
+    je .str_trim_end_yes
+    cmp al, 9
+    jb .str_trim_ready
+    cmp al, 13
+    ja .str_trim_ready
+.str_trim_end_yes:
+    dec r11
+    jmp .str_trim_end
+.str_trim_ready:
+    mov r8, r11
+    sub r8, r10
+    add r10, r9
+    mov r9, r8
+    add r9, 8
+    add r9, 15
+    and r9, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r9
+    cmp rcx, qword ptr [HEAP_END]
+    ja .str_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r8
+    lea rdi, [rax+8]
+    mov rsi, r10
+    mov rcx, r8
+    rep movsb
+    ret
+.str_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+# pl_parse_int(Str*) -> Int.
+.p2align 4
+.global pl_parse_int
+pl_parse_int:
+    mov r8, [rdi]
+    lea r9, [rdi+8]
+    xor r10d, r10d
+.parse_skip_leading:
+    cmp r10, r8
+    jae .parse_bad
+    movzx eax, byte ptr [r9+r10]
+    cmp al, ' '
+    je .parse_leading_space
+    cmp al, 9
+    jb .parse_sign
+    cmp al, 13
+    ja .parse_sign
+.parse_leading_space:
+    inc r10
+    jmp .parse_skip_leading
+.parse_sign:
+    mov r11d, 1
+    cmp al, '-'
+    jne .parse_plus
+    mov r11d, -1
+    inc r10
+    jmp .parse_digits_start
+.parse_plus:
+    cmp al, '+'
+    jne .parse_digits_start
+    inc r10
+.parse_digits_start:
+    cmp r10, r8
+    jae .parse_bad
+    xor eax, eax
+.parse_digits:
+    cmp r10, r8
+    jae .parse_after_digits
+    movzx edx, byte ptr [r9+r10]
+    cmp dl, '0'
+    jb .parse_trailing
+    cmp dl, '9'
+    ja .parse_trailing
+    imul rax, rax, 10
+    sub rdx, '0'
+    add rax, rdx
+    inc r10
+    jmp .parse_digits
+.parse_trailing:
+    cmp r10, r8
+    jae .parse_after_digits
+    movzx edx, byte ptr [r9+r10]
+    cmp dl, ' '
+    je .parse_trailing_space
+    cmp dl, 9
+    jb .parse_bad
+    cmp dl, 13
+    ja .parse_bad
+.parse_trailing_space:
+    inc r10
+    jmp .parse_trailing
+.parse_after_digits:
+    cmp r11d, 0
+    jg .parse_done
+    neg rax
+.parse_done:
+    ret
+.parse_bad:
+    lea rsi, [rip + .parse_int_msg]
+    mov edx, offset .parse_int_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.parse_int_msg:
+    .ascii "parse_int: invalid number\n"
+.set .parse_int_msg_len, . - .parse_int_msg

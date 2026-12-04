@@ -1826,3 +1826,231 @@ pl_raise:
     mov x8, #129
     svc #0
     ret
+
+
+# pl_sleep(i64 millis).
+.balign 4
+.global pl_sleep
+pl_sleep:
+    sub sp, sp, #32
+    mov x9, x0
+    mov x10, #1000
+    udiv x11, x9, x10
+    msub x12, x11, x10, x9
+    str x11, [sp]
+    movz x13, #0x4240
+    movk x13, #0xf, lsl #16
+    mul x12, x12, x13
+    str x12, [sp, #8]
+    mov x0, sp
+    mov x1, #0
+    mov x8, #101
+    svc #0
+    add sp, sp, #32
+    ret
+
+
+# pl_str_starts(Str*, Str*) -> Bool.
+.balign 4
+.global pl_str_starts
+pl_str_starts:
+    ldr x9, [x0]
+    ldr x10, [x1]
+    cmp x10, x9
+    b.hi .str_starts_no_a
+    add x11, x0, #8
+    add x12, x1, #8
+    mov x13, #0
+.str_starts_loop_a:
+    cmp x13, x10
+    b.hs .str_starts_yes_a
+    ldrb w14, [x11, x13]
+    ldrb w15, [x12, x13]
+    cmp w14, w15
+    b.ne .str_starts_no_a
+    add x13, x13, #1
+    b .str_starts_loop_a
+.str_starts_yes_a:
+    mov x0, #1
+    ret
+.str_starts_no_a:
+    mov x0, #0
+    ret
+
+# pl_str_ends(Str*, Str*) -> Bool.
+.balign 4
+.global pl_str_ends
+pl_str_ends:
+    ldr x9, [x0]
+    ldr x10, [x1]
+    cmp x10, x9
+    b.hi .str_ends_no_a
+    sub x11, x9, x10
+    add x11, x11, x0
+    add x11, x11, #8
+    add x12, x1, #8
+    mov x13, #0
+.str_ends_loop_a:
+    cmp x13, x10
+    b.hs .str_ends_yes_a
+    ldrb w14, [x11, x13]
+    ldrb w15, [x12, x13]
+    cmp w14, w15
+    b.ne .str_ends_no_a
+    add x13, x13, #1
+    b .str_ends_loop_a
+.str_ends_yes_a:
+    mov x0, #1
+    ret
+.str_ends_no_a:
+    mov x0, #0
+    ret
+
+# pl_str_trim(Str*) -> Str*.
+.balign 4
+.global pl_str_trim
+pl_str_trim:
+    ldr x9, [x0]
+    add x10, x0, #8
+    mov x11, #0
+    mov x12, x9
+.str_trim_start_a:
+    cmp x11, x12
+    b.hs .str_trim_ready_a
+    ldrb w13, [x10, x11]
+    cmp w13, #32
+    b.eq .str_trim_start_yes_a
+    cmp w13, #9
+    b.lo .str_trim_end_a
+    cmp w13, #13
+    b.hi .str_trim_end_a
+.str_trim_start_yes_a:
+    add x11, x11, #1
+    b .str_trim_start_a
+.str_trim_end_a:
+    cmp x12, x11
+    b.ls .str_trim_ready_a
+    sub x13, x12, #1
+    ldrb w13, [x10, x13]
+    cmp w13, #32
+    b.eq .str_trim_end_yes_a
+    cmp w13, #9
+    b.lo .str_trim_ready_a
+    cmp w13, #13
+    b.hi .str_trim_ready_a
+.str_trim_end_yes_a:
+    sub x12, x12, #1
+    b .str_trim_end_a
+.str_trim_ready_a:
+    sub x9, x12, x11
+    add x10, x10, x11
+    add x13, x9, #8
+    add x13, x13, #15
+    and x13, x13, #-16
+    movz x14, #0x0100, lsl #16
+    ldr x15, [x14]
+    add x16, x15, x13
+    ldr x17, [x14, #8]
+    cmp x16, x17
+    b.hi .str_oom_a
+    str x16, [x14]
+    mov x14, x15
+    str x9, [x14]
+    add x15, x14, #8
+    mov x11, #0
+.str_trim_copy_a:
+    cmp x11, x9
+    b.hs .str_trim_done_a
+    ldrb w13, [x10, x11]
+    strb w13, [x15, x11]
+    add x11, x11, #1
+    b .str_trim_copy_a
+.str_trim_done_a:
+    mov x0, x14
+    ret
+.str_oom_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_parse_int(Str*) -> Int.
+.balign 4
+.global pl_parse_int
+pl_parse_int:
+    ldr x9, [x0]
+    add x10, x0, #8
+    mov x11, #0
+    mov x12, #1
+.parse_skip_leading_a:
+    cmp x11, x9
+    b.hs .parse_bad_a
+    ldrb w13, [x10, x11]
+    cmp w13, #32
+    b.eq .parse_leading_space_a
+    cmp w13, #9
+    b.lo .parse_sign_a
+    cmp w13, #13
+    b.hi .parse_sign_a
+.parse_leading_space_a:
+    add x11, x11, #1
+    b .parse_skip_leading_a
+.parse_sign_a:
+    cmp w13, #45
+    b.ne .parse_plus_a
+    mov x12, #-1
+    add x11, x11, #1
+    b .parse_digits_start_a
+.parse_plus_a:
+    cmp w13, #43
+    b.ne .parse_digits_start_a
+    add x11, x11, #1
+.parse_digits_start_a:
+    cmp x11, x9
+    b.hs .parse_bad_a
+    mov x13, #0
+    mov x16, #10
+.parse_digits_a:
+    cmp x11, x9
+    b.hs .parse_after_digits_a
+    ldrb w14, [x10, x11]
+    cmp w14, #48
+    b.lo .parse_trailing_a
+    cmp w14, #57
+    b.hi .parse_trailing_a
+    mul x13, x13, x16
+    sub w14, w14, #48
+    add x13, x13, x14
+    add x11, x11, #1
+    b .parse_digits_a
+.parse_trailing_a:
+    cmp x11, x9
+    b.hs .parse_after_digits_a
+    ldrb w14, [x10, x11]
+    cmp w14, #32
+    b.eq .parse_trailing_space_a
+    cmp w14, #9
+    b.lo .parse_bad_a
+    cmp w14, #13
+    b.hi .parse_bad_a
+.parse_trailing_space_a:
+    add x11, x11, #1
+    b .parse_trailing_a
+.parse_after_digits_a:
+    cmp x12, #0
+    b.gt .parse_done_a
+    neg x13, x13
+.parse_done_a:
+    mov x0, x13
+    ret
+.parse_bad_a:
+    adr x1, .parse_int_msg_a
+    mov x2, #26
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+.balign 4
+.parse_int_msg_a:
+    .ascii "parse_int: invalid number\n"

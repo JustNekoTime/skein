@@ -321,6 +321,47 @@ fn unify(left: &LogicTerm, right: &LogicTerm, subst: &mut Subst) -> bool {
     }
 }
 
+fn collect_tabled_deps(
+    goal: &LogicGoal,
+    negative: bool,
+    relations: &HashMap<String, Relation>,
+    edges: &mut Vec<(String, bool)>,
+    visiting: &mut HashSet<(String, bool)>,
+) {
+    match goal {
+        LogicGoal::Atom { name, .. } => {
+            let Some(relation) = relations.get(name) else {
+                return;
+            };
+            if relation.tabled {
+                if !edges
+                    .iter()
+                    .any(|(target, sign)| target == name && *sign == negative)
+                {
+                    edges.push((name.clone(), negative));
+                }
+                return;
+            }
+            if !visiting.insert((name.clone(), negative)) {
+                return;
+            }
+            for clause in &relation.clauses {
+                collect_tabled_deps(&clause.body, negative, relations, edges, visiting);
+            }
+            visiting.remove(&(name.clone(), negative));
+        }
+        LogicGoal::And { goals, .. } | LogicGoal::Or { goals, .. } => {
+            for goal in goals {
+                collect_tabled_deps(goal, negative, relations, edges, visiting);
+            }
+        }
+        LogicGoal::Not { goal, .. } => {
+            collect_tabled_deps(goal, !negative, relations, edges, visiting);
+        }
+        LogicGoal::Is { .. } | LogicGoal::Cut { .. } | LogicGoal::True { .. } => {}
+    }
+}
+
 struct Solver<'a> {
     relations: &'a HashMap<String, Relation>,
     tables: HashMap<String, Vec<Vec<LogicTerm>>>,
@@ -347,36 +388,92 @@ impl<'a> Solver<'a> {
         for name in &tabled {
             self.tables.entry(name.clone()).or_default();
         }
-        loop {
+        let strata = self.table_strata(&tabled)?;
+        let mut groups: std::collections::BTreeMap<usize, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (name, stratum) in strata {
+            groups.entry(stratum).or_default().push(name);
+        }
+        for names in groups.values() {
+            loop {
+                let mut changed = false;
+                for name in names {
+                    let relation = self.relations.get(name).expect("tabled relation").clone();
+                    for clause in &relation.clauses {
+                        let mut results = Vec::new();
+                        let mut cut = false;
+                        self.prove(&clause.body, &Subst::default(), &mut results, &mut cut, 0)?;
+                        for subst in results {
+                            let row: Vec<LogicTerm> = clause
+                                .head
+                                .iter()
+                                .map(|term| resolve_term(term, &subst))
+                                .collect();
+                            if !row.iter().all(is_ground) {
+                                continue;
+                            }
+                            let table = self.tables.get_mut(name).expect("table");
+                            if !table.iter().any(|existing| existing == &row) {
+                                table.push(row);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Стратификация таблиц: отрицательная зависимость R -> S требует
+    /// stratum(R) > stratum(S). Так `not` видит уже достроенную таблицу,
+    /// а не частичный fixpoint (SLG-подобная отложенная негация).
+    fn table_strata(&self, tabled: &[String]) -> Result<HashMap<String, usize>, String> {
+        let mut deps: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+        for name in tabled {
+            let relation = self.relations.get(name).expect("tabled relation");
+            let mut edges = Vec::new();
+            let mut visiting = HashSet::new();
+            for clause in &relation.clauses {
+                collect_tabled_deps(
+                    &clause.body,
+                    false,
+                    self.relations,
+                    &mut edges,
+                    &mut visiting,
+                );
+            }
+            deps.insert(name.clone(), edges);
+        }
+        let mut strata: HashMap<String, usize> =
+            tabled.iter().map(|name| (name.clone(), 0)).collect();
+        for _ in 0..=tabled.len() {
             let mut changed = false;
-            for name in &tabled {
-                let relation = self.relations.get(name).expect("tabled relation").clone();
-                for clause in &relation.clauses {
-                    let mut results = Vec::new();
-                    let mut cut = false;
-                    self.prove(&clause.body, &Subst::default(), &mut results, &mut cut, 0)?;
-                    for subst in results {
-                        let row: Vec<LogicTerm> = clause
-                            .head
-                            .iter()
-                            .map(|term| resolve_term(term, &subst))
-                            .collect();
-                        if !row.iter().all(is_ground) {
-                            continue;
-                        }
-                        let table = self.tables.get_mut(name).expect("table");
-                        if !table.iter().any(|existing| existing == &row) {
-                            table.push(row);
-                            changed = true;
-                        }
+            for (name, edges) in &deps {
+                for (target, negative) in edges {
+                    let Some(target_stratum) = strata.get(target).copied() else {
+                        continue;
+                    };
+                    let required = target_stratum + usize::from(*negative);
+                    let current = strata.get_mut(name).expect("stratum");
+                    if *current < required {
+                        *current = required;
+                        changed = true;
                     }
                 }
             }
             if !changed {
-                break;
+                let mut result = HashMap::new();
+                for name in tabled {
+                    result.insert(name.clone(), strata[name]);
+                }
+                return Ok(result);
             }
         }
-        Ok(())
+        Err("негативный цикл в таблицах: программа не стратифицирована".into())
     }
 
     fn prove(

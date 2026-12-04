@@ -4860,6 +4860,53 @@ mod tests {
     }
 
     #[test]
+    fn runs_logic_stratified_negation() {
+        let output = run_src(
+            r#"rel node(Str)
+fact node("a")
+fact node("b")
+fact node("c")
+
+rel edge(Str, Str)
+fact edge("a", "b")
+fact edge("b", "c")
+
+rel reach(A: Str, B: Str) {
+  edge(A, B)
+  or (edge(A, M) and reach(M, B))
+}
+table reach/2
+
+rel unreach(A: Str, B: Str) {
+  node(A) and node(B) and not reach(A, B)
+}
+table unreach/2
+
+fn main() {
+  solve unreach(?x, ?y) | each (sol -> println(sol.x))
+}"#,
+        )
+        .unwrap();
+        let pairs: Vec<&str> = output.lines().collect();
+        assert_eq!(pairs, ["a", "b", "b", "c", "c", "c"]);
+    }
+
+    #[test]
+    fn rejects_non_stratified_tables() {
+        let error = run_src(
+            r#"rel dom(Str)
+fact dom("a")
+rel p(X: Str) { dom(X) and not q(X) }
+rel q(X: Str) { dom(X) and not p(X) }
+table p/1
+table q/1
+fn main() { solve p(?x) | each (sol -> println(sol.x)) }"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не стратифицирована"), "{error:?}");
+    }
+
+    #[test]
     fn runs_logic_cut_not_and_is() {
         let output = run_src(
             "rel parent(Str, Str)\n\

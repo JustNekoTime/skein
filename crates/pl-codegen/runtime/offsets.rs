@@ -37,6 +37,11 @@ const X86_STUBS: StubLayout = StubLayout {
     file_exists: 0x1380,
     env_get: 0x13f0,
     raise: 0x1510,
+    sleep: 0x1530,
+    str_starts: 0x1570,
+    str_ends: 0x15b0,
+    str_trim: 0x15f0,
+    parse_int: 0x1690,
     list_get_safe: 0x607,
 };
 
@@ -75,5 +80,10 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     file_exists: 0x15a8,
     env_get: 0x1674,
     raise: 0x17a4,
+    sleep: 0x17c4,
+    str_starts: 0x1804,
+    str_ends: 0x1850,
+    str_trim: 0x18a4,
+    parse_int: 0x197c,
     list_get_safe: 0x6c0,
 };

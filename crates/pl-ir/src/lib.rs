@@ -268,6 +268,27 @@ pub enum Inst {
     Raise {
         signal: Reg,
     },
+    Sleep {
+        millis: Reg,
+    },
+    StrStartsWith {
+        dst: Reg,
+        text: Reg,
+        pattern: Reg,
+    },
+    StrEndsWith {
+        dst: Reg,
+        text: Reg,
+        pattern: Reg,
+    },
+    StrTrim {
+        dst: Reg,
+        src: Reg,
+    },
+    ParseInt {
+        dst: Reg,
+        src: Reg,
+    },
     IntToStrFmt {
         dst: Reg,
         src: Reg,
@@ -1239,6 +1260,8 @@ impl<'a> FunctionLowerer<'a> {
                 result.ok_or_else(|| LowerError::new("пустая интерполяция", *span))
             }
             Expr::Ref { expr, .. } => self.lower_expr(expr),
+            Expr::Spawn { block, .. } => self.lower_block(block),
+            Expr::Await { expr, .. } => self.lower_expr(expr),
             Expr::Bytes { value, .. } => {
                 let dst = self.alloc_reg(Type::Bytes);
                 self.emit(Inst::ConstBytes {
@@ -1349,6 +1372,168 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 if name == "println" {
                     return self.lower_println(args, *span);
+                }
+                if name == "assert" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("assert ожидает Bool", *span));
+                    }
+                    let cond = self.lower_expr(&args[0])?;
+                    if cond.ty != Type::Bool {
+                        return Err(LowerError::new("assert ожидает Bool", args[0].span()));
+                    }
+                    let Some(cond) = cond.reg else {
+                        return Err(LowerError::new("assert без регистра", args[0].span()));
+                    };
+                    let ok = self.fresh_label();
+                    let fail = self.fresh_label();
+                    self.emit(Inst::BrIf {
+                        cond,
+                        then_label: ok,
+                        else_label: fail,
+                    });
+                    self.emit(Inst::Label(fail));
+                    let message = self.alloc_reg(Type::Str);
+                    self.emit(Inst::ConstStr {
+                        dst: message,
+                        value: "assert failed".to_string(),
+                    });
+                    self.emit(Inst::Panic(message));
+                    self.emit(Inst::Label(ok));
+                    return Ok(Value::unit());
+                }
+                if name == "assert_eq" && args.len() == 2 {
+                    let left = self.lower_expr(&args[0])?;
+                    let right = self.lower_expr(&args[1])?;
+                    let (op, ty) = binary_type(AstBinOp::Eq, left.ty, right.ty, *span)?;
+                    let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+                        return Err(LowerError::new("assert_eq без регистра", *span));
+                    };
+                    let cond = self.alloc_reg(ty);
+                    self.emit(Inst::Binary {
+                        dst: cond,
+                        op,
+                        lhs,
+                        rhs,
+                    });
+                    let ok = self.fresh_label();
+                    let fail = self.fresh_label();
+                    self.emit(Inst::BrIf {
+                        cond,
+                        then_label: ok,
+                        else_label: fail,
+                    });
+                    self.emit(Inst::Label(fail));
+                    let message = self.alloc_reg(Type::Str);
+                    self.emit(Inst::ConstStr {
+                        dst: message,
+                        value: "assert_eq failed".to_string(),
+                    });
+                    self.emit(Inst::Panic(message));
+                    self.emit(Inst::Label(ok));
+                    return Ok(Value::unit());
+                }
+                if name == "starts_with" || name == "ends_with" {
+                    if args.len() != 2 {
+                        return Err(LowerError::new(format!("{name} ожидает две Str"), *span));
+                    }
+                    let text = self.lower_expr(&args[0])?;
+                    let pattern = self.lower_expr(&args[1])?;
+                    if text.ty != Type::Str || pattern.ty != Type::Str {
+                        return Err(LowerError::new(format!("{name} ожидает две Str"), *span));
+                    }
+                    let (Some(text), Some(pattern)) = (text.reg, pattern.reg) else {
+                        return Err(LowerError::new("Str без регистра", *span));
+                    };
+                    let dst = self.alloc_reg(Type::Bool);
+                    if name == "starts_with" {
+                        self.emit(Inst::StrStartsWith { dst, text, pattern });
+                    } else {
+                        self.emit(Inst::StrEndsWith { dst, text, pattern });
+                    }
+                    return Ok(Value::scalar(Type::Bool, dst));
+                }
+                if name == "trim" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("trim ожидает Str", *span));
+                    }
+                    let text = self.lower_expr(&args[0])?;
+                    if text.ty != Type::Str {
+                        return Err(LowerError::new("trim ожидает Str", args[0].span()));
+                    }
+                    let Some(src) = text.reg else {
+                        return Err(LowerError::new("Str без регистра", args[0].span()));
+                    };
+                    let dst = self.alloc_reg(Type::Str);
+                    self.emit(Inst::StrTrim { dst, src });
+                    return Ok(Value::scalar(Type::Str, dst));
+                }
+                if name == "parse_int" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("parse_int ожидает Str", *span));
+                    }
+                    let text = self.lower_expr(&args[0])?;
+                    if text.ty != Type::Str {
+                        return Err(LowerError::new("parse_int ожидает Str", args[0].span()));
+                    }
+                    let Some(src) = text.reg else {
+                        return Err(LowerError::new("Str без регистра", args[0].span()));
+                    };
+                    let dst = self.alloc_reg(Type::Int);
+                    self.emit(Inst::ParseInt { dst, src });
+                    return Ok(Value::scalar(Type::Int, dst));
+                }
+                if name == "fmt_hex" || name == "fmt_bin" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new(format!("{name} ожидает один Int"), *span));
+                    }
+                    let value = self.lower_expr(&args[0])?;
+                    if value.ty != Type::Int {
+                        return Err(LowerError::new(
+                            format!("{name} ожидает Int"),
+                            args[0].span(),
+                        ));
+                    }
+                    let Some(src) = value.reg else {
+                        return Err(LowerError::new("fmt без регистра", args[0].span()));
+                    };
+                    let prefix = self.alloc_reg(Type::Str);
+                    self.emit(Inst::ConstStr {
+                        dst: prefix,
+                        value: if name == "fmt_hex" { "0x" } else { "0b" }.to_string(),
+                    });
+                    let digits = self.alloc_reg(Type::Str);
+                    self.emit(Inst::IntToStrFmt {
+                        dst: digits,
+                        src,
+                        base: if name == "fmt_hex" { 16 } else { 2 },
+                        width: 0,
+                        uppercase: false,
+                    });
+                    let dst = self.alloc_reg(Type::Str);
+                    self.emit(Inst::StrConcat {
+                        dst,
+                        lhs: prefix,
+                        rhs: digits,
+                    });
+                    return Ok(Value::scalar(Type::Str, dst));
+                }
+                if name == "cancel" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("cancel ожидает одну задачу", *span));
+                    }
+                    let _ = self.lower_expr(&args[0])?;
+                    return Ok(Value::unit());
+                }
+                if name == "sleep" && args.len() == 1 {
+                    let value = self.lower_expr(&args[0])?;
+                    if value.ty != Type::Int {
+                        return Err(LowerError::new("sleep ожидает Int-миллисекунды", *span));
+                    }
+                    let Some(reg) = value.reg else {
+                        return Err(LowerError::new("sleep без регистра", args[0].span()));
+                    };
+                    self.emit(Inst::Sleep { millis: reg });
+                    return Ok(Value::unit());
                 }
                 if name == "exit" {
                     if args.len() != 1 {

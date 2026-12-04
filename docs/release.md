@@ -56,8 +56,9 @@ cargo build --release -p pl-cli
 
 ## Известные ограничения 0.1
 
-- Native-бэкенд поддерживает не весь язык: нет async, логики,
-  stdlib ELF/text, логики; Float/Char/Bytes/fs/nested ADT,
+- Native-бэкенд поддерживает не весь язык: нет логики и ELF,
+  stdlib text частично; Float/Char/Bytes/fs/nested ADT,
+  последовательный async,
   Str/Int/Bool/Char/Float/Bytes-интерполяция и Int-format specs есть.
 - Нативный backtrace есть: shadow stack имён функций, panic печатает
   кадры с `file:line:column`. Есть DWARF v4 line info и `.symtab`/

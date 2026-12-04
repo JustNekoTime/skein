@@ -33,6 +33,16 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **00:51–00:58 — стратификация таблиц, native async и text.**
+  негативные зависимости table-отношений разносят по stratum'ам,
+  негативный цикл отвергается; native `spawn`/`await`/`async fn`
+  выполняются последовательно, `sleep` через nanosleep, `cancel`
+  no-op; `assert`/`assert_eq`, `fmt_hex`/`fmt_bin`, `starts_with`/
+  `ends_with`/`trim`/`parse_int`. `gen_offsets.py` пересобирает оба
+  `.bin`. Зачем: корректный `not` по таблицам и покрытие stdlib-примеров.
+  Дало: стратифицированный reach/unreach и native-версии на
+  x86-64/ARM64; тесты `runs_logic_stratified_negation`,
+  `runs_native_async_sequential_and_assert`, `runs_native_text_builtins`.
 - **00:39–00:51 — envp/auxv, TLS и сигналы.** `_start` сохраняет
   ENVP/AUXV, ставит статический TLS и sigaltstack, вешает обработчики
   SIGILL/SIGBUS/SIGFPE/SIGSEGV; builtins `os_env`/`os_raise`;
@@ -78,7 +88,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–00:51 — проверка.** 242 теста, clippy чист, все примеры,
+- **23:35–00:58 — проверка.** 246 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

@@ -49,6 +49,11 @@ FIELDS = [
     ("file_exists", "pl_file_exists"),
     ("env_get", "pl_env_get"),
     ("raise", "pl_raise"),
+    ("sleep", "pl_sleep"),
+    ("str_starts", "pl_str_starts"),
+    ("str_ends", "pl_str_ends"),
+    ("str_trim", "pl_str_trim"),
+    ("parse_int", "pl_parse_int"),
     ("list_get_safe", "pl_list_get_safe"),
 ]
 
@@ -108,6 +113,10 @@ def main():
     run(["as", "--64", "stubs.s", "-o", str(X86_OBJ)], cwd=ROOT)
     run(["clang", "-target", "aarch64-linux-gnu", "-c", "stubs_aarch64.s",
          "-o", str(ARM_OBJ)], cwd=ROOT)
+    run(["objcopy", "-O", "binary", "--only-section=.text", str(X86_OBJ),
+         "stubs.bin"], cwd=ROOT)
+    run(["llvm-objcopy", "-O", "binary", "--only-section=.text", str(ARM_OBJ),
+         "stubs_aarch64.bin"], cwd=ROOT)
     x86 = symbols(X86_OBJ, ["objdump", "-t"])
     arm = symbols(ARM_OBJ, ["llvm-nm", "-n"])
     x86_call = entry_call_offset(X86_OBJ)
