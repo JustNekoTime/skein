@@ -32,6 +32,20 @@ impl ElemType {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RecordId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordField {
+    pub name: String,
+    pub ty: ElemType,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordLayout {
+    pub fields: Vec<RecordField>,
+}
+
 /// Тип значения в core IR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -40,6 +54,7 @@ pub enum Type {
     Str,
     Unit,
     List(ElemType),
+    Record(RecordId),
 }
 
 impl Type {
@@ -50,6 +65,7 @@ impl Type {
             Type::Str => "Str".to_string(),
             Type::Unit => "()".to_string(),
             Type::List(elem) => format!("[{}]", elem.name()),
+            Type::Record(id) => format!("record#{}", id.0),
         }
     }
 }
@@ -151,6 +167,17 @@ pub enum Inst {
         rhs: Reg,
         elem: ElemType,
     },
+    RecordMake {
+        dst: Reg,
+        record: RecordId,
+        values: Vec<Reg>,
+    },
+    FieldLoad {
+        dst: Reg,
+        base: Reg,
+        offset: u32,
+        ty: ElemType,
+    },
     Call {
         dst: Option<Reg>,
         function: String,
@@ -191,6 +218,7 @@ impl Function {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Module {
     pub functions: Vec<Function>,
+    pub records: Vec<RecordLayout>,
 }
 
 #[derive(Clone, Debug)]
@@ -215,6 +243,35 @@ impl fmt::Display for LowerError {
 }
 
 impl std::error::Error for LowerError {}
+
+#[derive(Default)]
+struct Layouts {
+    records: Vec<RecordLayout>,
+}
+
+impl Layouts {
+    fn intern_record(&mut self, mut fields: Vec<(String, ElemType)>) -> RecordId {
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
+        if let Some(index) = self.records.iter().position(|layout| {
+            layout.fields.len() == fields.len()
+                && layout
+                    .fields
+                    .iter()
+                    .zip(fields.iter())
+                    .all(|(field, (name, ty))| field.name == *name && field.ty == *ty)
+        }) {
+            return RecordId(index as u32);
+        }
+        let id = RecordId(self.records.len() as u32);
+        self.records.push(RecordLayout {
+            fields: fields
+                .into_iter()
+                .map(|(name, ty)| RecordField { name, ty })
+                .collect(),
+        });
+        id
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Signature {
@@ -242,6 +299,7 @@ impl Value {
 }
 
 pub fn lower(program: &Program) -> Result<Module, LowerError> {
+    let mut layouts = Layouts::default();
     let mut decls = Vec::new();
     for item in &program.items {
         if let Item::Fn(function) = item {
@@ -253,10 +311,10 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
     for function in &decls {
         let mut params = Vec::new();
         for param in &function.params {
-            params.push(type_from_expr(&param.ty)?);
+            params.push(type_from_expr(&param.ty, &mut layouts)?);
         }
         let ret = match &function.ret {
-            Some(ty) => type_from_expr(ty)?,
+            Some(ty) => type_from_expr(ty, &mut layouts)?,
             None => Type::Unit,
         };
         signatures.insert(function.name.name.clone(), Signature { params, ret });
@@ -271,15 +329,19 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
 
     let mut functions = Vec::new();
     for function in decls {
-        functions.push(lower_function(function, &signatures)?);
+        functions.push(lower_function(function, &signatures, &mut layouts)?);
     }
 
-    Ok(Module { functions })
+    Ok(Module {
+        functions,
+        records: layouts.records,
+    })
 }
 
 fn lower_function(
     decl: &pl_ast::FnDecl,
     signatures: &HashMap<String, Signature>,
+    layouts: &mut Layouts,
 ) -> Result<Function, LowerError> {
     let signature = signatures
         .get(&decl.name.name)
@@ -288,6 +350,7 @@ fn lower_function(
 
     let mut lowerer = FunctionLowerer {
         signatures,
+        layouts,
         function: Function {
             name: decl.name.name.clone(),
             params: Vec::new(),
@@ -328,6 +391,9 @@ fn lower_function(
                         elem,
                         elems: Vec::new(),
                     }),
+                    Type::Record(_) => {
+                        lowerer.emit(Inst::ConstInt { dst: reg, value: 0 });
+                    }
                     Type::Unit => {}
                 }
                 Some(reg)
@@ -339,7 +405,7 @@ fn lower_function(
     Ok(lowerer.function)
 }
 
-fn type_from_expr(ty: &TypeExpr) -> Result<Type, LowerError> {
+fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerError> {
     match ty {
         TypeExpr::Named { path, span, .. } => {
             let Some(name) = path.last() else {
@@ -367,7 +433,7 @@ fn type_from_expr(ty: &TypeExpr) -> Result<Type, LowerError> {
         TypeExpr::Unit { .. } => Ok(Type::Unit),
         TypeExpr::Tuple { items, .. } if items.is_empty() => Ok(Type::Unit),
         TypeExpr::List { inner, span } => {
-            let elem = type_from_expr(inner)?;
+            let elem = type_from_expr(inner, layouts)?;
             let elem = match elem {
                 Type::Int => ElemType::Int,
                 Type::Bool => ElemType::Bool,
@@ -383,6 +449,34 @@ fn type_from_expr(ty: &TypeExpr) -> Result<Type, LowerError> {
                 }
             };
             Ok(Type::List(elem))
+        }
+        TypeExpr::Record {
+            fields, open, span, ..
+        } => {
+            if *open {
+                return Err(LowerError::new(
+                    "нативный бэкенд M4b пока не поддерживает открытые записи",
+                    *span,
+                ));
+            }
+            let mut layout = Vec::new();
+            for (name, ty) in fields {
+                let ty = type_from_expr(ty, layouts)?;
+                let elem = match ty {
+                    Type::Int => ElemType::Int,
+                    Type::Bool => ElemType::Bool,
+                    Type::Str => ElemType::Str,
+                    other => {
+                        return Err(LowerError::new(
+                            format!("поле записи типа {} пока не поддерживается", other.name()),
+                            name.span,
+                        ));
+                    }
+                };
+                layout.push((name.name.clone(), elem));
+            }
+            let id = layouts.intern_record(layout);
+            Ok(Type::Record(id))
         }
         other => Err(LowerError::new(
             "нативный бэкенд M4b пока поддерживает только Int, Bool, Str и ()",
@@ -412,6 +506,7 @@ fn is_integer_type(name: &str) -> bool {
 
 struct FunctionLowerer<'a> {
     signatures: &'a HashMap<String, Signature>,
+    layouts: &'a mut Layouts,
     function: Function,
     locals: Vec<HashMap<String, Value>>,
     loops: Vec<(Label, Label)>,
@@ -714,6 +809,8 @@ impl<'a> FunctionLowerer<'a> {
             }
             Expr::List { items, span } => self.lower_list(items, *span),
             Expr::Index { base, index, span } => self.lower_index(base, index, *span),
+            Expr::Record { fields, span } => self.lower_record(fields, *span),
+            Expr::Field { base, field, span } => self.lower_field(base, field, *span),
             Expr::Block(block) => self.lower_block(block),
             other => Err(LowerError::new(
                 "нативный бэкенд M4a пока не поддерживает это выражение",
@@ -835,6 +932,100 @@ impl<'a> FunctionLowerer<'a> {
             let _ = else_value;
             Ok(Value::scalar(then_value.ty, reg))
         }
+    }
+
+    fn elem_type(ty: Type, span: Span) -> Result<ElemType, LowerError> {
+        match ty {
+            Type::Int => Ok(ElemType::Int),
+            Type::Bool => Ok(ElemType::Bool),
+            Type::Str => Ok(ElemType::Str),
+            other => Err(LowerError::new(
+                format!(
+                    "значение типа {} пока не поддерживается здесь",
+                    other.name()
+                ),
+                span,
+            )),
+        }
+    }
+
+    fn lower_record(
+        &mut self,
+        fields: &[(pl_ast::Ident, Expr)],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let mut lowered = Vec::new();
+        for (name, expr) in fields {
+            let value = self.lower_expr(expr)?;
+            let elem = Self::elem_type(value.ty, expr.span())?;
+            let Some(reg) = value.reg else {
+                return Err(LowerError::new("поле записи без регистра", expr.span()));
+            };
+            lowered.push((name.name.clone(), elem, reg));
+        }
+        let id = self.layouts.intern_record(
+            lowered
+                .iter()
+                .map(|(name, elem, _)| (name.clone(), *elem))
+                .collect(),
+        );
+        let layout = self.layouts.records[id.0 as usize].clone();
+        let mut values = Vec::with_capacity(layout.fields.len());
+        for field in &layout.fields {
+            let Some((_, _, reg)) = lowered.iter().find(|(name, _, _)| name == &field.name) else {
+                return Err(LowerError::new(
+                    format!("в записи нет поля `{}`", field.name),
+                    span,
+                ));
+            };
+            values.push(*reg);
+        }
+        let dst = self.alloc_reg(Type::Record(id));
+        self.emit(Inst::RecordMake {
+            dst,
+            record: id,
+            values,
+        });
+        Ok(Value::scalar(Type::Record(id), dst))
+    }
+
+    fn lower_field(
+        &mut self,
+        base: &Expr,
+        field: &pl_ast::Ident,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let base = self.lower_expr(base)?;
+        let Type::Record(id) = base.ty else {
+            return Err(LowerError::new(
+                "нативный доступ к полю пока поддерживает только записи",
+                span,
+            ));
+        };
+        let Some(base) = base.reg else {
+            return Err(LowerError::new("запись без регистра", span));
+        };
+        let layout = self.layouts.records[id.0 as usize].clone();
+        let Some((index, field_layout)) = layout
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.name == field.name)
+        else {
+            return Err(LowerError::new(
+                format!("в записи нет поля `{}`", field.name),
+                field.span,
+            ));
+        };
+        let ty = field_layout.ty.ty();
+        let dst = self.alloc_reg(ty);
+        self.emit(Inst::FieldLoad {
+            dst,
+            base,
+            offset: (index as u32) * 8,
+            ty: field_layout.ty,
+        });
+        Ok(Value::scalar(ty, dst))
     }
 
     fn lower_list(&mut self, items: &[Expr], span: Span) -> Result<Value, LowerError> {
@@ -1312,6 +1503,28 @@ mod tests {
             main.body
                 .iter()
                 .any(|inst| matches!(inst, Inst::PrintStrValue(_)))
+        );
+    }
+
+    #[test]
+    fn lowers_record_literal_and_field() {
+        let module = lower_src(
+            "fn main() {\n\
+             \x20 let user = %{name: \"Ada\", age: 42}\n\
+             \x20 println(user.name)\n\
+             \x20 }",
+        );
+        let main = &module.functions[0];
+        assert_eq!(module.records.len(), 1);
+        assert!(
+            main.body
+                .iter()
+                .any(|inst| matches!(inst, Inst::RecordMake { .. }))
+        );
+        assert!(
+            main.body
+                .iter()
+                .any(|inst| matches!(inst, Inst::FieldLoad { offset: 8, .. }))
         );
     }
 

@@ -20,7 +20,7 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use object::read::{Object as _, ObjectSection as _, ObjectSymbol as _};
 use object::{RelocationKind, RelocationTarget, SectionIndex, SectionKind, SymbolIndex};
-use pl_ir::{BinaryOp, ElemType, Inst, Type, UnaryOp};
+use pl_ir::{BinaryOp, ElemType, Inst, RecordLayout, Type, UnaryOp};
 
 #[derive(Clone, Debug)]
 pub struct CodegenError {
@@ -51,7 +51,7 @@ pub fn compile(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
 
 fn cl_type(ty: Type) -> Option<cl::Type> {
     match ty {
-        Type::Int | Type::Str | Type::List(_) => Some(cl::I64),
+        Type::Int | Type::Str | Type::List(_) | Type::Record(_) => Some(cl::I64),
         Type::Bool => Some(cl::I8),
         Type::Unit => None,
     }
@@ -88,6 +88,7 @@ struct CompiledModule {
     list_get_id: FuncId,
     list_concat_id: FuncId,
     data_ids: HashMap<String, DataId>,
+    records: Vec<RecordLayout>,
 }
 
 fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
@@ -233,6 +234,7 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
         list_get_id,
         list_concat_id,
         data_ids,
+        records: module.records.clone(),
     };
 
     for function in &module.functions {
@@ -449,6 +451,52 @@ fn compile_function(
                     .declare_func_in_func(compiled.list_concat_id, builder.func);
                 let call = builder.ins().call(callee, &[lhs, rhs]);
                 let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::RecordMake {
+                dst,
+                record,
+                values,
+            } => {
+                let layout = compiled
+                    .records
+                    .get(record.0 as usize)
+                    .ok_or_else(|| CodegenError::new("неизвестный layout записи"))?;
+                if layout.fields.len() != values.len() {
+                    return Err(CodegenError::new("RecordMake: несовпадение полей"));
+                }
+                let size = builder
+                    .ins()
+                    .iconst(cl::I64, (layout.fields.len() as i64 * 8).max(8));
+                let alloc = compiled
+                    .module
+                    .declare_func_in_func(compiled.alloc_id, builder.func);
+                let call = builder.ins().call(alloc, &[size]);
+                let ptr = builder.inst_results(call)[0];
+                for (index, (field, reg)) in layout.fields.iter().zip(values.iter()).enumerate() {
+                    let mut value = builder.use_var(variables[reg.0 as usize]);
+                    if field.ty == ElemType::Bool {
+                        value = builder.ins().uextend(cl::I64, value);
+                    }
+                    builder
+                        .ins()
+                        .store(MemFlags::new(), value, ptr, (index as i32) * 8);
+                }
+                builder.def_var(variables[dst.0 as usize], ptr);
+            }
+            Inst::FieldLoad {
+                dst,
+                base,
+                offset,
+                ty,
+            } => {
+                let base = builder.use_var(variables[base.0 as usize]);
+                let mut value = builder
+                    .ins()
+                    .load(cl::I64, MemFlags::new(), base, *offset as i32);
+                if *ty == ElemType::Bool {
+                    value = builder.ins().ireduce(cl::I8, value);
+                }
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::Call {
@@ -1141,6 +1189,29 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             "10\n20\n3\n4\nAda\nBob\ntrue\nfalse\n"
         );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_records() {
+        let elf = compile_src(
+            "fn name_of(user: %{name: Str, age: Int}) -> Str {\n\
+             \x20 user.name\n\
+             \x20 }\n\
+             fn make_user() -> %{name: Str, age: Int} {\n\
+             \x20 %{name: \"Ada\", age: 42}\n\
+             \x20 }\n\
+             fn is_ok(flags: %{ok: Bool}) -> Bool { flags.ok }\n\
+             fn main() -> Int {\n\
+             \x20 println(name_of(%{name: \"Bob\", age: 30}))\n\
+             \x20 let user = make_user()\n\
+             \x20 println(user.name)\n\
+             \x20 println(is_ok(%{ok: true}))\n\
+             \x20 0\n\
+             \x20 }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "Bob\nAda\ntrue\n");
         assert_eq!(output.status.code(), Some(0));
     }
 
