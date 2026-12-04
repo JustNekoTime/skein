@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M4b завершён. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M4c (в процессе). Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -26,9 +26,11 @@ syscall-заглушки. ELF разделён на RX-код, RW-данные �
 по layout'у; записи можно передавать и возвращать. Мономорфные ADT
 получили tag+payload, конструкторы и `match` по вариантам, литералам,
 Bool, записям и guard'ам. `main(args: [Str])` получает argv, `panic`
-печатает сообщение в stderr и завершает процесс с кодом 101.
-163 теста; `clippy -D warnings` чист. Логика, M2e, section headers
-и ARM64 — в следующих milestone'ах.
+печатает сообщение в stderr и завершает процесс с кодом 101; `exit(code)`
+завершает процесс с заданным кодом. ELF получил таблицу секций
+`.text/.data/.bss/.runtime/.heap/.shstrtab`. 164 теста;
+`clippy -D warnings` чист. Логика, M2e, ARM64 и DWARF — в следующих
+milestone'ах.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -157,8 +159,9 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   в интерпретаторе.
 - В native-`match` пока нет list-паттернов, or-паттернов и вложенных ADT;
   guard при неудаче уходит в fallback.
-- `panic` есть, отдельного `exit(code)` пока нет; panic всегда даёт код 101.
+- `panic` даёт код 101, `exit(code)` — заданный код 0..255.
 - Аргументы `main` — `[Str]`; argv[0] отбрасывается, окружение не передаётся.
+- Интерпретатор при `exit` не печатает уже накопленный stdout; native печатает.
 - Списки — только непустые литералы и скалярные элементы; вложенные
   списки/записи и пустые литералы без аннотации не lowering'ятся.
 - Интерполяция строк (`"x = {x}"`) в native ещё не реализована.
@@ -167,8 +170,9 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   возможен wrap или аппаратный trap.
 - `println` нативно печатает `Str`, `Int` и `Bool`; форматирование
   и интерполяция — дальше в M4b.
-- ELF разделён на RX-код, RW-данные и RW runtime/heap, но пока без
-  section headers; нормальные секции — M4c.
+- ELF разделён на RX-код, RW-данные и RW runtime/heap; section headers
+  `.text/.data/.bss/.runtime/.heap/.shstrtab` уже есть.
+- ARM64, DWARF и оптимизации ещё не сделаны.
 - Аллокатор — bump-only на 16 MiB без освобождения; `Drop`/free появятся
   вместе с полноценным runtime.
 - Рантайм — `_start`, `write`, `exit`, печать, heap, argv и `panic`;
@@ -249,7 +253,8 @@ crates/pl-parser/tests/
 - [x] M4b.2c: закрытые записи, layout полей, доступ/передача/возврат.
 - [x] M4b.2d: мономорфные ADT, конструкторы, `match`, guards.
 - [x] M4b.2e: аргументы `main`, `panic`, нативные ADT/string примеры.
-- [ ] M4c: section headers, ARM64, DWARF, оптимизации.
+- [x] M4c.1: section headers, `exit(code)`, native exit-код.
+- [ ] M4c.2: ARM64, DWARF, оптимизации.
 - [ ] M4c: ARM64, нормальные section headers, отладочная информация.
 - [ ] M5: логика с cut и табилизацией.
 - [ ] M6: async + multicore work-stealing.

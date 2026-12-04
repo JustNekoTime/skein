@@ -19,6 +19,7 @@ const MAX_CALL_DEPTH: usize = 512;
 pub struct RuntimeError {
     pub message: String,
     early_return: Option<Value>,
+    exit_code: Option<i32>,
 }
 
 impl fmt::Debug for RuntimeError {
@@ -32,6 +33,7 @@ impl RuntimeError {
         Self {
             message: message.into(),
             early_return: None,
+            exit_code: None,
         }
     }
 
@@ -39,7 +41,20 @@ impl RuntimeError {
         Self {
             message: "ранний возврат из функции".into(),
             early_return: Some(value),
+            exit_code: None,
         }
+    }
+
+    fn exit(code: i32) -> Self {
+        Self {
+            message: format!("exit({code})"),
+            early_return: None,
+            exit_code: Some(code),
+        }
+    }
+
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exit_code
     }
 }
 
@@ -1508,6 +1523,14 @@ impl Interpreter {
                     _ => Err(RuntimeError::new("`close` ожидает File")),
                 }
             }
+            Builtin::Exit => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::Int(code) = value else {
+                    return Err(RuntimeError::new("`exit` ожидает Int"));
+                };
+                Err(RuntimeError::exit(code.clamp(0, 255) as i32))
+            }
             Builtin::Panic => {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
@@ -2065,6 +2088,7 @@ enum Builtin {
     Assert,
     AssertEq,
     Panic,
+    Exit,
     Eq,
     Compare,
     Add,
@@ -2115,6 +2139,7 @@ impl Builtin {
             Builtin::Assert => "assert",
             Builtin::AssertEq => "assert_eq",
             Builtin::Panic => "panic",
+            Builtin::Exit => "exit",
             Builtin::Eq => "eq",
             Builtin::Compare => "compare",
             Builtin::Add => "add",
@@ -2166,6 +2191,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("assert", Builtin::Assert),
     ("assert_eq", Builtin::AssertEq),
     ("panic", Builtin::Panic),
+    ("exit", Builtin::Exit),
     ("eq", Builtin::Eq),
     ("compare", Builtin::Compare),
     ("add", Builtin::Add),

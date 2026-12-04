@@ -315,3 +315,9 @@ pl_panic:
     mov edi, 101
     mov eax, 60          # exit
     syscall
+
+# pl_exit(code): немедленное завершение процесса.
+.global pl_exit
+pl_exit:
+    mov eax, 60
+    syscall

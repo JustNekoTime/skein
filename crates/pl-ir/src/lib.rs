@@ -221,6 +221,8 @@ pub enum Inst {
     PrintStrValue(Reg),
     /// Паника: сообщение Str и завершение процесса.
     Panic(Reg),
+    /// Немедленный exit с кодом Int.
+    Exit(Reg),
     Label(Label),
     Jump(Label),
     BrIf {
@@ -922,6 +924,20 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 if name == "println" {
                     return self.lower_println(args, *span);
+                }
+                if name == "exit" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("exit ожидает один Int", *span));
+                    }
+                    let value = self.lower_expr(&args[0])?;
+                    if value.ty != Type::Int {
+                        return Err(LowerError::new("exit ожидает Int", args[0].span()));
+                    }
+                    let Some(reg) = value.reg else {
+                        return Err(LowerError::new("exit без регистра", args[0].span()));
+                    };
+                    self.emit(Inst::Exit(reg));
+                    return Ok(Value::unit());
                 }
                 if name == "panic" {
                     if args.len() != 1 {

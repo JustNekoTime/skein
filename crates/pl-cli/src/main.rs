@@ -138,6 +138,9 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
+            if let Some(code) = error.exit_code() {
+                return ExitCode::from(code as u8);
+            }
             eprintln!("runtime error: {error}");
             ExitCode::FAILURE
         }

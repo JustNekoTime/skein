@@ -89,6 +89,7 @@ struct CompiledModule {
     list_concat_id: FuncId,
     args_list_id: FuncId,
     panic_id: FuncId,
+    exit_id: FuncId,
     data_ids: HashMap<String, DataId>,
     records: Vec<RecordLayout>,
     adts: Vec<AdtLayout>,
@@ -182,6 +183,9 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
     let panic_id = object_module
         .declare_function("pl_panic", Linkage::Import, &panic_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_panic: {error}")))?;
+    let exit_id = object_module
+        .declare_function("pl_exit", Linkage::Import, &panic_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_exit: {error}")))?;
 
     let mut func_ids = HashMap::new();
     for function in &module.functions {
@@ -249,6 +253,7 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
         list_concat_id,
         args_list_id,
         panic_id,
+        exit_id,
         data_ids,
         records: module.records.clone(),
         adts: module.adts.clone(),
@@ -683,6 +688,13 @@ fn compile_function(
                     .declare_func_in_func(compiled.panic_id, builder.func);
                 builder.ins().call(panic, &[value]);
             }
+            Inst::Exit(reg) => {
+                let value = builder.use_var(variables[reg.0 as usize]);
+                let exit = compiled
+                    .module
+                    .declare_func_in_func(compiled.exit_id, builder.func);
+                builder.ins().call(exit, &[value]);
+            }
             Inst::PrintInt(reg) => {
                 let value = builder.use_var(variables[reg.0 as usize]);
                 let print = compiled
@@ -790,6 +802,7 @@ const STUB_STR_EQ_OFFSET: usize = 0x194;
 const STUB_STR_LEN_OFFSET: usize = 0x1c3;
 const STUB_ARGS_LIST_OFFSET: usize = 0x27b;
 const STUB_PANIC_OFFSET: usize = 0x38c;
+const STUB_EXIT_OFFSET: usize = 0x3c6;
 const STUB_ALLOC_OFFSET: usize = 0x9f;
 const STUB_LIST_GET_OFFSET: usize = 0x1c7;
 const STUB_LIST_CONCAT_OFFSET: usize = 0x1e1;
@@ -854,6 +867,7 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
     let list_concat_address = start_address + STUB_LIST_CONCAT_OFFSET as u64;
     let args_list_address = start_address + STUB_ARGS_LIST_OFFSET as u64;
     let panic_address = start_address + STUB_PANIC_OFFSET as u64;
+    let exit_address = start_address + STUB_EXIT_OFFSET as u64;
 
     for section in sections
         .iter_mut()
@@ -888,6 +902,8 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
         }
     }
 
+    let bss_start_file = output.len();
+    let bss_start_addr = ELF_BASE + bss_start_file as u64;
     let mut bss_end = (output.len() as u64 + ELF_BASE).max(ELF_BASE + data_start as u64);
     for section in sections
         .iter_mut()
@@ -937,6 +953,7 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
     externals.insert("pl_list_concat".to_string(), list_concat_address);
     externals.insert("pl_args_list".to_string(), args_list_address);
     externals.insert("pl_panic".to_string(), panic_address);
+    externals.insert("pl_exit".to_string(), exit_address);
     let entry_address = file
         .symbols()
         .find(|symbol| symbol.name().ok() == Some("__pl_entry"))
@@ -1024,8 +1041,127 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
         mem_size: RUNTIME_GLOBALS_SIZE + HEAP_SIZE,
         flags: 6, // R | W
     });
-    write_elf_header(&mut output, start_address, &segments);
+
+    let mut shstrtab = vec![0u8];
+    let text_name = add_section_name(&mut shstrtab, ".text");
+    let data_name = add_section_name(&mut shstrtab, ".data");
+    let bss_name = add_section_name(&mut shstrtab, ".bss");
+    let runtime_name = add_section_name(&mut shstrtab, ".runtime");
+    let heap_name = add_section_name(&mut shstrtab, ".heap");
+    let shstrtab_name = add_section_name(&mut shstrtab, ".shstrtab");
+    let shstrtab_offset = output.len();
+    output.extend_from_slice(&shstrtab);
+    let shoff = align_output(&mut output, 8);
+
+    let bss_size = bss_end.saturating_sub(bss_start_addr);
+    let headers = [
+        SectionHeader {
+            name: 0,
+            sh_type: 0,
+            flags: 0,
+            addr: 0,
+            offset: 0,
+            size: 0,
+            align: 0,
+        },
+        SectionHeader {
+            name: text_name,
+            sh_type: 1,
+            flags: 0x6,
+            addr: ELF_BASE + ELF_TEXT_OFFSET,
+            offset: ELF_TEXT_OFFSET,
+            size: (text_end as u64).saturating_sub(ELF_TEXT_OFFSET),
+            align: 16,
+        },
+        SectionHeader {
+            name: data_name,
+            sh_type: 1,
+            flags: 0x3,
+            addr: ELF_BASE + data_start as u64,
+            offset: data_start as u64,
+            size: (program_data_end as u64).saturating_sub(data_start as u64),
+            align: 8,
+        },
+        SectionHeader {
+            name: bss_name,
+            sh_type: 8,
+            flags: 0x3,
+            addr: bss_start_addr,
+            offset: bss_start_file as u64,
+            size: bss_size,
+            align: 8,
+        },
+        SectionHeader {
+            name: runtime_name,
+            sh_type: 1,
+            flags: 0x3,
+            addr: RUNTIME_BASE,
+            offset: runtime_offset as u64,
+            size: RUNTIME_GLOBALS_SIZE,
+            align: 8,
+        },
+        SectionHeader {
+            name: heap_name,
+            sh_type: 8,
+            flags: 0x3,
+            addr: RUNTIME_BASE + RUNTIME_GLOBALS_SIZE,
+            offset: runtime_offset as u64 + RUNTIME_GLOBALS_SIZE,
+            size: HEAP_SIZE,
+            align: 16,
+        },
+        SectionHeader {
+            name: shstrtab_name,
+            sh_type: 3,
+            flags: 0,
+            addr: 0,
+            offset: shstrtab_offset as u64,
+            size: shstrtab.len() as u64,
+            align: 1,
+        },
+    ];
+    output.resize(shoff + headers.len() * 64, 0);
+    write_section_headers(&mut output, shoff, &headers);
+    write_elf_header(
+        &mut output,
+        start_address,
+        &segments,
+        shoff as u64,
+        headers.len() as u16,
+        6,
+    );
     Ok(output)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SectionHeader {
+    name: u32,
+    sh_type: u32,
+    flags: u64,
+    addr: u64,
+    offset: u64,
+    size: u64,
+    align: u64,
+}
+
+fn add_section_name(table: &mut Vec<u8>, name: &str) -> u32 {
+    let offset = table.len() as u32;
+    table.extend_from_slice(name.as_bytes());
+    table.push(0);
+    offset
+}
+
+fn write_section_headers(output: &mut [u8], shoff: usize, headers: &[SectionHeader]) {
+    for (index, header) in headers.iter().enumerate() {
+        let base = shoff + index * 64;
+        output[base..base + 4].copy_from_slice(&header.name.to_le_bytes());
+        output[base + 4..base + 8].copy_from_slice(&header.sh_type.to_le_bytes());
+        output[base + 8..base + 16].copy_from_slice(&header.flags.to_le_bytes());
+        output[base + 16..base + 24].copy_from_slice(&header.addr.to_le_bytes());
+        output[base + 24..base + 32].copy_from_slice(&header.offset.to_le_bytes());
+        output[base + 32..base + 40].copy_from_slice(&header.size.to_le_bytes());
+        output[base + 44..base + 48].copy_from_slice(&0u32.to_le_bytes());
+        output[base + 48..base + 56].copy_from_slice(&header.align.to_le_bytes());
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1136,7 +1272,14 @@ fn align_output(output: &mut Vec<u8>, align: u64) -> usize {
     output.len()
 }
 
-fn write_elf_header(output: &mut [u8], entry: u64, segments: &[ProgramSegment]) {
+fn write_elf_header(
+    output: &mut [u8],
+    entry: u64,
+    segments: &[ProgramSegment],
+    shoff: u64,
+    shnum: u16,
+    shstrndx: u16,
+) {
     output[0..4].copy_from_slice(b"\x7fELF");
     output[4] = 2; // ELFCLASS64
     output[5] = 1; // ELFDATA2LSB
@@ -1152,7 +1295,8 @@ fn write_elf_header(output: &mut [u8], entry: u64, segments: &[ProgramSegment]) 
     output[24..32].copy_from_slice(&entry.to_le_bytes());
     // e_phoff
     output[32..40].copy_from_slice(&64u64.to_le_bytes());
-    // e_shoff = 0
+    // e_shoff
+    output[40..48].copy_from_slice(&shoff.to_le_bytes());
     // e_flags = 0
     // e_ehsize
     output[52..54].copy_from_slice(&64u16.to_le_bytes());
@@ -1160,6 +1304,12 @@ fn write_elf_header(output: &mut [u8], entry: u64, segments: &[ProgramSegment]) 
     output[54..56].copy_from_slice(&56u16.to_le_bytes());
     // e_phnum
     output[56..58].copy_from_slice(&(segments.len() as u16).to_le_bytes());
+    // e_shentsize
+    output[58..60].copy_from_slice(&64u16.to_le_bytes());
+    // e_shnum
+    output[60..62].copy_from_slice(&shnum.to_le_bytes());
+    // e_shstrndx
+    output[62..64].copy_from_slice(&shstrndx.to_le_bytes());
 
     for (index, segment) in segments.iter().enumerate() {
         let ph = 64 + index * 56;
@@ -1239,6 +1389,11 @@ mod tests {
         assert_eq!(headers[2].0, 6, "runtime/heap: R|W");
         assert!(headers[1].2 > 0);
         assert!(headers.iter().all(|(flags, _, _)| flags & 7 != 7));
+        let sections: Vec<&str> = file.sections().filter_map(|s| s.name().ok()).collect();
+        assert!(sections.contains(&".text"));
+        assert!(sections.contains(&".data"));
+        assert!(sections.contains(&".runtime"));
+        assert!(sections.contains(&".heap"));
         let output = run_elf(&elf);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
@@ -1438,6 +1593,20 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
         assert!(String::from_utf8_lossy(&output.stderr).contains("boom"));
         assert_eq!(output.status.code(), Some(101));
+    }
+
+    #[test]
+    fn runs_native_exit() {
+        let elf = compile_src(
+            "fn main() {\n\
+             \x20 println(\"before\")\n\
+             \x20 exit(7)\n\
+             \x20 println(\"after\")\n\
+             \x20 }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
+        assert_eq!(output.status.code(), Some(7));
     }
 
     #[test]

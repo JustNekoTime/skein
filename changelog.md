@@ -3,6 +3,19 @@
 Время указано локально (UTC+05). Записи добавляются по мере работы;
 в каждой — что изменено и зачем.
 
+## 2026-12-04 19:24 — M4c.1: section headers и exit
+
+- ELF-линкер строит `.text/.data/.bss/.runtime/.heap/.shstrtab`,
+  `e_shoff/e_shnum/e_shstrndx`; `readelf -S` и section-to-segment
+  mapping работают.
+- Добавлен `exit(code: Int) -> Never`: type checker, интерпретатор
+  (код возврата CLI) и native syscall exit.
+- Native exit не печатает "after"; тест проверяет stdout и код 7.
+- 164 теста.
+
+**Зачем:** нормальные секции нужны для отладки, будущего DWARF и
+внешних ELF-инструментов; `exit` завершает набор базовых runtime-функций.
+
 ## 2026-12-04 19:20 — M4b.2e: аргументы main и panic
 
 - `_start` теперь передаёт argc/argv в сгенерированный `__pl_entry`.
