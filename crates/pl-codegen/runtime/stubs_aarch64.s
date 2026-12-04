@@ -756,6 +756,122 @@ pl_char_to_str:
     mov x8, #93
     svc #0
 
+
+# pl_println_float(f64): 6 знаков после точки + '\n'.
+.global pl_println_float
+pl_println_float:
+    sub sp, sp, #16
+    bl .float_to_str_local
+    mov x1, x0
+    ldr x2, [x1]
+    add x1, x1, #8
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    mov w11, #10
+    strb w11, [sp]
+    mov x1, sp
+    mov x2, #1
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    add sp, sp, #16
+    ret
+
+.global pl_float_to_str
+pl_float_to_str:
+.local .float_to_str_local
+.float_to_str_local:
+    sub sp, sp, #192
+    movz x9, #0x4240
+    movk x9, #0xF, lsl #16
+    scvtf d1, x9
+    fmul d0, d0, d1
+    fcvtzs x9, d0
+    mov x8, #0
+    cmp x9, #0
+    b.ge .floatstr_pos
+    neg x9, x9
+    mov x8, #1
+.floatstr_pos:
+    add x10, sp, #128
+    mov x11, x10
+    mov x12, #10
+.floatstr_convert:
+    udiv x13, x9, x12
+    msub x14, x13, x12, x9
+    add w14, w14, #48
+    sub x11, x11, #1
+    strb w14, [x11]
+    mov x9, x13
+    cbnz x9, .floatstr_convert
+.floatstr_pad:
+    sub x2, x10, x11
+    cmp x2, #7
+    b.ge .floatstr_format
+    sub x11, x11, #1
+    mov w14, #48
+    strb w14, [x11]
+    b .floatstr_pad
+.floatstr_format:
+    sub x3, x2, #6
+    mov x4, sp
+    cbz x8, .floatstr_no_sign
+    mov w14, #45
+    strb w14, [x4], #1
+.floatstr_no_sign:
+    mov x5, x3
+.floatstr_int_copy:
+    cbz x5, .floatstr_dot
+    ldrb w14, [x11], #1
+    strb w14, [x4], #1
+    sub x5, x5, #1
+    b .floatstr_int_copy
+.floatstr_dot:
+    mov w14, #46
+    strb w14, [x4], #1
+    mov x5, #6
+.floatstr_frac_copy:
+    cbz x5, .floatstr_alloc
+    ldrb w14, [x11], #1
+    strb w14, [x4], #1
+    sub x5, x5, #1
+    b .floatstr_frac_copy
+.floatstr_alloc:
+    mov x2, sp
+    sub x2, x4, x2
+    str x2, [sp, #160]
+    add x0, x2, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .floatstr_oom
+    str x11, [x9]
+    mov x8, x10
+    ldr x2, [sp, #160]
+    str x2, [x8]
+    add x10, x8, #8
+    add x9, sp, #0
+    mov x11, x2
+.floatstr_copy:
+    cbz x11, .floatstr_done
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    sub x11, x11, #1
+    b .floatstr_copy
+.floatstr_done:
+    mov x0, x8
+    add sp, sp, #192
+    ret
+.floatstr_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
 .local .bool_true_data
 .bool_true_data:
     .ascii "true"

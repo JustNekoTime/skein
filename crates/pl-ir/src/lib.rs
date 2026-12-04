@@ -16,6 +16,7 @@ use pl_lexer::Span;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElemType {
     Int,
+    Float,
     Bool,
     Str,
     Char,
@@ -27,6 +28,7 @@ impl ElemType {
     pub fn ty(self) -> Type {
         match self {
             ElemType::Int => Type::Int,
+            ElemType::Float => Type::Float,
             ElemType::Bool => Type::Bool,
             ElemType::Str => Type::Str,
             ElemType::Char => Type::Char,
@@ -74,6 +76,7 @@ pub struct AdtLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     Int,
+    Float,
     Bool,
     Str,
     Char,
@@ -87,6 +90,7 @@ impl Type {
     pub fn name(self) -> String {
         match self {
             Type::Int => "Int".to_string(),
+            Type::Float => "Float".to_string(),
             Type::Bool => "Bool".to_string(),
             Type::Str => "Str".to_string(),
             Type::Char => "Char".to_string(),
@@ -141,6 +145,10 @@ pub enum Inst {
         dst: Reg,
         value: bool,
     },
+    ConstFloat {
+        dst: Reg,
+        value: f64,
+    },
     ConstStr {
         dst: Reg,
         value: String,
@@ -183,6 +191,10 @@ pub enum Inst {
         src: Reg,
     },
     CharToStr {
+        dst: Reg,
+        src: Reg,
+    },
+    FloatToStr {
         dst: Reg,
         src: Reg,
     },
@@ -249,6 +261,8 @@ pub enum Inst {
     PrintStr(String),
     /// Напечатать Int и перевод строки.
     PrintInt(Reg),
+    /// Напечатать Float и перевод строки.
+    PrintFloat(Reg),
     /// Напечатать Str-значение и перевод строки.
     PrintStrValue(Reg),
     /// Напечатать Char и перевод строки.
@@ -463,6 +477,10 @@ fn lower_function(
                 let reg = lowerer.alloc_reg(ty);
                 match ty {
                     Type::Int => lowerer.emit(Inst::ConstInt { dst: reg, value: 0 }),
+                    Type::Float => lowerer.emit(Inst::ConstFloat {
+                        dst: reg,
+                        value: 0.0,
+                    }),
                     Type::Bool => lowerer.emit(Inst::ConstBool {
                         dst: reg,
                         value: false,
@@ -576,6 +594,7 @@ fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerErr
 fn elem_type_from(ty: Type, span: Span) -> Result<ElemType, LowerError> {
     match ty {
         Type::Int => Ok(ElemType::Int),
+        Type::Float => Ok(ElemType::Float),
         Type::Bool => Ok(ElemType::Bool),
         Type::Str => Ok(ElemType::Str),
         Type::Char => Ok(ElemType::Char),
@@ -615,6 +634,8 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
                 Ok(Type::Str)
             } else if lower == "char" {
                 Ok(Type::Char)
+            } else if lower == "float" || lower == "f64" {
+                Ok(Type::Float)
             } else if lower == "unit" {
                 Ok(Type::Unit)
             } else {
@@ -977,6 +998,11 @@ impl<'a> FunctionLowerer<'a> {
                 self.emit(Inst::ConstBool { dst, value: *value });
                 Ok(Value::scalar(Type::Bool, dst))
             }
+            Expr::Float { value, .. } => {
+                let dst = self.alloc_reg(Type::Float);
+                self.emit(Inst::ConstFloat { dst, value: *value });
+                Ok(Value::scalar(Type::Float, dst))
+            }
             Expr::Char { value, .. } => {
                 let dst = self.alloc_reg(Type::Char);
                 self.emit(Inst::ConstInt {
@@ -1038,10 +1064,21 @@ impl<'a> FunctionLowerer<'a> {
                                     self.emit(Inst::CharToStr { dst, src });
                                     Value::scalar(Type::Str, dst)
                                 }
+                                Type::Float => {
+                                    let Some(src) = value.reg else {
+                                        return Err(LowerError::new(
+                                            "Float-интерполяция без регистра",
+                                            *span,
+                                        ));
+                                    };
+                                    let dst = self.alloc_reg(Type::Str);
+                                    self.emit(Inst::FloatToStr { dst, src });
+                                    Value::scalar(Type::Str, dst)
+                                }
                                 other => {
                                     return Err(LowerError::new(
                                         format!(
-                                            "native-интерполяция поддерживает Str/Int/Bool/Char, `{name}` имеет {}",
+                                            "native-интерполяция поддерживает Str/Int/Bool/Char/Float, `{name}` имеет {}",
                                             other.name()
                                         ),
                                         *span,
@@ -1101,6 +1138,7 @@ impl<'a> FunctionLowerer<'a> {
                 let value = self.lower_expr(expr)?;
                 let (op, ty) = match op {
                     UnOp::Neg if value.ty == Type::Int => (UnaryOp::Neg, Type::Int),
+                    UnOp::Neg if value.ty == Type::Float => (UnaryOp::Neg, Type::Float),
                     UnOp::Not if value.ty == Type::Bool => (UnaryOp::Not, Type::Bool),
                     _ => {
                         return Err(LowerError::new(
@@ -1299,6 +1337,9 @@ impl<'a> FunctionLowerer<'a> {
                     (Type::Int, Some(reg)) => {
                         self.emit(Inst::PrintInt(reg));
                     }
+                    (Type::Float, Some(reg)) => {
+                        self.emit(Inst::PrintFloat(reg));
+                    }
                     (Type::Bool, Some(reg)) => self.lower_print_bool(reg),
                     (Type::Str, Some(reg)) => {
                         self.emit(Inst::PrintStrValue(reg));
@@ -1401,6 +1442,7 @@ impl<'a> FunctionLowerer<'a> {
     fn elem_type(ty: Type, span: Span) -> Result<ElemType, LowerError> {
         match ty {
             Type::Int => Ok(ElemType::Int),
+            Type::Float => Ok(ElemType::Float),
             Type::Bool => Ok(ElemType::Bool),
             Type::Str => Ok(ElemType::Str),
             Type::Char => Ok(ElemType::Char),
@@ -1483,6 +1525,7 @@ impl<'a> FunctionLowerer<'a> {
         let dst = self.alloc_reg(ty);
         match ty {
             Type::Int => self.emit(Inst::ConstInt { dst, value: 0 }),
+            Type::Float => self.emit(Inst::ConstFloat { dst, value: 0.0 }),
             Type::Bool => self.emit(Inst::ConstBool { dst, value: false }),
             Type::Str => self.emit(Inst::ConstStr {
                 dst,
@@ -2067,6 +2110,7 @@ impl<'a> FunctionLowerer<'a> {
         let first = self.lower_expr(first)?;
         let elem = match first.ty {
             Type::Int => ElemType::Int,
+            Type::Float => ElemType::Float,
             Type::Bool => ElemType::Bool,
             Type::Str => ElemType::Str,
             Type::Char => ElemType::Char,
@@ -2411,11 +2455,11 @@ fn binary_type(
     span: Span,
 ) -> Result<(BinaryOp, Type), LowerError> {
     let (op, result) = match op {
-        AstBinOp::Add => (BinaryOp::Add, Type::Int),
-        AstBinOp::Sub => (BinaryOp::Sub, Type::Int),
-        AstBinOp::Mul => (BinaryOp::Mul, Type::Int),
-        AstBinOp::Div => (BinaryOp::Div, Type::Int),
-        AstBinOp::Mod => (BinaryOp::Mod, Type::Int),
+        AstBinOp::Add => (BinaryOp::Add, left),
+        AstBinOp::Sub => (BinaryOp::Sub, left),
+        AstBinOp::Mul => (BinaryOp::Mul, left),
+        AstBinOp::Div => (BinaryOp::Div, left),
+        AstBinOp::Mod => (BinaryOp::Mod, left),
         AstBinOp::Eq => (BinaryOp::Eq, Type::Bool),
         AstBinOp::NotEq => (BinaryOp::NotEq, Type::Bool),
         AstBinOp::Lt => (BinaryOp::Lt, Type::Bool),
@@ -2429,14 +2473,22 @@ fn binary_type(
         AstBinOp::Shl => (BinaryOp::Shl, Type::Int),
         AstBinOp::Shr => (BinaryOp::Shr, Type::Int),
     };
-    let expected = if result == Type::Bool && !matches!(op, BinaryOp::And | BinaryOp::Or) {
-        left
-    } else if matches!(op, BinaryOp::And | BinaryOp::Or) {
+    let expected = if matches!(op, BinaryOp::And | BinaryOp::Or) {
         Type::Bool
     } else {
-        Type::Int
+        left
     };
     if left != expected || right != expected {
+        return Err(LowerError::new(
+            format!("оператор не применим к {} и {}", left.name(), right.name()),
+            span,
+        ));
+    }
+    if matches!(
+        op,
+        BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::Shl | BinaryOp::Shr
+    ) && left != Type::Int
+    {
         return Err(LowerError::new(
             format!("оператор не применим к {} и {}", left.name(), right.name()),
             span,

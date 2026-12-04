@@ -63,7 +63,7 @@ M10 добавляет module visibility для функций, типов, ти
 (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
 с UTF-8 и Str-интерполяцию
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 230 тестов; native async/stdlib,
+проверяет типы; `--no-check` отключает это. 231 тест; native async/stdlib,
 полный epoll и envp/TLS остаются в M10f.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
@@ -269,13 +269,13 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Вывод перед `exit`/`panic` теперь не теряется ни в интерпретаторе, ни в native.
 - Списки — скалярные элементы; пустые литералы работают при известном
   типе (аннотация/параметр), вложенные списки и записи — нет.
-- Native-интерполяция поддерживает Str/Int/Bool/Char и `{{`/`}}`;
-  Float и format specs пока дают диагностику.
+- Native-интерполяция поддерживает Str/Int/Bool/Char/Float и `{{`/`}}`;
+  format specs пока дают диагностику.
 - Все целые в native — 64-битные; суффиксы ширины пока игнорируются.
 - Add/sub/mul/div/mod и сдвиги в native проверяются и печатают
   `panic`-диагностику; `i8`/`i16`/`i32`/`u*` по-прежнему 64-битные.
-- `println` нативно печатает `Str`, `Int`, `Bool` и `Char`; native
-  интерполяция поддерживает Str и `{{`/`}}`, но не Int/Float/format spec.
+- `println` нативно печатает `Str`, `Int`, `Bool`, `Char` и `Float`;
+  интерполяция поддерживает Str/Int/Bool/Char/Float, но не format spec.
 - ELF разделён на RX-код, RW-данные и RW runtime/heap; section headers
   `.text/.data/.bss/.runtime/.heap/.symtab/.strtab/.shstrtab` уже есть.
 - ARM64 поддержан для всего текущего нативного подмножества (проверяется
@@ -481,4 +481,5 @@ crates/pl-parser/tests/
 - [x] M10f.1: native Int-интерполяция.
 - [x] M10f.2: native Bool/Char-интерполяция.
 - [x] M10f.3: native nested ADT/records.
-- [ ] M10f: native async/stdlib, epoll, envp/TLS, SLG, native Float/Bytes, Float-интерполяция.
+- [x] M10f.4: native Float, Float-контейнеры и Float-интерполяция.
+- [ ] M10f: native Bytes/format specs, async/stdlib, epoll, envp/TLS, SLG.

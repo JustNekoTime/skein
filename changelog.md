@@ -33,6 +33,12 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **00:11–00:20 — native Float.** f64-арифметика/сравнения,
+  `pl_println_float` (6 знаков), Float в списках/записях/ADT,
+  `pl_float_to_str` для интерполяции. Зачем: native не поддерживал
+  Float. Дало: вычисления и вывод на x86-64/ARM64;
+  `runs_native_float_and_containers`. Ограничение: 6 знаков, без
+  format specs/NaN/Inf.
 - **00:07–00:10 — native nested ADT/records.** `ElemType::Adt`/`Record`,
   вложенные конструкторы/поля, списки ADT; x86-64/ARM64. Зачем: native
   был ограничен скалярными полями. Дало: вложенные ADT и записи;
@@ -43,12 +49,12 @@
 - **00:02–00:04 — native Int-интерполяция.** `pl_int_to_str`,
   `IntToStr`; `{n}` для Int на x86-64/ARM64. Зачем: Int — частый
   случай. Дало: `n = 42, neg = -7`; `runs_native_int_interpolation`.
-  Float/format specs пока отвергаются.
+  На этом шаге Float/format specs ещё отвергались.
 - **23:55–23:56 — native Str-интерполяция.** `{{`/`}}`, `{name}` для
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–00:10 — проверка.** 230 тестов, clippy чист, все примеры,
+- **23:35–00:20 — проверка.** 231 тест, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

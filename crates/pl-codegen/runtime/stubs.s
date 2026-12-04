@@ -679,3 +679,104 @@ pl_char_to_str:
 .local .bool_false_data
 .bool_false_data:
     .ascii "false"
+
+
+# pl_println_float(f64): 6 знаков после точки + '\n'.
+.global pl_println_float
+pl_println_float:
+    sub rsp, 8
+    call .float_to_str_local
+    mov rsi, rax
+    mov rdx, [rsi]
+    add rsi, 8
+    mov edi, 1
+    mov eax, 1
+    syscall
+    mov byte ptr [rsp], 10
+    lea rsi, [rsp]
+    mov edx, 1
+    mov edi, 1
+    mov eax, 1
+    syscall
+    add rsp, 8
+    ret
+
+.global pl_float_to_str
+pl_float_to_str:
+.local .float_to_str_local
+.float_to_str_local:
+    sub rsp, 192
+    movsd xmm1, qword ptr [rip + .float_1e6]
+    mulsd xmm0, xmm1
+    cvtsd2si rax, xmm0
+    xor r8d, r8d
+    test rax, rax
+    jns .floatstr_pos
+    mov r8d, 1
+    neg rax
+.floatstr_pos:
+    lea r9, [rsp+128]
+    mov rsi, r9
+    mov r10, 10
+.floatstr_convert:
+    xor edx, edx
+    div r10
+    add dl, '0'
+    dec rsi
+    mov [rsi], dl
+    test rax, rax
+    jnz .floatstr_convert
+.floatstr_pad:
+    mov rcx, r9
+    sub rcx, rsi
+    cmp rcx, 7
+    jae .floatstr_format
+    dec rsi
+    mov byte ptr [rsi], '0'
+    jmp .floatstr_pad
+.floatstr_format:
+    mov r11, r9
+    sub r11, rsi
+    mov rcx, r11
+    sub rcx, 6
+    lea rdi, [rsp]
+    test r8d, r8d
+    jz .floatstr_no_sign
+    mov byte ptr [rdi], '-'
+    inc rdi
+.floatstr_no_sign:
+    rep movsb
+    mov byte ptr [rdi], '.'
+    inc rdi
+    mov rcx, 6
+    rep movsb
+    mov rdx, rdi
+    lea rsi, [rsp]
+    sub rdx, rsi
+    mov [rsp+160], rdx
+    mov rcx, rdx
+    lea rdi, [rcx+8+15]
+    and rdi, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, rdi
+    cmp rcx, qword ptr [HEAP_END]
+    ja .floatstr_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r8, rax
+    mov rcx, [rsp+160]
+    mov [r8], rcx
+    lea rdi, [r8+8]
+    lea rsi, [rsp]
+    rep movsb
+    mov rax, r8
+    add rsp, 192
+    ret
+.floatstr_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+.local .float_1e6
+.float_1e6:
+    .quad 0x412e848000000000

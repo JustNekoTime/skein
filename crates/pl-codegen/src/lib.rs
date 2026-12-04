@@ -8,7 +8,7 @@ use std::fmt;
 
 use cranelift_codegen::Context;
 use cranelift_codegen::entity::EntityRef;
-use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::types as cl;
 use cranelift_codegen::ir::{
     AbiParam, Function as ClFunction, InstBuilder, MemFlags, Signature, TrapCode, UserFuncName,
@@ -103,6 +103,7 @@ fn cl_type(ty: Type) -> Option<cl::Type> {
         Type::Int | Type::Str | Type::Char | Type::List(_) | Type::Record(_) | Type::Adt(_) => {
             Some(cl::I64)
         }
+        Type::Float => Some(cl::F64),
         Type::Bool => Some(cl::I8),
         Type::Unit => None,
     }
@@ -133,12 +134,14 @@ struct CompiledModule {
     print_int_id: FuncId,
     println_str_id: FuncId,
     print_char_id: FuncId,
+    print_float_id: FuncId,
     str_concat_id: FuncId,
     str_eq_id: FuncId,
     str_len_id: FuncId,
     int_to_str_id: FuncId,
     bool_to_str_id: FuncId,
     char_to_str_id: FuncId,
+    float_to_str_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -197,6 +200,14 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let print_char_id = object_module
         .declare_function("pl_println_char", Linkage::Import, &print_int_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_println_char: {error}")))?;
+    let print_float_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::F64));
+        sig
+    };
+    let print_float_id = object_module
+        .declare_function("pl_println_float", Linkage::Import, &print_float_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_println_float: {error}")))?;
     let str_binary_sig = {
         let mut sig = Signature::new(CallConv::SystemV);
         sig.params.push(AbiParam::new(cl::I64));
@@ -235,6 +246,15 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let char_to_str_id = object_module
         .declare_function("pl_char_to_str", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_char_to_str: {error}")))?;
+    let float_to_str_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::F64));
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let float_to_str_id = object_module
+        .declare_function("pl_float_to_str", Linkage::Import, &float_to_str_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_float_to_str: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -345,12 +365,14 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         print_int_id,
         println_str_id,
         print_char_id,
+        print_float_id,
         str_concat_id,
         str_eq_id,
         str_len_id,
         int_to_str_id,
         bool_to_str_id,
         char_to_str_id,
+        float_to_str_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -546,6 +568,10 @@ fn compile_function(
                 let value = builder.ins().iconst(cl::I8, i64::from(*value));
                 builder.def_var(variables[dst.0 as usize], value);
             }
+            Inst::ConstFloat { dst, value } => {
+                let value = builder.ins().f64const(*value);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
             Inst::ConstStr { dst, value } => {
                 let data_id = *compiled
                     .data_ids
@@ -565,6 +591,7 @@ fn compile_function(
                 let ty = function
                     .reg_type(*dst)
                     .ok_or_else(|| CodegenError::new("тип регистра неизвестен"))?;
+                let operand_ty = function.reg_type(*lhs).unwrap_or(ty);
                 if ty == Type::Int
                     && matches!(
                         op,
@@ -655,20 +682,29 @@ fn compile_function(
                     builder.switch_to_block(ok);
                     let value = match precomputed {
                         Some(value) => value,
-                        None => emit_binary(&mut builder, *op, ty, left, right),
+                        None => emit_binary(&mut builder, *op, operand_ty, left, right),
                     };
                     builder.def_var(variables[dst.0 as usize], value);
                     builder.ins().jump(end, &[]);
                     builder.switch_to_block(end);
                 } else {
-                    let value = emit_binary(&mut builder, *op, ty, left, right);
+                    let value = emit_binary(&mut builder, *op, operand_ty, left, right);
                     builder.def_var(variables[dst.0 as usize], value);
                 }
             }
             Inst::Unary { dst, op, src } => {
                 let value = builder.use_var(variables[src.0 as usize]);
                 let value = match op {
-                    UnaryOp::Neg => builder.ins().ineg(value),
+                    UnaryOp::Neg => {
+                        if function
+                            .reg_type(pl_ir::Reg(dst.0))
+                            .is_some_and(|ty| ty == Type::Float)
+                        {
+                            builder.ins().fneg(value)
+                        } else {
+                            builder.ins().ineg(value)
+                        }
+                    }
                     UnaryOp::Not => {
                         let one = builder.ins().iconst(cl::I8, 1);
                         builder.ins().bxor(value, one)
@@ -733,6 +769,15 @@ fn compile_function(
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
+            Inst::FloatToStr { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.float_to_str_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
             Inst::ListMake { dst, elem, elems } => {
                 let size = builder.ins().iconst(cl::I64, 8 + (elems.len() as i64) * 8);
                 let alloc = compiled
@@ -773,6 +818,8 @@ fn compile_function(
                 let mut value = builder.inst_results(call)[0];
                 if *elem == ElemType::Bool {
                     value = builder.ins().ireduce(cl::I8, value);
+                } else if *elem == ElemType::Float {
+                    value = builder.ins().bitcast(cl::F64, MemFlags::new(), value);
                 }
                 builder.def_var(variables[dst.0 as usize], value);
             }
@@ -791,6 +838,8 @@ fn compile_function(
                 let mut value = builder.inst_results(call)[0];
                 if *elem == ElemType::Bool {
                     value = builder.ins().ireduce(cl::I8, value);
+                } else if *elem == ElemType::Float {
+                    value = builder.ins().bitcast(cl::F64, MemFlags::new(), value);
                 }
                 builder.def_var(variables[dst.0 as usize], value);
             }
@@ -867,6 +916,8 @@ fn compile_function(
                     .load(cl::I64, MemFlags::new(), base, *offset as i32);
                 if *ty == ElemType::Bool {
                     value = builder.ins().ireduce(cl::I8, value);
+                } else if *ty == ElemType::Float {
+                    value = builder.ins().bitcast(cl::F64, MemFlags::new(), value);
                 }
                 builder.def_var(variables[dst.0 as usize], value);
             }
@@ -992,6 +1043,13 @@ fn compile_function(
                     .declare_func_in_func(compiled.print_char_id, builder.func);
                 builder.ins().call(print, &[value]);
             }
+            Inst::PrintFloat(reg) => {
+                let value = builder.use_var(variables[reg.0 as usize]);
+                let print = compiled
+                    .module
+                    .declare_func_in_func(compiled.print_float_id, builder.func);
+                builder.ins().call(print, &[value]);
+            }
             Inst::Label(_) => unreachable!("handled above"),
             Inst::Jump(label) => {
                 let block = *blocks
@@ -1060,6 +1118,16 @@ fn emit_binary(
         (BinaryOp::BitOr, Type::Int) => builder.ins().bor(left, right),
         (BinaryOp::Shl, Type::Int) => builder.ins().ishl(left, right),
         (BinaryOp::Shr, Type::Int) => builder.ins().sshr(left, right),
+        (BinaryOp::Add, Type::Float) => builder.ins().fadd(left, right),
+        (BinaryOp::Sub, Type::Float) => builder.ins().fsub(left, right),
+        (BinaryOp::Mul, Type::Float) => builder.ins().fmul(left, right),
+        (BinaryOp::Div, Type::Float) => builder.ins().fdiv(left, right),
+        (BinaryOp::Eq, Type::Float) => builder.ins().fcmp(FloatCC::Equal, left, right),
+        (BinaryOp::NotEq, Type::Float) => builder.ins().fcmp(FloatCC::NotEqual, left, right),
+        (BinaryOp::Lt, Type::Float) => builder.ins().fcmp(FloatCC::LessThan, left, right),
+        (BinaryOp::Gt, Type::Float) => builder.ins().fcmp(FloatCC::GreaterThan, left, right),
+        (BinaryOp::Le, Type::Float) => builder.ins().fcmp(FloatCC::LessThanOrEqual, left, right),
+        (BinaryOp::Ge, Type::Float) => builder.ins().fcmp(FloatCC::GreaterThanOrEqual, left, right),
         (BinaryOp::Eq, Type::Char) => builder.ins().icmp(IntCC::Equal, left, right),
         (BinaryOp::NotEq, Type::Char) => builder.ins().icmp(IntCC::NotEqual, left, right),
         (BinaryOp::Lt, Type::Char) => builder.ins().icmp(IntCC::SignedLessThan, left, right),
@@ -1135,6 +1203,8 @@ struct StubLayout {
     int_to_str: usize,
     bool_to_str: usize,
     char_to_str: usize,
+    print_float: usize,
+    float_to_str: usize,
     list_get_safe: usize,
 }
 
@@ -1159,6 +1229,8 @@ const X86_STUBS: StubLayout = StubLayout {
     int_to_str: 0x5ce,
     bool_to_str: 0x66e,
     char_to_str: 0x6e3,
+    print_float: 0x7ee,
+    float_to_str: 0x82b,
     list_get_safe: 0x4e5,
 };
 
@@ -1183,6 +1255,8 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     int_to_str: 0x6e0,
     bool_to_str: 0x7ac,
     char_to_str: 0x838,
+    print_float: 0x964,
+    float_to_str: 0x9a8,
     list_get_safe: 0x5d0,
 };
 
@@ -1359,6 +1433,8 @@ fn link_object(
         ("pl_int_to_str", Some(stubs.int_to_str)),
         ("pl_bool_to_str", Some(stubs.bool_to_str)),
         ("pl_char_to_str", Some(stubs.char_to_str)),
+        ("pl_println_float", Some(stubs.print_float)),
+        ("pl_float_to_str", Some(stubs.float_to_str)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -2450,6 +2526,32 @@ mod tests {
             "boom\ninner (demo.pl:1:1)\nmain (demo.pl:4:1)\n"
         );
         assert_eq!(output.status.code(), Some(101));
+    }
+
+    #[test]
+    fn runs_native_float_and_containers() {
+        let elf = compile_src(
+            "type Boxed = Box(Float) | Empty\n\
+             fn main() {\n\
+             \x20 let x = 2.5\n\
+             \x20 let y = x * 2.0\n\
+             \x20 println(y)\n\
+             \x20 println(x < y)\n\
+             \x20 let xs = [1.5, 2.5]\n\
+             \x20 for item in xs { println(item) }\n\
+             \x20 let b = Box(3.5)\n\
+             \x20 match b { Box(v) => println(v), Empty => println(0.0) }\n\
+             \x20 let r = %{value: 4.25}\n\
+             \x20 println(r.value)\n\
+             \x20 println(\"interp = {x}/\" + \"{y}\")\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "5.000000\ntrue\n1.500000\n2.500000\n3.500000\n4.250000\ninterp = 2.500000/5.000000\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
     }
 
     #[test]
