@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **01:00–01:04 — SLG-подобная дельта-таблицация.** после базовых
+  ответов каждый stratum хранит seen-границу, новые строки — delta;
+  каждая положительная tabled-цель по очереди выбирается как
+  delta-вхождение. Зачем: убрать повторный полный перебор. Дало: тот же
+  least fixpoint для ancestor/path/unreach и двойной рекурсии; тест
+  `runs_logic_double_recursive_tabling`. Ограничение: без suspension
+  негрунтовых подцелей.
 - **00:58–01:00 — постоянный epoll reactor и eventfd-отмена.**
   `Reactor` с одним epoll-fd на Executor, `CancelHandle` с eventfd;
   `cancel` будит `tcp_accept`/`tcp_read` сразу, а не через 50 мс.
@@ -93,7 +100,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–01:00 — проверка.** 247 тестов, clippy чист, все примеры,
+- **23:35–01:04 — проверка.** 248 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

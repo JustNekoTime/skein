@@ -45,7 +45,7 @@ impl LogicProgram {
         solver.compute_tables()?;
         let mut results = Vec::new();
         let mut cut = false;
-        solver.prove(goal, &Subst::default(), &mut results, &mut cut, 0)?;
+        solver.prove(goal, &Subst::default(), &mut results, &mut cut, 0, None)?;
         let vars = query_variable_names(goal);
         let mut solutions = Vec::new();
         for subst in results {
@@ -362,6 +362,35 @@ fn collect_tabled_deps(
     }
 }
 
+struct DeltaContext<'a> {
+    target: usize,
+    rows: &'a HashMap<String, Vec<Vec<LogicTerm>>>,
+    stratum: &'a HashSet<String>,
+}
+
+fn collect_positive_tabled_atoms(
+    goal: &LogicGoal,
+    stratum: &HashSet<String>,
+    out: &mut Vec<usize>,
+) {
+    match goal {
+        LogicGoal::Atom { name, .. } => {
+            if stratum.contains(name) {
+                out.push(goal as *const LogicGoal as usize);
+            }
+        }
+        LogicGoal::And { goals, .. } | LogicGoal::Or { goals, .. } => {
+            for goal in goals {
+                collect_positive_tabled_atoms(goal, stratum, out);
+            }
+        }
+        LogicGoal::Not { .. }
+        | LogicGoal::Is { .. }
+        | LogicGoal::Cut { .. }
+        | LogicGoal::True { .. } => {}
+    }
+}
+
 struct Solver<'a> {
     relations: &'a HashMap<String, Relation>,
     tables: HashMap<String, Vec<Vec<LogicTerm>>>,
@@ -395,37 +424,106 @@ impl<'a> Solver<'a> {
             groups.entry(stratum).or_default().push(name);
         }
         for names in groups.values() {
-            loop {
-                let mut changed = false;
-                for name in names {
-                    let relation = self.relations.get(name).expect("tabled relation").clone();
-                    for clause in &relation.clauses {
+            self.compute_group(names)?;
+        }
+        Ok(())
+    }
+
+    /// Полу-наивный fixpoint для одного stratum: сначала базовые ответы,
+    /// затем дельта-итерации. Каждая tabled-цель в теле может быть
+    /// выбрана как «дельта»-вхождение; это SLG-подобная инкрементальная
+    /// достройка вместо повторного полного перебора.
+    fn compute_group(&mut self, names: &[String]) -> Result<(), String> {
+        let stratum: HashSet<String> = names.iter().cloned().collect();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for name in names {
+            seen.insert(name.clone(), 0);
+        }
+        for name in names {
+            let relation = self.relations.get(name).expect("tabled relation").clone();
+            for clause in &relation.clauses {
+                let mut results = Vec::new();
+                let mut cut = false;
+                self.prove(
+                    &clause.body,
+                    &Subst::default(),
+                    &mut results,
+                    &mut cut,
+                    0,
+                    None,
+                )?;
+                self.add_rows(name, clause, &results);
+            }
+        }
+        loop {
+            let mut delta = HashMap::new();
+            for name in names {
+                let rows = self.tables.get(name).cloned().unwrap_or_default();
+                let start = seen.get(name).copied().unwrap_or(0);
+                let fresh = rows.get(start..).unwrap_or(&[]).to_vec();
+                if !fresh.is_empty() {
+                    delta.insert(name.clone(), fresh);
+                }
+            }
+            if delta.is_empty() {
+                break;
+            }
+            let mut changed = false;
+            for name in names {
+                let relation = self.relations.get(name).expect("tabled relation").clone();
+                for clause in &relation.clauses {
+                    let mut occurrences = Vec::new();
+                    collect_positive_tabled_atoms(&clause.body, &stratum, &mut occurrences);
+                    for target in occurrences {
+                        let context = DeltaContext {
+                            target,
+                            rows: &delta,
+                            stratum: &stratum,
+                        };
                         let mut results = Vec::new();
                         let mut cut = false;
-                        self.prove(&clause.body, &Subst::default(), &mut results, &mut cut, 0)?;
-                        for subst in results {
-                            let row: Vec<LogicTerm> = clause
-                                .head
-                                .iter()
-                                .map(|term| resolve_term(term, &subst))
-                                .collect();
-                            if !row.iter().all(is_ground) {
-                                continue;
-                            }
-                            let table = self.tables.get_mut(name).expect("table");
-                            if !table.iter().any(|existing| existing == &row) {
-                                table.push(row);
-                                changed = true;
-                            }
+                        self.prove(
+                            &clause.body,
+                            &Subst::default(),
+                            &mut results,
+                            &mut cut,
+                            0,
+                            Some(&context),
+                        )?;
+                        if self.add_rows(name, clause, &results) {
+                            changed = true;
                         }
                     }
                 }
-                if !changed {
-                    break;
-                }
+            }
+            for name in names {
+                seen.insert(name.clone(), self.tables.get(name).map_or(0, Vec::len));
+            }
+            if !changed {
+                break;
             }
         }
         Ok(())
+    }
+
+    fn add_rows(&mut self, name: &str, clause: &Clause, results: &[Subst]) -> bool {
+        let mut changed = false;
+        for subst in results {
+            let row: Vec<LogicTerm> = clause
+                .head
+                .iter()
+                .map(|term| resolve_term(term, subst))
+                .collect();
+            if !row.iter().all(is_ground) {
+                continue;
+            }
+            let table = self.tables.get_mut(name).expect("table");
+            if !table.iter().any(|existing| existing == &row) {
+                table.push(row);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Стратификация таблиц: отрицательная зависимость R -> S требует
@@ -483,6 +581,7 @@ impl<'a> Solver<'a> {
         results: &mut Vec<Subst>,
         cut: &mut bool,
         depth: usize,
+        delta: Option<&DeltaContext>,
     ) -> Result<(), String> {
         if depth > 512 {
             return Err("слишком глубокая логическая резолюция".into());
@@ -502,14 +601,24 @@ impl<'a> Solver<'a> {
                 Ok(())
             }
             LogicGoal::Atom { name, args, span } => {
-                self.prove_atom(name, args, *span, base, results, depth)
+                let pointer = goal as *const LogicGoal as usize;
+                self.prove_atom(name, args, *span, base, results, depth, pointer, delta)
             }
-            LogicGoal::And { goals, .. } => self.prove_sequence(goals, base, results, cut, depth),
+            LogicGoal::And { goals, .. } => {
+                self.prove_sequence(goals, base, results, cut, depth, delta)
+            }
             LogicGoal::Or { goals, .. } => {
                 for goal in goals {
                     let mut branch_results = Vec::new();
                     let mut branch_cut = false;
-                    self.prove(goal, base, &mut branch_results, &mut branch_cut, depth + 1)?;
+                    self.prove(
+                        goal,
+                        base,
+                        &mut branch_results,
+                        &mut branch_cut,
+                        depth + 1,
+                        delta,
+                    )?;
                     results.extend(branch_results);
                     if branch_cut {
                         *cut = true;
@@ -527,7 +636,7 @@ impl<'a> Solver<'a> {
                 }
                 let mut inner = Vec::new();
                 let mut inner_cut = false;
-                self.prove(goal, base, &mut inner, &mut inner_cut, depth + 1)?;
+                self.prove(goal, base, &mut inner, &mut inner_cut, depth + 1, None)?;
                 if inner.is_empty() {
                     results.push(base.clone());
                 }
@@ -552,6 +661,7 @@ impl<'a> Solver<'a> {
         results: &mut Vec<Subst>,
         cut: &mut bool,
         depth: usize,
+        delta: Option<&DeltaContext>,
     ) -> Result<(), String> {
         let Some((first, rest)) = goals.split_first() else {
             results.push(base.clone());
@@ -559,13 +669,20 @@ impl<'a> Solver<'a> {
         };
         let mut first_results = Vec::new();
         let mut first_cut = false;
-        self.prove(first, base, &mut first_results, &mut first_cut, depth + 1)?;
+        self.prove(
+            first,
+            base,
+            &mut first_results,
+            &mut first_cut,
+            depth + 1,
+            delta,
+        )?;
         if first_cut {
             *cut = true;
         }
         for subst in first_results {
             let mut rest_cut = false;
-            self.prove_sequence(rest, &subst, results, &mut rest_cut, depth + 1)?;
+            self.prove_sequence(rest, &subst, results, &mut rest_cut, depth + 1, delta)?;
             if rest_cut || first_cut {
                 *cut = true;
                 break;
@@ -574,6 +691,7 @@ impl<'a> Solver<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prove_atom(
         &mut self,
         name: &str,
@@ -582,6 +700,8 @@ impl<'a> Solver<'a> {
         base: &Subst,
         results: &mut Vec<Subst>,
         depth: usize,
+        goal_ptr: usize,
+        delta: Option<&DeltaContext>,
     ) -> Result<(), String> {
         let Some(relation) = self.relations.get(name) else {
             return Err(format!(
@@ -598,7 +718,17 @@ impl<'a> Solver<'a> {
             ));
         }
         if relation.tabled {
-            let rows = self.tables.get(name).cloned().unwrap_or_default();
+            let use_delta = delta.is_some_and(|context| {
+                context.target == goal_ptr && context.stratum.contains(name)
+            });
+            let rows = if use_delta {
+                delta
+                    .and_then(|context| context.rows.get(name))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                self.tables.get(name).cloned().unwrap_or_default()
+            };
             for row in rows {
                 let mut subst = base.clone();
                 if row
@@ -644,7 +774,7 @@ impl<'a> Solver<'a> {
                 continue;
             }
             let mut clause_cut = false;
-            self.prove(&body, &subst, results, &mut clause_cut, depth + 1)?;
+            self.prove(&body, &subst, results, &mut clause_cut, depth + 1, None)?;
             if clause_cut {
                 break;
             }

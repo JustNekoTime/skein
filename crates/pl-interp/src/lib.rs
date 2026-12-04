@@ -5017,6 +5017,26 @@ fn main() {
     }
 
     #[test]
+    fn runs_logic_double_recursive_tabling() {
+        let output = run_src(
+            r#"rel edge(Str, Str)
+fact edge("a", "b")
+fact edge("b", "c")
+fact edge("c", "d")
+rel path(A: Str, B: Str) {
+  edge(A, B)
+  or (path(A, M) and path(M, B))
+}
+table path/2
+fn main() {
+  solve path("a", ?who) | each (sol -> println(sol.who))
+}"#,
+        )
+        .unwrap();
+        assert_eq!(output, "b\nc\nd\n");
+    }
+
+    #[test]
     fn rejects_non_stratified_tables() {
         let error = run_src(
             r#"rel dom(Str)

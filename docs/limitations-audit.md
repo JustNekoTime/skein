@@ -40,13 +40,13 @@
 - **Allocator:** bump-only 16 MiB, без free.
 - **ELF:** ELF64 little-endian, таблица секций; нет program headers/reлокаций
   в API stdlib.
-- **M5:** наивная таблизация со стратификацией негации; без delta и
-  полной SLG suspension.
+- **M5:** полу-наивная delta-таблицация со стратификацией негации;
+  suspension негрунтовых подцелей нет.
 - **Диагностика:** один span/ошибка за запуск; multi-error не собирается.
 
 ## M10 — прогресс
 
-M10a–f.13 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.14 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -55,10 +55,11 @@ M10a–f.13 закрыты (см. [m10-log.md](m10-log.md)):
 - epoll-wait и отмена blocking TCP;
 - envp/auxv, статический TLS и фатальные сигналы;
 - стратифицированная таблизация, native последовательный async/text;
-- постоянный epoll reactor с eventfd.
+- постоянный epoll reactor с eventfd;
+- SLG-подобная дельта-таблицация со стратификацией.
 
 Осталось в M10f: native logic/ELF и остаток stdlib, параллельный async,
-blocking pool и SLG-suspension.
+blocking pool и suspension негрунтовых подцелей.
 
 ## Итог
 
