@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f.4 (modules, cancellation, nonblocking TCP, DWARF, native Float/Char/nested ADT/interpolation); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f.6 (modules, cancellation, nonblocking TCP, DWARF, native Float/Char/Bytes/nested ADT/interpolation/format specs); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -63,7 +63,7 @@ M10 добавляет module visibility для функций, типов, ти
 (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
 с UTF-8 и Str-интерполяцию
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 232 теста; native async/stdlib,
+проверяет типы; `--no-check` отключает это. 235 тестов; native async/stdlib,
 полный epoll и envp/TLS остаются в M10f.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
@@ -269,13 +269,14 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Вывод перед `exit`/`panic` теперь не теряется ни в интерпретаторе, ни в native.
 - Списки — скалярные элементы; пустые литералы работают при известном
   типе (аннотация/параметр), вложенные списки и записи — нет.
-- Native-интерполяция поддерживает Str/Int/Bool/Char/Float и `{{`/`}}`;
-  format specs пока дают диагностику.
+- Native-интерполяция поддерживает Str/Int/Bool/Char/Float/Bytes,
+  `{{`/`}}` и Int-format specs (`{n:08x}`).
 - Все целые в native — 64-битные; суффиксы ширины пока игнорируются.
 - Add/sub/mul/div/mod и сдвиги в native проверяются и печатают
   `panic`-диагностику; `i8`/`i16`/`i32`/`u*` по-прежнему 64-битные.
-- `println` нативно печатает `Str`, `Int`, `Bool`, `Char` и `Float`;
-  интерполяция поддерживает Str/Int/Bool/Char/Float, но не format spec.
+- `println` нативно печатает `Str`, `Int`, `Bool`, `Char`, `Float` и
+  `Bytes`; интерполяция поддерживает эти типы, Int-format specs
+  (`x`/`X`/`b`/`o`, zero-padding) и `b"..."` для Bytes.
 - ELF разделён на RX-код, RW-данные и RW runtime/heap; section headers
   `.text/.data/.bss/.runtime/.heap/.symtab/.strtab/.shstrtab` уже есть.
 - ARM64 поддержан для всего текущего нативного подмножества (проверяется
@@ -330,7 +331,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - `pl run` выполняет интерпретатор в потоке с увеличенным стеком
   (128 MiB); глубокая рекурсия ограничена `MAX_CALL_DEPTH = 512` и
   даёт диагностику «переполнение стека вызовов».
-- Native-бэкенд stdlib/ELF/bytes/text и async по-прежнему не lowering'ит.
+- Native-бэкенд stdlib fs/ELF/text и async по-прежнему не lowering'ит.
 
 ## Ограничения M8
 
@@ -341,7 +342,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Диагностика показывает первый span и suggestion, но не собирает
   несколько независимых ошибок за один `pl check`.
 - Модульная видимость (`mod`/`use`/`pub`) всё ещё не enforced.
-- Native async, stdlib fs/bytes/ELF/text и логика не lowering'ятся.
+- Native async, stdlib fs/ELF/text и логика не lowering'ятся; базовые Bytes уже есть.
 - TCP: базовый блокирующий API; nonblocking-примитивы и `cancel` добавлены в M10b, epoll-реактора нет.
 
 ## Ограничения M9
@@ -364,8 +365,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   реактор; `tcp_write` остаётся блокирующим.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
-- Native Bytes/format specs, async/stdlib/логика, epoll, envp/TLS
-  и полная SLG остаются в M10f.
+- Native async/stdlib/логика, epoll, envp/TLS/сигналы и полная SLG
+  остаются в M10f.
 
 ## Структура
 
@@ -483,4 +484,6 @@ crates/pl-parser/tests/
 - [x] M10f.2: native Bool/Char-интерполяция.
 - [x] M10f.3: native nested ADT/records.
 - [x] M10f.4: native Float, Float-контейнеры и Float-интерполяция.
-- [ ] M10f: native Bytes/format specs, async/stdlib, epoll, envp/TLS, SLG.
+- [x] M10f.5: native format specs (`x`/`X`/`b`/`o`, zero-padding).
+- [x] M10f.6: native Bytes, печать/интерполяция и контейнеры.
+- [ ] M10f: native async/stdlib/logic, epoll, envp/TLS/сигналы, SLG.

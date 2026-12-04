@@ -780,3 +780,504 @@ pl_float_to_str:
 .local .float_1e6
 .float_1e6:
     .quad 0x412e848000000000
+
+
+# pl_int_fmt(i64 value, i64 base, i64 width, i64 uppercase) -> Str*.
+.global pl_int_fmt
+pl_int_fmt:
+    sub rsp, 96
+    mov rax, rdi
+    mov r10, rsi
+    mov r11, rdx
+    mov r8, rcx
+    mov qword ptr [rsp+80], 0
+    cmp r10, 10
+    jne .ifmt_setup
+    test rax, rax
+    jns .ifmt_setup
+    mov qword ptr [rsp+80], 1
+    neg rax
+.ifmt_setup:
+    lea r9, [rsp+64]
+    mov rsi, r9
+    test rax, rax
+    jnz .ifmt_loop
+    dec rsi
+    mov byte ptr [rsi], '0'
+    jmp .ifmt_pad
+.ifmt_loop:
+    xor edx, edx
+    div r10
+    cmp rdx, 10
+    jb .ifmt_digit
+    add dl, 'a' - 10
+    test r8, r8
+    jz .ifmt_store
+    sub dl, 32
+    jmp .ifmt_store
+.ifmt_digit:
+    add dl, '0'
+.ifmt_store:
+    dec rsi
+    mov [rsi], dl
+    test rax, rax
+    jnz .ifmt_loop
+.ifmt_pad:
+    mov rcx, r9
+    sub rcx, rsi
+    cmp qword ptr [rsp+80], 0
+    je .ifmt_pad_check
+    inc rcx
+.ifmt_pad_check:
+    cmp rcx, r11
+    jae .ifmt_sign
+    dec rsi
+    mov byte ptr [rsi], '0'
+    inc rcx
+    jmp .ifmt_pad_check
+.ifmt_sign:
+    cmp qword ptr [rsp+80], 0
+    je .ifmt_len
+    dec rsi
+    mov byte ptr [rsi], '-'
+.ifmt_len:
+    mov rcx, r9
+    sub rcx, rsi
+    mov [rsp+72], rcx
+    add rcx, 8
+    add rcx, 15
+    and rcx, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rcx
+    cmp rdx, qword ptr [HEAP_END]
+    ja .ifmt_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov r8, rax
+    mov rcx, [rsp+72]
+    mov [r8], rcx
+    lea rdi, [r8+8]
+    rep movsb
+    mov rax, r8
+    add rsp, 96
+    ret
+.ifmt_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+
+# pl_bytes_get(Bytes*, i64) -> i64.
+.p2align 4
+.global pl_bytes_get
+pl_bytes_get:
+    mov rax, [rdi]
+    test rsi, rsi
+    js .bytes_get_err
+    cmp rsi, rax
+    jae .bytes_get_err
+    movzx eax, byte ptr [rdi+rsi+8]
+    ret
+.bytes_get_err:
+    lea rsi, [rip + .bytes_get_msg]
+    mov edx, .bytes_get_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.bytes_get_msg:
+    .ascii "bytes_get: index out of range"
+.set .bytes_get_msg_len, . - .bytes_get_msg
+
+# pl_bytes_slice(Bytes*, i64 start, i64 end) -> Bytes*.
+.global pl_bytes_slice
+pl_bytes_slice:
+    mov r8, [rdi]
+    test rsi, rsi
+    js .bytes_slice_err
+    test rdx, rdx
+    js .bytes_slice_err
+    cmp rsi, rdx
+    ja .bytes_slice_err
+    cmp rdx, r8
+    ja .bytes_slice_err
+    mov r9, rdx
+    sub r9, rsi
+    mov r10, r9
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .bytes_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r9
+    lea rdi, [rdi+rsi+8]
+    lea rdx, [rax+8]
+    mov rcx, r9
+    mov rsi, rdi
+    mov rdi, rdx
+    rep movsb
+    ret
+.bytes_slice_err:
+    lea rsi, [rip + .bytes_slice_msg]
+    mov edx, .bytes_slice_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.bytes_slice_msg:
+    .ascii "bytes_slice: range is invalid"
+.set .bytes_slice_msg_len, . - .bytes_slice_msg
+
+# pl_bytes_patch(Bytes*, i64 offset, Bytes*) -> Bytes*.
+.global pl_bytes_patch
+pl_bytes_patch:
+    mov r8, [rdi]
+    mov r9, [rdx]
+    test rsi, rsi
+    js .bytes_patch_err
+    cmp rsi, r8
+    ja .bytes_patch_err
+    mov r10, r8
+    sub r10, rsi
+    cmp r9, r10
+    ja .bytes_patch_err
+    mov r10, r8
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .bytes_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r11, rax
+    mov [r11], r8
+    mov r8, rsi
+    lea rsi, [rdi+8]
+    lea rdi, [r11+8]
+    mov rcx, [r11]
+    rep movsb
+    lea rdi, [r11+8+r8]
+    lea rsi, [rdx+8]
+    mov rcx, r9
+    rep movsb
+    mov rax, r11
+    ret
+.bytes_patch_err:
+    lea rsi, [rip + .bytes_patch_msg]
+    mov edx, .bytes_patch_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.bytes_patch_msg:
+    .ascii "bytes_patch: range is invalid"
+.set .bytes_patch_msg_len, . - .bytes_patch_msg
+
+# pl_bytes_to_str(Bytes*) -> Str*; проверяет UTF-8.
+.global pl_bytes_to_str
+pl_bytes_to_str:
+    mov rcx, [rdi]
+    lea rsi, [rdi+8]
+.bytes_utf8_loop:
+    test rcx, rcx
+    jz .bytes_utf8_ok
+    movzx eax, byte ptr [rsi]
+    cmp eax, 0x80
+    jb .bytes_utf8_one
+    cmp eax, 0xC2
+    jb .bytes_utf8_bad
+    cmp eax, 0xE0
+    jb .bytes_utf8_two
+    cmp eax, 0xF0
+    jb .bytes_utf8_three
+    cmp eax, 0xF5
+    jb .bytes_utf8_four
+    jmp .bytes_utf8_bad
+.bytes_utf8_one:
+    inc rsi
+    dec rcx
+    jmp .bytes_utf8_loop
+.bytes_utf8_two:
+    cmp rcx, 2
+    jb .bytes_utf8_bad
+    movzx edx, byte ptr [rsi+1]
+    and edx, 0xC0
+    cmp edx, 0x80
+    jne .bytes_utf8_bad
+    add rsi, 2
+    sub rcx, 2
+    jmp .bytes_utf8_loop
+.bytes_utf8_three:
+    cmp rcx, 3
+    jb .bytes_utf8_bad
+    movzx edx, byte ptr [rsi+1]
+    movzx r8d, byte ptr [rsi]
+    cmp r8d, 0xE0
+    jne .bytes_utf8_three_not_e0
+    cmp edx, 0xA0
+    jb .bytes_utf8_bad
+    cmp edx, 0xBF
+    ja .bytes_utf8_bad
+    jmp .bytes_utf8_three_last
+.bytes_utf8_three_not_e0:
+    cmp r8d, 0xED
+    jne .bytes_utf8_three_any
+    cmp edx, 0x80
+    jb .bytes_utf8_bad
+    cmp edx, 0x9F
+    ja .bytes_utf8_bad
+    jmp .bytes_utf8_three_last
+.bytes_utf8_three_any:
+    and edx, 0xC0
+    cmp edx, 0x80
+    jne .bytes_utf8_bad
+.bytes_utf8_three_last:
+    movzx edx, byte ptr [rsi+2]
+    and edx, 0xC0
+    cmp edx, 0x80
+    jne .bytes_utf8_bad
+    add rsi, 3
+    sub rcx, 3
+    jmp .bytes_utf8_loop
+.bytes_utf8_four:
+    cmp rcx, 4
+    jb .bytes_utf8_bad
+    movzx edx, byte ptr [rsi+1]
+    movzx r8d, byte ptr [rsi]
+    cmp r8d, 0xF0
+    jne .bytes_utf8_four_not_f0
+    cmp edx, 0x90
+    jb .bytes_utf8_bad
+    cmp edx, 0xBF
+    ja .bytes_utf8_bad
+    jmp .bytes_utf8_four_last
+.bytes_utf8_four_not_f0:
+    cmp r8d, 0xF4
+    jne .bytes_utf8_four_any
+    cmp edx, 0x80
+    jb .bytes_utf8_bad
+    cmp edx, 0x8F
+    ja .bytes_utf8_bad
+    jmp .bytes_utf8_four_last
+.bytes_utf8_four_any:
+    and edx, 0xC0
+    cmp edx, 0x80
+    jne .bytes_utf8_bad
+.bytes_utf8_four_last:
+    movzx edx, byte ptr [rsi+2]
+    and edx, 0xC0
+    cmp edx, 0x80
+    jne .bytes_utf8_bad
+    movzx edx, byte ptr [rsi+3]
+    and edx, 0xC0
+    cmp edx, 0x80
+    jne .bytes_utf8_bad
+    add rsi, 4
+    sub rcx, 4
+    jmp .bytes_utf8_loop
+.bytes_utf8_ok:
+    mov rax, rdi
+    ret
+.bytes_utf8_bad:
+    lea rsi, [rip + .bytes_utf8_msg]
+    mov edx, .bytes_utf8_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.bytes_utf8_msg:
+    .ascii "bytes_to_str: invalid UTF-8"
+.set .bytes_utf8_msg_len, . - .bytes_utf8_msg
+
+# pl_bytes_display(Bytes*) -> Str*; формат b"..." с \xNN.
+.global pl_bytes_display
+pl_bytes_display:
+    mov r8, [rdi]
+    mov r9, rdi
+    mov r10, r8
+    shl r10, 2
+    add r10, 3
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .bytes_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r11, rax
+    lea r10, [r11+8]
+    mov byte ptr [r10], 'b'
+    mov byte ptr [r10+1], '"'
+    add r10, 2
+    xor ecx, ecx
+.bytes_display_loop:
+    cmp rcx, r8
+    jae .bytes_display_end
+    movzx eax, byte ptr [r9+rcx+8]
+    cmp eax, 0x20
+    jb .bytes_display_escape
+    cmp eax, 0x7e
+    ja .bytes_display_escape
+    cmp eax, '"'
+    je .bytes_display_quote
+    cmp eax, 92
+    je .bytes_display_slash
+    mov [r10], al
+    inc r10
+    jmp .bytes_display_next
+.bytes_display_slash:
+    mov byte ptr [r10], 92
+    mov byte ptr [r10+1], 92
+    add r10, 2
+    jmp .bytes_display_next
+.bytes_display_quote:
+    mov byte ptr [r10], 92
+    mov byte ptr [r10+1], 34
+    add r10, 2
+    jmp .bytes_display_next
+.bytes_display_escape:
+    mov byte ptr [r10], 92
+    mov byte ptr [r10+1], 'x'
+    mov edx, eax
+    shr edx, 4
+    cmp edx, 10
+    jb .bytes_display_high_digit
+    add edx, 'a' - 10
+    jmp .bytes_display_high_store
+.bytes_display_high_digit:
+    add edx, '0'
+.bytes_display_high_store:
+    mov [r10+2], dl
+    and eax, 0xF
+    cmp eax, 10
+    jb .bytes_display_low_digit
+    add eax, 'a' - 10
+    jmp .bytes_display_low_store
+.bytes_display_low_digit:
+    add eax, '0'
+.bytes_display_low_store:
+    mov [r10+3], al
+    add r10, 4
+.bytes_display_next:
+    inc rcx
+    jmp .bytes_display_loop
+.bytes_display_end:
+    mov byte ptr [r10], '"'
+    inc r10
+    lea rax, [r11+8]
+    mov rdx, r10
+    sub rdx, rax
+    mov [r11], rdx
+    mov rax, r11
+    ret
+
+# pl_println_bytes(Bytes*).
+.global pl_println_bytes
+pl_println_bytes:
+    mov r8, [rdi]
+    mov r9, rdi
+    mov r10, r8
+    shl r10, 2
+    add r10, 3
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .bytes_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r11, rax
+    lea r10, [r11+8]
+    mov byte ptr [r10], 'b'
+    mov byte ptr [r10+1], '"'
+    add r10, 2
+    xor ecx, ecx
+.bytes_print_loop:
+    cmp rcx, r8
+    jae .bytes_print_end
+    movzx eax, byte ptr [r9+rcx+8]
+    cmp eax, 0x20
+    jb .bytes_print_escape
+    cmp eax, 0x7e
+    ja .bytes_print_escape
+    cmp eax, '"'
+    je .bytes_print_quote
+    cmp eax, 92
+    je .bytes_print_slash
+    mov [r10], al
+    inc r10
+    jmp .bytes_print_next
+.bytes_print_slash:
+    mov byte ptr [r10], 92
+    mov byte ptr [r10+1], 92
+    add r10, 2
+    jmp .bytes_print_next
+.bytes_print_quote:
+    mov byte ptr [r10], 92
+    mov byte ptr [r10+1], 34
+    add r10, 2
+    jmp .bytes_print_next
+.bytes_print_escape:
+    mov byte ptr [r10], 92
+    mov byte ptr [r10+1], 'x'
+    mov edx, eax
+    shr edx, 4
+    cmp edx, 10
+    jb .bytes_print_high_digit
+    add edx, 'a' - 10
+    jmp .bytes_print_high_store
+.bytes_print_high_digit:
+    add edx, '0'
+.bytes_print_high_store:
+    mov [r10+2], dl
+    and eax, 0xF
+    cmp eax, 10
+    jb .bytes_print_low_digit
+    add eax, 'a' - 10
+    jmp .bytes_print_low_store
+.bytes_print_low_digit:
+    add eax, '0'
+.bytes_print_low_store:
+    mov [r10+3], al
+    add r10, 4
+.bytes_print_next:
+    inc rcx
+    jmp .bytes_print_loop
+.bytes_print_end:
+    mov byte ptr [r10], '"'
+    inc r10
+    lea rsi, [r11+8]
+    mov rdx, r10
+    sub rdx, rsi
+    mov edi, 1
+    mov eax, 1
+    syscall
+    mov byte ptr [rsp-8], 10
+    lea rsi, [rsp-8]
+    mov edx, 1
+    mov edi, 1
+    mov eax, 1
+    syscall
+    ret
+.bytes_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall

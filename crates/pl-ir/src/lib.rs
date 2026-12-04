@@ -20,6 +20,7 @@ pub enum ElemType {
     Bool,
     Str,
     Char,
+    Bytes,
     Adt(AdtId),
     Record(RecordId),
 }
@@ -32,6 +33,7 @@ impl ElemType {
             ElemType::Bool => Type::Bool,
             ElemType::Str => Type::Str,
             ElemType::Char => Type::Char,
+            ElemType::Bytes => Type::Bytes,
             ElemType::Adt(id) => Type::Adt(id),
             ElemType::Record(id) => Type::Record(id),
         }
@@ -80,6 +82,7 @@ pub enum Type {
     Bool,
     Str,
     Char,
+    Bytes,
     Unit,
     List(ElemType),
     Record(RecordId),
@@ -94,6 +97,7 @@ impl Type {
             Type::Bool => "Bool".to_string(),
             Type::Str => "Str".to_string(),
             Type::Char => "Char".to_string(),
+            Type::Bytes => "Bytes".to_string(),
             Type::Unit => "()".to_string(),
             Type::List(elem) => format!("[{}]", elem.name()),
             Type::Record(id) => format!("record#{}", id.0),
@@ -149,6 +153,10 @@ pub enum Inst {
         dst: Reg,
         value: f64,
     },
+    ConstBytes {
+        dst: Reg,
+        value: Vec<u8>,
+    },
     ConstStr {
         dst: Reg,
         value: String,
@@ -197,6 +205,56 @@ pub enum Inst {
     FloatToStr {
         dst: Reg,
         src: Reg,
+    },
+    BytesLen {
+        dst: Reg,
+        src: Reg,
+    },
+    BytesGet {
+        dst: Reg,
+        src: Reg,
+        index: Reg,
+    },
+    BytesSlice {
+        dst: Reg,
+        src: Reg,
+        start: Reg,
+        end: Reg,
+    },
+    BytesConcat {
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    BytesPatch {
+        dst: Reg,
+        src: Reg,
+        offset: Reg,
+        replacement: Reg,
+    },
+    BytesEq {
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    StrBytes {
+        dst: Reg,
+        src: Reg,
+    },
+    BytesToStr {
+        dst: Reg,
+        src: Reg,
+    },
+    BytesToDisplayStr {
+        dst: Reg,
+        src: Reg,
+    },
+    IntToStrFmt {
+        dst: Reg,
+        src: Reg,
+        base: u32,
+        width: u32,
+        uppercase: bool,
     },
     ListMake {
         dst: Reg,
@@ -263,6 +321,8 @@ pub enum Inst {
     PrintInt(Reg),
     /// Напечатать Float и перевод строки.
     PrintFloat(Reg),
+    /// Напечатать Bytes в отладочном виде и перевод строки.
+    PrintBytes(Reg),
     /// Напечатать Str-значение и перевод строки.
     PrintStrValue(Reg),
     /// Напечатать Char и перевод строки.
@@ -490,6 +550,10 @@ fn lower_function(
                         value: String::new(),
                     }),
                     Type::Char => lowerer.emit(Inst::ConstInt { dst: reg, value: 0 }),
+                    Type::Bytes => lowerer.emit(Inst::ConstBytes {
+                        dst: reg,
+                        value: Vec::new(),
+                    }),
                     Type::List(elem) => lowerer.emit(Inst::ListMake {
                         dst: reg,
                         elem,
@@ -598,6 +662,7 @@ fn elem_type_from(ty: Type, span: Span) -> Result<ElemType, LowerError> {
         Type::Bool => Ok(ElemType::Bool),
         Type::Str => Ok(ElemType::Str),
         Type::Char => Ok(ElemType::Char),
+        Type::Bytes => Ok(ElemType::Bytes),
         Type::Adt(id) => Ok(ElemType::Adt(id)),
         Type::Record(id) => Ok(ElemType::Record(id)),
         other => Err(LowerError::new(
@@ -636,6 +701,8 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
                 Ok(Type::Char)
             } else if lower == "float" || lower == "f64" {
                 Ok(Type::Float)
+            } else if lower == "bytes" {
+                Ok(Type::Bytes)
             } else if lower == "unit" {
                 Ok(Type::Unit)
             } else {
@@ -730,7 +797,7 @@ fn block_diverges(block: &Block) -> bool {
 
 enum InterpolationPart {
     Text(String),
-    Var(String),
+    Var { name: String, spec: Option<String> },
 }
 
 fn parse_interpolation(text: &str, span: Span) -> Result<Vec<InterpolationPart>, LowerError> {
@@ -759,19 +826,27 @@ fn parse_interpolation(text: &str, span: Span) -> Result<Vec<InterpolationPart>,
                 if !closed {
                     return Err(LowerError::new("незавершённая интерполяция", span));
                 }
-                let name = inner.trim();
+                let (name, spec) = match inner.split_once(':') {
+                    Some((name, spec)) => (name.trim(), Some(spec.trim().to_string())),
+                    None => (inner.trim(), None),
+                };
                 if name.is_empty()
-                    || name.contains(':')
                     || !name.chars().enumerate().all(|(index, ch)| {
                         ch == '_' || ch.is_alphanumeric() && (index > 0 || !ch.is_ascii_digit())
                     })
                 {
                     return Err(LowerError::new(
-                        "native-интерполяция поддерживает только `{name}` без format spec",
+                        format!("в интерполяции ожидалось имя переменной, получено `{name}`"),
                         span,
                     ));
                 }
-                parts.push(InterpolationPart::Var(name.to_string()));
+                if spec.as_deref() == Some("") {
+                    return Err(LowerError::new("пустой format spec в интерполяции", span));
+                }
+                parts.push(InterpolationPart::Var {
+                    name: name.to_string(),
+                    spec,
+                });
             }
             '}' if chars.peek() == Some(&'}') => {
                 chars.next();
@@ -787,6 +862,27 @@ fn parse_interpolation(text: &str, span: Span) -> Result<Vec<InterpolationPart>,
         parts.push(InterpolationPart::Text(literal));
     }
     Ok(parts)
+}
+
+fn parse_int_spec(spec: &str) -> (u32, u32, bool) {
+    let mut digits = String::new();
+    let mut format = None;
+    for ch in spec.chars() {
+        if ch.is_ascii_digit() && format.is_none() {
+            digits.push(ch);
+        } else {
+            format = Some(ch);
+            break;
+        }
+    }
+    let width = digits.parse::<u32>().unwrap_or(0);
+    match format {
+        Some('x') => (16, width, false),
+        Some('X') => (16, width, true),
+        Some('b') => (2, width, false),
+        Some('o') => (8, width, false),
+        _ => (10, width, false),
+    }
 }
 
 fn flatten_or_pattern(pattern: &Pattern, out: &mut Vec<Pattern>) {
@@ -1022,7 +1118,7 @@ impl<'a> FunctionLowerer<'a> {
                             self.emit(Inst::ConstStr { dst, value: text });
                             Value::scalar(Type::Str, dst)
                         }
-                        InterpolationPart::Var(name) => {
+                        InterpolationPart::Var { name, spec } => {
                             let value = self.try_lookup(&name).ok_or_else(|| {
                                 LowerError::new(
                                     format!("неизвестная переменная `{name}` в интерполяции"),
@@ -1039,7 +1135,18 @@ impl<'a> FunctionLowerer<'a> {
                                         ));
                                     };
                                     let dst = self.alloc_reg(Type::Str);
-                                    self.emit(Inst::IntToStr { dst, src });
+                                    if let Some(spec) = spec {
+                                        let (base, width, uppercase) = parse_int_spec(&spec);
+                                        self.emit(Inst::IntToStrFmt {
+                                            dst,
+                                            src,
+                                            base,
+                                            width,
+                                            uppercase,
+                                        });
+                                    } else {
+                                        self.emit(Inst::IntToStr { dst, src });
+                                    }
                                     Value::scalar(Type::Str, dst)
                                 }
                                 Type::Bool => {
@@ -1075,10 +1182,21 @@ impl<'a> FunctionLowerer<'a> {
                                     self.emit(Inst::FloatToStr { dst, src });
                                     Value::scalar(Type::Str, dst)
                                 }
+                                Type::Bytes => {
+                                    let Some(src) = value.reg else {
+                                        return Err(LowerError::new(
+                                            "Bytes-интерполяция без регистра",
+                                            *span,
+                                        ));
+                                    };
+                                    let dst = self.alloc_reg(Type::Str);
+                                    self.emit(Inst::BytesToDisplayStr { dst, src });
+                                    Value::scalar(Type::Str, dst)
+                                }
                                 other => {
                                     return Err(LowerError::new(
                                         format!(
-                                            "native-интерполяция поддерживает Str/Int/Bool/Char/Float, `{name}` имеет {}",
+                                            "native-интерполяция поддерживает Str/Int/Bool/Char/Float/Bytes, `{name}` имеет {}",
                                             other.name()
                                         ),
                                         *span,
@@ -1100,6 +1218,15 @@ impl<'a> FunctionLowerer<'a> {
                     });
                 }
                 result.ok_or_else(|| LowerError::new("пустая интерполяция", *span))
+            }
+            Expr::Ref { expr, .. } => self.lower_expr(expr),
+            Expr::Bytes { value, .. } => {
+                let dst = self.alloc_reg(Type::Bytes);
+                self.emit(Inst::ConstBytes {
+                    dst,
+                    value: value.clone(),
+                });
+                Ok(Value::scalar(Type::Bytes, dst))
             }
             Expr::Ident(ident) => {
                 if let Some(value) = self.try_lookup(&ident.name) {
@@ -1162,6 +1289,9 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let left = self.lower_expr(lhs)?;
                 let right = self.lower_expr(rhs)?;
+                if left.ty == Type::Bytes || right.ty == Type::Bytes {
+                    return self.lower_bytes_binary(*op, left, right, *span);
+                }
                 if left.ty == Type::Str || right.ty == Type::Str {
                     return self.lower_string_binary(*op, left, right, *span);
                 }
@@ -1247,10 +1377,21 @@ impl<'a> FunctionLowerer<'a> {
                         self.emit(Inst::ListLen { dst, src });
                         return Ok(Value::scalar(Type::Int, dst));
                     }
+                    if value.ty == Type::Bytes {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("Bytes без регистра", args[0].span()));
+                        };
+                        let dst = self.alloc_reg(Type::Int);
+                        self.emit(Inst::BytesLen { dst, src });
+                        return Ok(Value::scalar(Type::Int, dst));
+                    }
                     return Err(LowerError::new(
-                        "нативный `len` пока поддерживает Str и List",
+                        "нативный `len` пока поддерживает Str, List и Bytes",
                         args[0].span(),
                     ));
+                }
+                if let Some(value) = self.lower_bytes_builtin(&name, args, *span)? {
+                    return Ok(value);
                 }
                 if let Some(info) = self.layouts.constructors.get(&name).cloned() {
                     return self.lower_constructor(&info, args, *span);
@@ -1346,6 +1487,9 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     (Type::Char, Some(reg)) => {
                         self.emit(Inst::PrintChar(reg));
+                    }
+                    (Type::Bytes, Some(reg)) => {
+                        self.emit(Inst::PrintBytes(reg));
                     }
                     (ty, _) => {
                         return Err(LowerError::new(
@@ -1446,6 +1590,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Bool => Ok(ElemType::Bool),
             Type::Str => Ok(ElemType::Str),
             Type::Char => Ok(ElemType::Char),
+            Type::Bytes => Ok(ElemType::Bytes),
             Type::Adt(id) => Ok(ElemType::Adt(id)),
             Type::Record(id) => Ok(ElemType::Record(id)),
             other => Err(LowerError::new(
@@ -1532,6 +1677,10 @@ impl<'a> FunctionLowerer<'a> {
                 value: String::new(),
             }),
             Type::Char => self.emit(Inst::ConstInt { dst, value: 0 }),
+            Type::Bytes => self.emit(Inst::ConstBytes {
+                dst,
+                value: Vec::new(),
+            }),
             Type::List(elem) => self.emit(Inst::ListMake {
                 dst,
                 elem,
@@ -2114,6 +2263,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Bool => ElemType::Bool,
             Type::Str => ElemType::Str,
             Type::Char => ElemType::Char,
+            Type::Bytes => ElemType::Bytes,
             Type::Adt(id) => ElemType::Adt(id),
             Type::Record(id) => ElemType::Record(id),
             other => {
@@ -2152,6 +2302,28 @@ impl<'a> FunctionLowerer<'a> {
 
     fn lower_index(&mut self, base: &Expr, index: &Expr, span: Span) -> Result<Value, LowerError> {
         let base = self.lower_expr(base)?;
+        if base.ty == Type::Bytes {
+            let Some(src) = base.reg else {
+                return Err(LowerError::new("Bytes без регистра", span));
+            };
+            let index_value = self.lower_expr(index)?;
+            if index_value.ty != Type::Int {
+                return Err(LowerError::new(
+                    "индекс Bytes должен быть Int",
+                    index.span(),
+                ));
+            }
+            let Some(index_reg) = index_value.reg else {
+                return Err(LowerError::new("индекс без регистра", index.span()));
+            };
+            let dst = self.alloc_reg(Type::Int);
+            self.emit(Inst::BytesGet {
+                dst,
+                src,
+                index: index_reg,
+            });
+            return Ok(Value::scalar(Type::Int, dst));
+        }
         let Type::List(elem) = base.ty else {
             return Err(LowerError::new(
                 "нативная индексация пока поддерживает только списки",
@@ -2220,6 +2392,190 @@ impl<'a> FunctionLowerer<'a> {
                 "для списков в native поддерживается только `+`",
                 span,
             )),
+        }
+    }
+
+    fn lower_bytes_binary(
+        &mut self,
+        op: AstBinOp,
+        left: Value,
+        right: Value,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if left.ty != Type::Bytes || right.ty != Type::Bytes {
+            return Err(LowerError::new(
+                format!(
+                    "байтовый оператор не применим к {} и {}",
+                    left.ty.name(),
+                    right.ty.name()
+                ),
+                span,
+            ));
+        }
+        let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+            return Err(LowerError::new("Bytes без регистра", span));
+        };
+        match op {
+            AstBinOp::Eq | AstBinOp::NotEq => {
+                let dst = self.alloc_reg(Type::Bool);
+                self.emit(Inst::BytesEq { dst, lhs, rhs });
+                if op == AstBinOp::NotEq {
+                    self.emit(Inst::Unary {
+                        dst,
+                        op: UnaryOp::Not,
+                        src: dst,
+                    });
+                }
+                Ok(Value::scalar(Type::Bool, dst))
+            }
+            _ => Err(LowerError::new(
+                "для Bytes поддерживаются только `==` и `!=`",
+                span,
+            )),
+        }
+    }
+
+    fn lower_bytes_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Value>, LowerError> {
+        let expect = |args: &[Expr], count: usize| {
+            if args.len() != count {
+                return Err(LowerError::new(
+                    format!(
+                        "`{name}` ожидает {count} аргументов, получено {}",
+                        args.len()
+                    ),
+                    span,
+                ));
+            }
+            Ok(())
+        };
+        match name {
+            "bytes_len" => {
+                expect(args, 1)?;
+                let value = self.lower_expr(&args[0])?;
+                if value.ty != Type::Bytes {
+                    return Err(LowerError::new("bytes_len ожидает Bytes", args[0].span()));
+                }
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("Bytes без регистра", args[0].span()));
+                };
+                let dst = self.alloc_reg(Type::Int);
+                self.emit(Inst::BytesLen { dst, src });
+                Ok(Some(Value::scalar(Type::Int, dst)))
+            }
+            "bytes_get" => {
+                expect(args, 2)?;
+                let value = self.lower_expr(&args[0])?;
+                let index = self.lower_expr(&args[1])?;
+                if value.ty != Type::Bytes || index.ty != Type::Int {
+                    return Err(LowerError::new("bytes_get ожидает Bytes и Int", span));
+                }
+                let (Some(src), Some(index)) = (value.reg, index.reg) else {
+                    return Err(LowerError::new("bytes_get без регистра", span));
+                };
+                let dst = self.alloc_reg(Type::Int);
+                self.emit(Inst::BytesGet { dst, src, index });
+                Ok(Some(Value::scalar(Type::Int, dst)))
+            }
+            "bytes_slice" => {
+                expect(args, 3)?;
+                let value = self.lower_expr(&args[0])?;
+                let start = self.lower_expr(&args[1])?;
+                let end = self.lower_expr(&args[2])?;
+                if value.ty != Type::Bytes || start.ty != Type::Int || end.ty != Type::Int {
+                    return Err(LowerError::new(
+                        "bytes_slice ожидает Bytes, Int и Int",
+                        span,
+                    ));
+                }
+                let (Some(src), Some(start), Some(end)) = (value.reg, start.reg, end.reg) else {
+                    return Err(LowerError::new("bytes_slice без регистра", span));
+                };
+                let dst = self.alloc_reg(Type::Bytes);
+                self.emit(Inst::BytesSlice {
+                    dst,
+                    src,
+                    start,
+                    end,
+                });
+                Ok(Some(Value::scalar(Type::Bytes, dst)))
+            }
+            "bytes_concat" => {
+                expect(args, 2)?;
+                let left = self.lower_expr(&args[0])?;
+                let right = self.lower_expr(&args[1])?;
+                if left.ty != Type::Bytes || right.ty != Type::Bytes {
+                    return Err(LowerError::new("bytes_concat ожидает два Bytes", span));
+                }
+                let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+                    return Err(LowerError::new("bytes_concat без регистра", span));
+                };
+                let dst = self.alloc_reg(Type::Bytes);
+                self.emit(Inst::BytesConcat { dst, lhs, rhs });
+                Ok(Some(Value::scalar(Type::Bytes, dst)))
+            }
+            "bytes_patch" => {
+                expect(args, 3)?;
+                let value = self.lower_expr(&args[0])?;
+                let offset = self.lower_expr(&args[1])?;
+                let replacement = self.lower_expr(&args[2])?;
+                if value.ty != Type::Bytes
+                    || offset.ty != Type::Int
+                    || replacement.ty != Type::Bytes
+                {
+                    return Err(LowerError::new(
+                        "bytes_patch ожидает Bytes, Int и Bytes",
+                        span,
+                    ));
+                }
+                let (Some(src), Some(offset), Some(replacement)) =
+                    (value.reg, offset.reg, replacement.reg)
+                else {
+                    return Err(LowerError::new("bytes_patch без регистра", span));
+                };
+                let dst = self.alloc_reg(Type::Bytes);
+                self.emit(Inst::BytesPatch {
+                    dst,
+                    src,
+                    offset,
+                    replacement,
+                });
+                Ok(Some(Value::scalar(Type::Bytes, dst)))
+            }
+            "bytes_to_str" => {
+                expect(args, 1)?;
+                let value = self.lower_expr(&args[0])?;
+                if value.ty != Type::Bytes {
+                    return Err(LowerError::new(
+                        "bytes_to_str ожидает Bytes",
+                        args[0].span(),
+                    ));
+                }
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("Bytes без регистра", args[0].span()));
+                };
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::BytesToStr { dst, src });
+                Ok(Some(Value::scalar(Type::Str, dst)))
+            }
+            "str_bytes" => {
+                expect(args, 1)?;
+                let value = self.lower_expr(&args[0])?;
+                if value.ty != Type::Str {
+                    return Err(LowerError::new("str_bytes ожидает Str", args[0].span()));
+                }
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("Str без регистра", args[0].span()));
+                };
+                let dst = self.alloc_reg(Type::Bytes);
+                self.emit(Inst::StrBytes { dst, src });
+                Ok(Some(Value::scalar(Type::Bytes, dst)))
+            }
+            _ => Ok(None),
         }
     }
 

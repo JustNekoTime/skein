@@ -4351,9 +4351,9 @@ fn format_with_spec(value: &Value, spec: &str) -> String {
             Some(width) => format!("{number:0width$o}"),
             None => format!("{number:o}"),
         },
-        (Value::Int(_), None) if width.is_some() => {
+        (Value::Int(number), None) if width.is_some() => {
             let width = width.unwrap();
-            format!("{value:0width$}")
+            format!("{number:0width$}")
         }
         _ => value.to_string(),
     }

@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.38 (черновик)
+**Версия:** 0.39 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.38 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.4).
+- [x] Дизайн-док v0.39 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.6).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.4 — 232.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.6 — 235.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1178,15 +1178,15 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 
 **M10e (готово): native Char и Str-интерполяция.**
 - `Type::Char`/`ElemType::Char`, Char в match/list, UTF-8 `println`.
-- Str/Int/Bool/Char/Float-интерполяция `{name}`/`{{`/`}}`; format spec пока нет.
+- Str/Int/Bool/Char/Float/Bytes-интерполяция `{name}`/`{{`/`}}`; Int-format specs (`x`/`X`/`b`/`o`).
 
 **M10f (открыто):**
 - native lowering async/logic/stdlib;
 - epoll-реактор, cancellation blocking I/O, blocking pool;
 - envp/auxv, TLS, сигналы;
 - полная SLG suspension;
-- native Bytes и format specs.
-- 232 теста после M10a–f.4 (modules, Char, Float, интерполяция, nested ADT).
+- native stdlib fs (`read_file*`/`write_file*`).
+- 235 тестов после M10a–f.6 (modules, Char/Float/Bytes, интерполяция, format specs, nested ADT).
 
 ---
 
@@ -1390,7 +1390,9 @@ fn main() {
 - [x] **M10f.2:** native Bool/Char-интерполяция.
 - [x] **M10f.3:** native nested ADT/records и списки ADT.
 - [x] **M10f.4:** native Float, Float-контейнеры и Float-интерполяция.
-- [ ] **M10f:** native Bytes/format specs, async/stdlib, epoll, envp/TLS, SLG.
+- [x] **M10f.5:** native Int-format specs (`x`/`X`/`b`/`o`, zero-padding).
+- [x] **M10f.6:** native Bytes, печать/интерполяция и контейнеры.
+- [ ] **M10f:** native async/stdlib/logic, epoll, envp/TLS/сигналы, SLG.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

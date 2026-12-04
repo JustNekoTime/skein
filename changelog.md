@@ -33,6 +33,14 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **00:21–00:34 — native format specs и Bytes.** `{n:08x}`/`{n:X}`/
+  `{n:08b}`/`{n:o}`/`{neg:08}`, `IntToStrFmt` и `pl_int_fmt`; Bytes как
+  полноценный native-тип: литералы, `bytes_len/get/slice/concat/patch`,
+  `bytes_to_str`, `str_bytes`, сравнение, печать и интерполяция
+  `b"..."`, Bytes в списках/записях/ADT. Зачем: последние базовые типы
+  и hex-вывод. Дало: CRC-подобные строки и бинарные данные на
+  x86-64/ARM64; `runs_native_format_specs`, `runs_native_bytes`.
+  Ограничение: native fs (`read_file*`/`write_file*`) ещё нет.
 - **00:11–00:20 — native Float.** f64-арифметика/сравнения,
   `pl_println_float` (6 знаков), Float в списках/записях/ADT,
   `pl_float_to_str` для интерполяции. Зачем: native не поддерживал
@@ -54,7 +62,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–00:20 — проверка.** 231 тест, clippy чист, все примеры,
+- **23:35–00:34 — проверка.** 235 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

@@ -880,3 +880,539 @@ pl_float_to_str:
 .local .bool_false_data
 .bool_false_data:
     .ascii "false"
+
+
+# pl_int_fmt(i64 value, i64 base, i64 width, i64 uppercase) -> Str*.
+.balign 4
+.global pl_int_fmt
+pl_int_fmt:
+    sub sp, sp, #96
+    mov x9, x0
+    mov x10, x1
+    mov x11, x2
+    mov x12, x3
+    mov x15, #0
+    cmp x10, #10
+    b.ne .ifmt_setup
+    cmp x9, #0
+    b.ge .ifmt_setup
+    neg x9, x9
+    mov x15, #1
+.ifmt_setup:
+    add x13, sp, #64
+    mov x14, x13
+    cbnz x9, .ifmt_loop
+    sub x14, x14, #1
+    mov w16, #48
+    strb w16, [x14]
+    b .ifmt_pad
+.ifmt_loop:
+    udiv x16, x9, x10
+    msub x17, x16, x10, x9
+    cmp x17, #10
+    b.lo .ifmt_digit
+    add w17, w17, #87
+    cbz x12, .ifmt_store
+    sub w17, w17, #32
+    b .ifmt_store
+.ifmt_digit:
+    add w17, w17, #48
+.ifmt_store:
+    sub x14, x14, #1
+    strb w17, [x14]
+    mov x9, x16
+    cbnz x9, .ifmt_loop
+.ifmt_pad:
+    sub x6, x13, x14
+    cbz x15, .ifmt_pad_check
+    add x6, x6, #1
+.ifmt_pad_check:
+    cmp x6, x11
+    b.hs .ifmt_sign
+    sub x14, x14, #1
+    mov w16, #48
+    strb w16, [x14]
+    add x6, x6, #1
+    b .ifmt_pad_check
+.ifmt_sign:
+    cbz x15, .ifmt_len
+    sub x14, x14, #1
+    mov w16, #45
+    strb w16, [x14]
+.ifmt_len:
+    sub x2, x13, x14
+    str x14, [sp, #72]
+    str x2, [sp, #80]
+    add x0, x2, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .ifmt_oom
+    str x11, [x9]
+    mov x8, x10
+    ldr x2, [sp, #80]
+    str x2, [x8]
+    ldr x9, [sp, #72]
+    add x10, x8, #8
+    mov x11, x2
+    cbz x11, .ifmt_done
+.ifmt_copy:
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    subs x11, x11, #1
+    b.ne .ifmt_copy
+.ifmt_done:
+    mov x0, x8
+    add sp, sp, #96
+    ret
+.ifmt_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+
+# pl_bytes_get(Bytes*, i64) -> i64.
+.balign 4
+.global pl_bytes_get
+pl_bytes_get:
+    ldr x9, [x0]
+    cmp x1, x9
+    b.hs .bytes_get_err
+    add x10, x0, #8
+    ldrb w0, [x10, x1]
+    ret
+.bytes_get_err:
+    adr x1, .bytes_get_msg
+    mov x2, #29
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_bytes_slice(Bytes*, i64 start, i64 end) -> Bytes*.
+.balign 4
+.global pl_bytes_slice
+pl_bytes_slice:
+    ldr x9, [x0]
+    cmp x1, x2
+    b.hi .bytes_slice_err
+    cmp x2, x9
+    b.hi .bytes_slice_err
+    sub x16, x2, x1
+    add x11, x16, #8
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .bytes_oom
+    str x14, [x12]
+    str x16, [x13]
+    add x9, x0, #8
+    add x9, x9, x1
+    add x10, x13, #8
+    mov x11, x16
+.bytes_slice_copy:
+    cbz x11, .bytes_slice_done
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    sub x11, x11, #1
+    b .bytes_slice_copy
+.bytes_slice_done:
+    mov x0, x13
+    ret
+.bytes_slice_err:
+    adr x1, .bytes_slice_msg
+    mov x2, #26
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_bytes_patch(Bytes*, i64 offset, Bytes*) -> Bytes*.
+.balign 4
+.global pl_bytes_patch
+pl_bytes_patch:
+    ldr x9, [x0]
+    ldr x10, [x2]
+    cmp x1, x9
+    b.hi .bytes_patch_err
+    sub x11, x9, x1
+    cmp x10, x11
+    b.hi .bytes_patch_err
+    add x11, x9, #8
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .bytes_oom
+    str x14, [x12]
+    str x9, [x13]
+    add x14, x0, #8
+    add x15, x13, #8
+    mov x11, x9
+.bytes_patch_orig:
+    cbz x11, .bytes_patch_repl
+    ldrb w12, [x14], #1
+    strb w12, [x15], #1
+    sub x11, x11, #1
+    b .bytes_patch_orig
+.bytes_patch_repl:
+    add x14, x2, #8
+    add x15, x13, #8
+    add x15, x15, x1
+    mov x11, x10
+.bytes_patch_copy:
+    cbz x11, .bytes_patch_done
+    ldrb w12, [x14], #1
+    strb w12, [x15], #1
+    sub x11, x11, #1
+    b .bytes_patch_copy
+.bytes_patch_done:
+    mov x0, x13
+    ret
+.bytes_patch_err:
+    adr x1, .bytes_patch_msg
+    mov x2, #26
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_bytes_to_str(Bytes*) -> Str*; проверяет UTF-8.
+.balign 4
+.global pl_bytes_to_str
+pl_bytes_to_str:
+    mov x9, x0
+    ldr x10, [x9]
+    add x11, x9, #8
+.bytes_utf8_loop:
+    cbz x10, .bytes_utf8_ok
+    ldrb w12, [x11]
+    cmp w12, #0x80
+    b.lo .bytes_utf8_one
+    cmp w12, #0xC2
+    b.lo .bytes_utf8_bad
+    cmp w12, #0xE0
+    b.lo .bytes_utf8_two
+    cmp w12, #0xF0
+    b.lo .bytes_utf8_three
+    cmp w12, #0xF5
+    b.lo .bytes_utf8_four
+    b .bytes_utf8_bad
+.bytes_utf8_one:
+    add x11, x11, #1
+    sub x10, x10, #1
+    b .bytes_utf8_loop
+.bytes_utf8_two:
+    cmp x10, #2
+    b.lo .bytes_utf8_bad
+    ldrb w13, [x11, #1]
+    and w13, w13, #0xC0
+    cmp w13, #0x80
+    b.ne .bytes_utf8_bad
+    add x11, x11, #2
+    sub x10, x10, #2
+    b .bytes_utf8_loop
+.bytes_utf8_three:
+    cmp x10, #3
+    b.lo .bytes_utf8_bad
+    ldrb w13, [x11, #1]
+    cmp w12, #0xE0
+    b.ne .bytes_utf8_three_not_e0
+    cmp w13, #0xA0
+    b.lo .bytes_utf8_bad
+    cmp w13, #0xBF
+    b.hi .bytes_utf8_bad
+    b .bytes_utf8_three_last
+.bytes_utf8_three_not_e0:
+    cmp w12, #0xED
+    b.ne .bytes_utf8_three_any
+    cmp w13, #0x80
+    b.lo .bytes_utf8_bad
+    cmp w13, #0x9F
+    b.hi .bytes_utf8_bad
+    b .bytes_utf8_three_last
+.bytes_utf8_three_any:
+    and w13, w13, #0xC0
+    cmp w13, #0x80
+    b.ne .bytes_utf8_bad
+.bytes_utf8_three_last:
+    ldrb w13, [x11, #2]
+    and w13, w13, #0xC0
+    cmp w13, #0x80
+    b.ne .bytes_utf8_bad
+    add x11, x11, #3
+    sub x10, x10, #3
+    b .bytes_utf8_loop
+.bytes_utf8_four:
+    cmp x10, #4
+    b.lo .bytes_utf8_bad
+    ldrb w13, [x11, #1]
+    cmp w12, #0xF0
+    b.ne .bytes_utf8_four_not_f0
+    cmp w13, #0x90
+    b.lo .bytes_utf8_bad
+    cmp w13, #0xBF
+    b.hi .bytes_utf8_bad
+    b .bytes_utf8_four_last
+.bytes_utf8_four_not_f0:
+    cmp w12, #0xF4
+    b.ne .bytes_utf8_four_any
+    cmp w13, #0x80
+    b.lo .bytes_utf8_bad
+    cmp w13, #0x8F
+    b.hi .bytes_utf8_bad
+    b .bytes_utf8_four_last
+.bytes_utf8_four_any:
+    and w13, w13, #0xC0
+    cmp w13, #0x80
+    b.ne .bytes_utf8_bad
+.bytes_utf8_four_last:
+    ldrb w13, [x11, #2]
+    and w13, w13, #0xC0
+    cmp w13, #0x80
+    b.ne .bytes_utf8_bad
+    ldrb w13, [x11, #3]
+    and w13, w13, #0xC0
+    cmp w13, #0x80
+    b.ne .bytes_utf8_bad
+    add x11, x11, #4
+    sub x10, x10, #4
+    b .bytes_utf8_loop
+.bytes_utf8_ok:
+    mov x0, x9
+    ret
+.bytes_utf8_bad:
+    adr x1, .bytes_utf8_msg
+    mov x2, #27
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_bytes_display(Bytes*) -> Str*; формат b"..." с \xNN.
+.balign 4
+.global pl_bytes_display
+pl_bytes_display:
+    mov x9, x0
+    ldr x10, [x9]
+    lsl x11, x10, #2
+    add x11, x11, #3
+    add x11, x11, #8
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .bytes_oom
+    str x14, [x12]
+    mov x14, x13
+    add x15, x14, #8
+    mov w16, #98
+    strb w16, [x15]
+    mov w16, #34
+    strb w16, [x15, #1]
+    add x15, x15, #2
+    mov x17, #0
+.bytes_display_loop:
+    cmp x17, x10
+    b.hs .bytes_display_end
+    add x6, x9, #8
+    ldrb w7, [x6, x17]
+    cmp w7, #0x20
+    b.lo .bytes_display_escape
+    cmp w7, #0x7e
+    b.hi .bytes_display_escape
+    cmp w7, #34
+    b.eq .bytes_display_quote
+    cmp w7, #92
+    b.eq .bytes_display_slash
+    strb w7, [x15]
+    add x15, x15, #1
+    b .bytes_display_next
+.bytes_display_slash:
+    mov w6, #92
+    strb w6, [x15]
+    strb w6, [x15, #1]
+    add x15, x15, #2
+    b .bytes_display_next
+.bytes_display_quote:
+    mov w6, #92
+    strb w6, [x15]
+    mov w6, #34
+    strb w6, [x15, #1]
+    add x15, x15, #2
+    b .bytes_display_next
+.bytes_display_escape:
+    mov w6, #92
+    strb w6, [x15]
+    mov w6, #120
+    strb w6, [x15, #1]
+    lsr w6, w7, #4
+    cmp w6, #10
+    b.lo .bytes_display_high_digit
+    add w6, w6, #87
+    b .bytes_display_high_store
+.bytes_display_high_digit:
+    add w6, w6, #48
+.bytes_display_high_store:
+    strb w6, [x15, #2]
+    and w7, w7, #0xF
+    cmp w7, #10
+    b.lo .bytes_display_low_digit
+    add w7, w7, #87
+    b .bytes_display_low_store
+.bytes_display_low_digit:
+    add w7, w7, #48
+.bytes_display_low_store:
+    strb w7, [x15, #3]
+    add x15, x15, #4
+.bytes_display_next:
+    add x17, x17, #1
+    b .bytes_display_loop
+.bytes_display_end:
+    mov w6, #34
+    strb w6, [x15]
+    add x15, x15, #1
+    add x16, x14, #8
+    sub x2, x15, x16
+    str x2, [x14]
+    mov x0, x14
+    ret
+
+# pl_println_bytes(Bytes*).
+.balign 4
+.global pl_println_bytes
+pl_println_bytes:
+    mov x9, x0
+    ldr x10, [x9]
+    lsl x11, x10, #2
+    add x11, x11, #3
+    add x11, x11, #8
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .bytes_oom
+    str x14, [x12]
+    mov x14, x13
+    add x15, x14, #8
+    mov w16, #98
+    strb w16, [x15]
+    mov w16, #34
+    strb w16, [x15, #1]
+    add x15, x15, #2
+    mov x17, #0
+.bytes_print_loop:
+    cmp x17, x10
+    b.hs .bytes_print_end
+    add x6, x9, #8
+    ldrb w7, [x6, x17]
+    cmp w7, #0x20
+    b.lo .bytes_print_escape
+    cmp w7, #0x7e
+    b.hi .bytes_print_escape
+    cmp w7, #34
+    b.eq .bytes_print_quote
+    cmp w7, #92
+    b.eq .bytes_print_slash
+    strb w7, [x15]
+    add x15, x15, #1
+    b .bytes_print_next
+.bytes_print_slash:
+    mov w6, #92
+    strb w6, [x15]
+    strb w6, [x15, #1]
+    add x15, x15, #2
+    b .bytes_print_next
+.bytes_print_quote:
+    mov w6, #92
+    strb w6, [x15]
+    mov w6, #34
+    strb w6, [x15, #1]
+    add x15, x15, #2
+    b .bytes_print_next
+.bytes_print_escape:
+    mov w6, #92
+    strb w6, [x15]
+    mov w6, #120
+    strb w6, [x15, #1]
+    lsr w6, w7, #4
+    cmp w6, #10
+    b.lo .bytes_print_high_digit
+    add w6, w6, #87
+    b .bytes_print_high_store
+.bytes_print_high_digit:
+    add w6, w6, #48
+.bytes_print_high_store:
+    strb w6, [x15, #2]
+    and w7, w7, #0xF
+    cmp w7, #10
+    b.lo .bytes_print_low_digit
+    add w7, w7, #87
+    b .bytes_print_low_store
+.bytes_print_low_digit:
+    add w7, w7, #48
+.bytes_print_low_store:
+    strb w7, [x15, #3]
+    add x15, x15, #4
+.bytes_print_next:
+    add x17, x17, #1
+    b .bytes_print_loop
+.bytes_print_end:
+    mov w6, #34
+    strb w6, [x15]
+    add x15, x15, #1
+    add x1, x14, #8
+    sub x2, x15, x1
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    mov w6, #10
+    strb w6, [sp, #-16]
+    sub x1, sp, #16
+    mov x2, #1
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    ret
+.bytes_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+.balign 4
+.bytes_get_msg:
+    .ascii "bytes_get: index out of range"
+.balign 4
+.bytes_slice_msg:
+    .ascii "bytes_slice: range is invalid"
+.balign 4
+.bytes_patch_msg:
+    .ascii "bytes_patch: range is invalid"
+.balign 4
+.bytes_utf8_msg:
+    .ascii "bytes_to_str: invalid UTF-8"

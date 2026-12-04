@@ -100,9 +100,13 @@ pub fn compile_with(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>,
 
 fn cl_type(ty: Type) -> Option<cl::Type> {
     match ty {
-        Type::Int | Type::Str | Type::Char | Type::List(_) | Type::Record(_) | Type::Adt(_) => {
-            Some(cl::I64)
-        }
+        Type::Int
+        | Type::Str
+        | Type::Char
+        | Type::Bytes
+        | Type::List(_)
+        | Type::Record(_)
+        | Type::Adt(_) => Some(cl::I64),
         Type::Float => Some(cl::F64),
         Type::Bool => Some(cl::I8),
         Type::Unit => None,
@@ -139,9 +143,16 @@ struct CompiledModule {
     str_eq_id: FuncId,
     str_len_id: FuncId,
     int_to_str_id: FuncId,
+    int_fmt_id: FuncId,
     bool_to_str_id: FuncId,
     char_to_str_id: FuncId,
     float_to_str_id: FuncId,
+    bytes_get_id: FuncId,
+    bytes_slice_id: FuncId,
+    bytes_patch_id: FuncId,
+    bytes_to_str_id: FuncId,
+    bytes_display_id: FuncId,
+    println_bytes_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -154,6 +165,7 @@ struct CompiledModule {
     trace_leave_id: FuncId,
     trace_names: HashMap<String, String>,
     data_ids: HashMap<String, DataId>,
+    bytes_data_ids: HashMap<Vec<u8>, DataId>,
     records: Vec<RecordLayout>,
     adts: Vec<AdtLayout>,
 }
@@ -240,6 +252,17 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let int_to_str_id = object_module
         .declare_function("pl_int_to_str", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_int_to_str: {error}")))?;
+    let int_fmt_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        for _ in 0..4 {
+            sig.params.push(AbiParam::new(cl::I64));
+        }
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let int_fmt_id = object_module
+        .declare_function("pl_int_fmt", Linkage::Import, &int_fmt_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_int_fmt: {error}")))?;
     let bool_to_str_id = object_module
         .declare_function("pl_bool_to_str", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_bool_to_str: {error}")))?;
@@ -255,6 +278,44 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let float_to_str_id = object_module
         .declare_function("pl_float_to_str", Linkage::Import, &float_to_str_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_float_to_str: {error}")))?;
+    let bytes_two_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let bytes_three_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        for _ in 0..3 {
+            sig.params.push(AbiParam::new(cl::I64));
+        }
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let bytes_get_id = object_module
+        .declare_function("pl_bytes_get", Linkage::Import, &bytes_two_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_bytes_get: {error}")))?;
+    let bytes_slice_id = object_module
+        .declare_function("pl_bytes_slice", Linkage::Import, &bytes_three_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_bytes_slice: {error}")))?;
+    let bytes_patch_id = object_module
+        .declare_function("pl_bytes_patch", Linkage::Import, &bytes_three_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_bytes_patch: {error}")))?;
+    let bytes_to_str_id = object_module
+        .declare_function("pl_bytes_to_str", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_bytes_to_str: {error}")))?;
+    let bytes_display_id = object_module
+        .declare_function("pl_bytes_display", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_bytes_display: {error}")))?;
+    let println_bytes_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let println_bytes_id = object_module
+        .declare_function("pl_println_bytes", Linkage::Import, &println_bytes_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_println_bytes: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -320,6 +381,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     }
 
     let mut strings = BTreeSet::new();
+    let mut bytes_literals = BTreeSet::new();
     strings.insert("division by zero or overflow".to_string());
     strings.insert("integer overflow".to_string());
     strings.insert("shift out of range".to_string());
@@ -336,6 +398,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
             match inst {
                 Inst::PrintStr(text) | Inst::ConstStr { value: text, .. } => {
                     strings.insert(text.clone());
+                }
+                Inst::ConstBytes { value, .. } => {
+                    bytes_literals.insert(value.clone());
                 }
                 _ => {}
             }
@@ -357,6 +422,22 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
             .map_err(|error| CodegenError::new(format!("define {name}: {error}")))?;
         data_ids.insert(text, id);
     }
+    let mut bytes_data_ids = HashMap::new();
+    for (index, value) in bytes_literals.into_iter().enumerate() {
+        let name = format!("pl_bytes_{index}");
+        let id = object_module
+            .declare_data(&name, Linkage::Local, false, false)
+            .map_err(|error| CodegenError::new(format!("declare {name}: {error}")))?;
+        let mut bytes = (value.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&value);
+        let mut data = DataDescription::new();
+        data.define(bytes.into_boxed_slice());
+        data.set_align(8);
+        object_module
+            .define_data(id, &data)
+            .map_err(|error| CodegenError::new(format!("define {name}: {error}")))?;
+        bytes_data_ids.insert(value, id);
+    }
 
     let mut compiled = CompiledModule {
         module: object_module,
@@ -370,9 +451,16 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         str_eq_id,
         str_len_id,
         int_to_str_id,
+        int_fmt_id,
         bool_to_str_id,
         char_to_str_id,
         float_to_str_id,
+        bytes_get_id,
+        bytes_slice_id,
+        bytes_patch_id,
+        bytes_to_str_id,
+        bytes_display_id,
+        println_bytes_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -385,6 +473,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         trace_leave_id,
         trace_names,
         data_ids,
+        bytes_data_ids,
         records: module.records.clone(),
         adts: module.adts.clone(),
     };
@@ -581,6 +670,15 @@ fn compile_function(
                 let ptr = builder.ins().global_value(cl::I64, global);
                 builder.def_var(variables[dst.0 as usize], ptr);
             }
+            Inst::ConstBytes { dst, value } => {
+                let data_id = *compiled
+                    .bytes_data_ids
+                    .get(value)
+                    .ok_or_else(|| CodegenError::new("байтовый литерал не объявлен"))?;
+                let global = compiled.module.declare_data_in_func(data_id, builder.func);
+                let ptr = builder.ins().global_value(cl::I64, global);
+                builder.def_var(variables[dst.0 as usize], ptr);
+            }
             Inst::Copy { dst, src } => {
                 let value = builder.use_var(variables[src.0 as usize]);
                 builder.def_var(variables[dst.0 as usize], value);
@@ -746,6 +844,117 @@ fn compile_function(
                 let callee = compiled
                     .module
                     .declare_func_in_func(compiled.int_to_str_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::IntToStrFmt {
+                dst,
+                src,
+                base,
+                width,
+                uppercase,
+            } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let base = builder.ins().iconst(cl::I64, i64::from(*base));
+                let width = builder.ins().iconst(cl::I64, i64::from(*width));
+                let uppercase = builder.ins().iconst(cl::I64, i64::from(*uppercase));
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.int_fmt_id, builder.func);
+                let call = builder.ins().call(callee, &[value, base, width, uppercase]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BytesLen { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_len_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BytesGet { dst, src, index } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let index = builder.use_var(variables[index.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.bytes_get_id, builder.func);
+                let call = builder.ins().call(callee, &[value, index]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BytesSlice {
+                dst,
+                src,
+                start,
+                end,
+            } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let start = builder.use_var(variables[start.0 as usize]);
+                let end = builder.use_var(variables[end.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.bytes_slice_id, builder.func);
+                let call = builder.ins().call(callee, &[value, start, end]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BytesConcat { dst, lhs, rhs } => {
+                let lhs = builder.use_var(variables[lhs.0 as usize]);
+                let rhs = builder.use_var(variables[rhs.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_concat_id, builder.func);
+                let call = builder.ins().call(callee, &[lhs, rhs]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BytesPatch {
+                dst,
+                src,
+                offset,
+                replacement,
+            } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let offset = builder.use_var(variables[offset.0 as usize]);
+                let replacement = builder.use_var(variables[replacement.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.bytes_patch_id, builder.func);
+                let call = builder.ins().call(callee, &[value, offset, replacement]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BytesEq { dst, lhs, rhs } => {
+                let lhs = builder.use_var(variables[lhs.0 as usize]);
+                let rhs = builder.use_var(variables[rhs.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_eq_id, builder.func);
+                let call = builder.ins().call(callee, &[lhs, rhs]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrBytes { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BytesToStr { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.bytes_to_str_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BytesToDisplayStr { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.bytes_display_id, builder.func);
                 let call = builder.ins().call(callee, &[value]);
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
@@ -1050,6 +1259,13 @@ fn compile_function(
                     .declare_func_in_func(compiled.print_float_id, builder.func);
                 builder.ins().call(print, &[value]);
             }
+            Inst::PrintBytes(reg) => {
+                let value = builder.use_var(variables[reg.0 as usize]);
+                let print = compiled
+                    .module
+                    .declare_func_in_func(compiled.println_bytes_id, builder.func);
+                builder.ins().call(print, &[value]);
+            }
             Inst::Label(_) => unreachable!("handled above"),
             Inst::Jump(label) => {
                 let block = *blocks
@@ -1201,10 +1417,17 @@ struct StubLayout {
     list_slice: usize,
     print_char: usize,
     int_to_str: usize,
+    int_fmt: usize,
     bool_to_str: usize,
     char_to_str: usize,
     print_float: usize,
     float_to_str: usize,
+    bytes_get: usize,
+    bytes_slice: usize,
+    bytes_patch: usize,
+    bytes_to_str: usize,
+    bytes_display: usize,
+    println_bytes: usize,
     list_get_safe: usize,
 }
 
@@ -1227,10 +1450,17 @@ const X86_STUBS: StubLayout = StubLayout {
     list_slice: 0x461,
     print_char: 0x4f6,
     int_to_str: 0x5ce,
+    int_fmt: 0x92d,
     bool_to_str: 0x66e,
     char_to_str: 0x6e3,
     print_float: 0x7ee,
     float_to_str: 0x82b,
+    bytes_get: 0xa30,
+    bytes_slice: 0xa86,
+    bytes_patch: 0xb31,
+    bytes_to_str: 0xbea,
+    bytes_display: 0xdb8,
+    println_bytes: 0xeab,
     list_get_safe: 0x4e5,
 };
 
@@ -1253,10 +1483,17 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     list_slice: 0x534,
     print_char: 0x5f0,
     int_to_str: 0x6e0,
+    int_fmt: 0xaf0,
     bool_to_str: 0x7ac,
     char_to_str: 0x838,
     print_float: 0x964,
     float_to_str: 0x9b0,
+    bytes_get: 0xc20,
+    bytes_slice: 0xc58,
+    bytes_patch: 0xce8,
+    bytes_to_str: 0xd9c,
+    bytes_display: 0xf1c,
+    println_bytes: 0x1050,
     list_get_safe: 0x5d0,
 };
 
@@ -1431,10 +1668,17 @@ fn link_object(
         ("pl_list_get_safe", Some(stubs.list_get_safe)),
         ("pl_println_char", Some(stubs.print_char)),
         ("pl_int_to_str", Some(stubs.int_to_str)),
+        ("pl_int_fmt", Some(stubs.int_fmt)),
         ("pl_bool_to_str", Some(stubs.bool_to_str)),
         ("pl_char_to_str", Some(stubs.char_to_str)),
         ("pl_println_float", Some(stubs.print_float)),
         ("pl_float_to_str", Some(stubs.float_to_str)),
+        ("pl_bytes_get", Some(stubs.bytes_get)),
+        ("pl_bytes_slice", Some(stubs.bytes_slice)),
+        ("pl_bytes_patch", Some(stubs.bytes_patch)),
+        ("pl_bytes_to_str", Some(stubs.bytes_to_str)),
+        ("pl_bytes_display", Some(stubs.bytes_display)),
+        ("pl_println_bytes", Some(stubs.println_bytes)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -2719,6 +2963,94 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+    }
+
+    #[test]
+    fn runs_native_format_specs() {
+        let elf = compile_src(
+            "fn main() {\n\
+             \x20 let n = 255\n\
+             \x20 let neg = -42\n\
+             \x20 println(\"hex = {n:08x}\")\n\
+             \x20 println(\"HEX = {n:X}\")\n\
+             \x20 println(\"bin = {n:08b}\")\n\
+             \x20 println(\"oct = {n:o}\")\n\
+             \x20 println(\"dec = {neg:08}\")\n\
+             \x20 println(\"plain = {n}\")\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "hex = 000000ff\nHEX = FF\nbin = 11111111\noct = 377\ndec = -0000042\nplain = 255\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_bytes() {
+        let elf = compile_src(
+            "fn main() {\n\
+             \x20 println(b\"hi\\xff\")\n\
+             \x20 println(bytes_len(&b\"hi\\xff\"))\n\
+             \x20 println(b\"hi\\xff\"[0])\n\
+             \x20 println(bytes_slice(&b\"hi\\xff\", 1, 3))\n\
+             \x20 println(bytes_concat(&b\"ab\", &b\"cd\"))\n\
+             \x20 println(bytes_patch(&b\"abc\", 1, b\"XY\"))\n\
+             \x20 println(b\"aa\" == b\"aa\")\n\
+             \x20 println(b\"a\" != b\"b\")\n\
+             \x20 println(str_bytes(\"ok\"))\n\
+             \x20 println(bytes_to_str(&b\"ok\"))\n\
+             \x20 let z = b\"hi\\xff\"\n\
+             \x20 println(\"z = {z}\")\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "b\"hi\\xff\"\n3\n104\nb\"i\\xff\"\nb\"abcd\"\nb\"aXY\"\ntrue\ntrue\nb\"ok\"\nok\nz = b\"hi\\xff\"\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_bytes_aarch64_when_qemu_is_available() {
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let elf = compile_src_with(
+            "fn main() {\n\
+             \x20 println(b\"hi\\xff\")\n\
+             \x20 println(bytes_slice(&b\"hi\\xff\", 1, 3))\n\
+             \x20 println(bytes_patch(&b\"abc\", 1, b\"XY\"))\n\
+             \x20 println(bytes_to_str(&b\"ok\"))\n\
+             }",
+            Target::Aarch64,
+        );
+        let path = std::env::temp_dir().join(format!(
+            "pl_native_arm_bytes_{}_{}.elf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, &elf).expect("write elf");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let mut command = Command::new("qemu-aarch64-static");
+        command.arg(&path);
+        let output = run_command(command);
+        let _ = std::fs::remove_file(path);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "b\"hi\\xff\"\nb\"i\\xff\"\nb\"aXY\"\nok\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
     }
 
     #[test]

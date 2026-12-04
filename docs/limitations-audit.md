@@ -34,7 +34,7 @@
 - **UTF-8:** строки индексируются по байтам, `Char` — по code point;
   графемные кластеры и `&mut` на индекс строки запрещены намеренно.
 - **Линейность:** аффинные типы, `Task` линеен, generic `T` считается Copy.
-- **Native subset:** нет Float/Char/Bytes/вложенных ADT/list-of-list,
+- **Native subset:** нет list-of-list,
   generic ADT, tuple-паттернов и интерполяции.
 - **TCP:** блокирующий API, без epoll/cancellation.
 - **Allocator:** bump-only 16 MiB, без free.
@@ -45,15 +45,15 @@
 
 ## M10 — прогресс
 
-M10a–f.4 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.6 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
 - DWARF v4 line info;
-- native Char/Float, nested ADT/records и Str/Int/Bool/Char/Float-интерполяция.
+- native Char/Float/Bytes, nested ADT/records, Str/Int/Bool/Char/Float/Bytes-интерполяция и Int-format specs.
 
-Осталось в M10f: native Bytes/format specs, async/stdlib/логика,
-epoll-реактор, TLS/envp/auxv/сигналы и полная SLG.
+Осталось в M10f: native async/stdlib/логика (включая fs), epoll-реактор,
+TLS/envp/auxv/сигналы и полная SLG.
 
 ## Итог
 
