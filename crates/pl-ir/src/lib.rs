@@ -219,6 +219,8 @@ pub enum Inst {
     PrintInt(Reg),
     /// Напечатать Str-значение и перевод строки.
     PrintStrValue(Reg),
+    /// Паника: сообщение Str и завершение процесса.
+    Panic(Reg),
     Label(Label),
     Jump(Label),
     BrIf {
@@ -920,6 +922,20 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 if name == "println" {
                     return self.lower_println(args, *span);
+                }
+                if name == "panic" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("panic ожидает один Str", *span));
+                    }
+                    let value = self.lower_expr(&args[0])?;
+                    if value.ty != Type::Str {
+                        return Err(LowerError::new("panic ожидает Str", args[0].span()));
+                    }
+                    let Some(reg) = value.reg else {
+                        return Err(LowerError::new("panic без регистра", args[0].span()));
+                    };
+                    self.emit(Inst::Panic(reg));
+                    return Ok(Value::unit());
                 }
                 if name == "len" && args.len() == 1 {
                     let value = self.lower_expr(&args[0])?;

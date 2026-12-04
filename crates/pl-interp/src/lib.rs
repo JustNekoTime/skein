@@ -1508,6 +1508,14 @@ impl Interpreter {
                     _ => Err(RuntimeError::new("`close` ожидает File")),
                 }
             }
+            Builtin::Panic => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::Str(message) = value else {
+                    return Err(RuntimeError::new("`panic` ожидает Str"));
+                };
+                Err(RuntimeError::new(format!("panic: {message}")))
+            }
             Builtin::Assert => {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
@@ -2056,6 +2064,7 @@ enum Builtin {
     Close,
     Assert,
     AssertEq,
+    Panic,
     Eq,
     Compare,
     Add,
@@ -2105,6 +2114,7 @@ impl Builtin {
             Builtin::Close => "close",
             Builtin::Assert => "assert",
             Builtin::AssertEq => "assert_eq",
+            Builtin::Panic => "panic",
             Builtin::Eq => "eq",
             Builtin::Compare => "compare",
             Builtin::Add => "add",
@@ -2155,6 +2165,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("close", Builtin::Close),
     ("assert", Builtin::Assert),
     ("assert_eq", Builtin::AssertEq),
+    ("panic", Builtin::Panic),
     ("eq", Builtin::Eq),
     ("compare", Builtin::Compare),
     ("add", Builtin::Add),

@@ -1130,6 +1130,9 @@ impl Checker {
         self.install_poly("assert", 0, |_, _| {
             Type::Function(vec![Type::Bool], Box::new(Type::Unit))
         });
+        self.install_poly("panic", 0, |_, _| {
+            Type::Function(vec![Type::Str], Box::new(Type::Never))
+        });
         self.install_poly("assert_eq", 1, |_, vars| {
             Type::Function(
                 vec![Type::Var(vars[0]), Type::Var(vars[0])],

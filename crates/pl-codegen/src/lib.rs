@@ -87,6 +87,8 @@ struct CompiledModule {
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_concat_id: FuncId,
+    args_list_id: FuncId,
+    panic_id: FuncId,
     data_ids: HashMap<String, DataId>,
     records: Vec<RecordLayout>,
     adts: Vec<AdtLayout>,
@@ -169,6 +171,17 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
     let list_concat_id = object_module
         .declare_function("pl_list_concat", Linkage::Import, &str_binary_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_list_concat: {error}")))?;
+    let args_list_id = object_module
+        .declare_function("pl_args_list", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_args_list: {error}")))?;
+    let panic_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let panic_id = object_module
+        .declare_function("pl_panic", Linkage::Import, &panic_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_panic: {error}")))?;
 
     let mut func_ids = HashMap::new();
     for function in &module.functions {
@@ -234,6 +247,8 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
         alloc_id,
         list_get_id,
         list_concat_id,
+        args_list_id,
+        panic_id,
         data_ids,
         records: module.records.clone(),
         adts: module.adts.clone(),
@@ -242,11 +257,77 @@ fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
     for function in &module.functions {
         compile_function(&mut compiled, function)?;
     }
+    emit_entry_wrapper(&mut compiled, module)?;
 
     let product = compiled.module.finish();
     product
         .emit()
         .map_err(|error| CodegenError::new(format!("object emit: {error}")))
+}
+
+fn emit_entry_wrapper(
+    compiled: &mut CompiledModule,
+    module: &pl_ir::Module,
+) -> Result<(), CodegenError> {
+    let main = module
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .ok_or_else(|| CodegenError::new("в IR нет main"))?;
+    let main_id = *compiled
+        .func_ids
+        .get("main")
+        .ok_or_else(|| CodegenError::new("main не объявлен"))?;
+
+    let mut sig = Signature::new(CallConv::SystemV);
+    sig.params.push(AbiParam::new(cl::I64));
+    sig.params.push(AbiParam::new(cl::I64));
+    sig.returns.push(AbiParam::new(cl::I64));
+    let func_id = compiled
+        .module
+        .declare_function("__pl_entry", Linkage::Export, &sig)
+        .map_err(|error| CodegenError::new(format!("declare __pl_entry: {error}")))?;
+
+    let mut ctx = Context::new();
+    ctx.func = ClFunction::with_name_signature(UserFuncName::user(0, func_id.as_u32()), sig);
+    let mut builder_ctx = FunctionBuilderContext::new();
+    {
+        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        let params = builder.block_params(entry).to_vec();
+
+        let args = if main.params.is_empty() {
+            Vec::new()
+        } else if main.params.len() == 1 {
+            let args_list = compiled
+                .module
+                .declare_func_in_func(compiled.args_list_id, builder.func);
+            let call = builder.ins().call(args_list, &[params[0], params[1]]);
+            vec![builder.inst_results(call)[0]]
+        } else {
+            return Err(CodegenError::new("main должен принимать 0 или 1 аргумент"));
+        };
+
+        let main_ref = compiled.module.declare_func_in_func(main_id, builder.func);
+        let call = builder.ins().call(main_ref, &args);
+        let mut value = builder
+            .inst_results(call)
+            .first()
+            .copied()
+            .unwrap_or_else(|| builder.ins().iconst(cl::I64, 0));
+        if main.ret == Type::Bool {
+            value = builder.ins().uextend(cl::I64, value);
+        }
+        builder.ins().return_(&[value]);
+        builder.seal_all_blocks();
+    }
+    compiled
+        .module
+        .define_function(func_id, &mut ctx)
+        .map_err(|error| CodegenError::new(format!("define __pl_entry: {error}")))?;
+    Ok(())
 }
 
 fn compile_function(
@@ -595,6 +676,13 @@ fn compile_function(
                     .declare_func_in_func(compiled.println_str_id, builder.func);
                 builder.ins().call(print, &[value]);
             }
+            Inst::Panic(reg) => {
+                let value = builder.use_var(variables[reg.0 as usize]);
+                let panic = compiled
+                    .module
+                    .declare_func_in_func(compiled.panic_id, builder.func);
+                builder.ins().call(panic, &[value]);
+            }
             Inst::PrintInt(reg) => {
                 let value = builder.use_var(variables[reg.0 as usize]);
                 let print = compiled
@@ -694,15 +782,17 @@ const RUNTIME_GLOBALS_SIZE: u64 = 16;
 const HEAP_SIZE: u64 = 16 * 1024 * 1024;
 
 const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
-const STUB_PRINT_OFFSET: usize = 0x0e;
-const STUB_PRINT_INT_OFFSET: usize = 0x20;
-const STUB_PRINTLN_STR_OFFSET: usize = 0xcb;
-const STUB_STR_CONCAT_OFFSET: usize = 0xfa;
-const STUB_STR_EQ_OFFSET: usize = 0x18b;
-const STUB_STR_LEN_OFFSET: usize = 0x1ba;
-const STUB_ALLOC_OFFSET: usize = 0x96;
-const STUB_LIST_GET_OFFSET: usize = 0x1be;
-const STUB_LIST_CONCAT_OFFSET: usize = 0x1d8;
+const STUB_PRINT_OFFSET: usize = 0x17;
+const STUB_PRINT_INT_OFFSET: usize = 0x29;
+const STUB_PRINTLN_STR_OFFSET: usize = 0xd4;
+const STUB_STR_CONCAT_OFFSET: usize = 0x103;
+const STUB_STR_EQ_OFFSET: usize = 0x194;
+const STUB_STR_LEN_OFFSET: usize = 0x1c3;
+const STUB_ARGS_LIST_OFFSET: usize = 0x27b;
+const STUB_PANIC_OFFSET: usize = 0x38c;
+const STUB_ALLOC_OFFSET: usize = 0x9f;
+const STUB_LIST_GET_OFFSET: usize = 0x1c7;
+const STUB_LIST_CONCAT_OFFSET: usize = 0x1e1;
 
 struct LinkSection {
     index: SectionIndex,
@@ -762,6 +852,8 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
     let alloc_address = start_address + STUB_ALLOC_OFFSET as u64;
     let list_get_address = start_address + STUB_LIST_GET_OFFSET as u64;
     let list_concat_address = start_address + STUB_LIST_CONCAT_OFFSET as u64;
+    let args_list_address = start_address + STUB_ARGS_LIST_OFFSET as u64;
+    let panic_address = start_address + STUB_PANIC_OFFSET as u64;
 
     for section in sections
         .iter_mut()
@@ -843,27 +935,29 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
     externals.insert("pl_alloc".to_string(), alloc_address);
     externals.insert("pl_list_get".to_string(), list_get_address);
     externals.insert("pl_list_concat".to_string(), list_concat_address);
-    let main_address = file
+    externals.insert("pl_args_list".to_string(), args_list_address);
+    externals.insert("pl_panic".to_string(), panic_address);
+    let entry_address = file
         .symbols()
-        .find(|symbol| symbol.name().ok() == Some("main"))
+        .find(|symbol| symbol.name().ok() == Some("__pl_entry"))
         .map(|symbol| {
             let section_index = symbol
                 .section_index()
-                .ok_or_else(|| CodegenError::new("main без секции"))?;
+                .ok_or_else(|| CodegenError::new("__pl_entry без секции"))?;
             let section = sections
                 .iter()
                 .find(|section| section.index == section_index)
-                .ok_or_else(|| CodegenError::new("секция main не найдена"))?;
+                .ok_or_else(|| CodegenError::new("секция __pl_entry не найдена"))?;
             Ok::<u64, CodegenError>(section.address + symbol.address())
         })
         .transpose()?
-        .ok_or_else(|| CodegenError::new("в объекте нет символа `main`"))?;
+        .ok_or_else(|| CodegenError::new("в объекте нет символа `__pl_entry`"))?;
 
-    // `_start` вызывает main по rel32.
-    let call_offset = ELF_TEXT_OFFSET as usize + 1;
-    let displacement = main_address as i64 - (start_address as i64 + 5);
+    // `_start`: call __pl_entry (rel32 на позиции 10, next ip = +14).
+    let call_offset = ELF_TEXT_OFFSET as usize + 10;
+    let displacement = entry_address as i64 - (start_address as i64 + 14);
     let displacement = i32::try_from(displacement)
-        .map_err(|_| CodegenError::new("main слишком далеко от _start"))?;
+        .map_err(|_| CodegenError::new("__pl_entry слишком далеко от _start"))?;
     output[call_offset..call_offset + 4].copy_from_slice(&displacement.to_le_bytes());
 
     let mut symbol_names = HashMap::new();
@@ -1305,6 +1399,45 @@ mod tests {
             "42\n7\n12\n12\n1\n-1\nAda\n"
         );
         assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_args_and_panic() {
+        let args_elf = compile_src(
+            "fn main(args: [Str]) -> Int {\n\
+             \x20 for arg in args { println(arg) }\n\
+             \x20 0\n\
+             \x20 }",
+        );
+        let path = std::env::temp_dir().join(format!(
+            "pl_native_args_{}_{}.elf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, &args_elf).expect("write elf");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let output = Command::new(&path)
+            .args(["one", "two three"])
+            .output()
+            .expect("run args binary");
+        let _ = std::fs::remove_file(path);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "one\ntwo three\n");
+        assert_eq!(output.status.code(), Some(0));
+
+        let panic_elf = compile_src(
+            "fn main() {\n\
+             \x20 println(\"before\")\n\
+             \x20 panic(\"boom\")\n\
+             \x20 }",
+        );
+        let output = run_elf(&panic_elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("boom"));
+        assert_eq!(output.status.code(), Some(101));
     }
 
     #[test]

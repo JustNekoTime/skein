@@ -8,10 +8,12 @@
 .set HEAP_CUR, 0x01000000
 .set HEAP_END, 0x01000008
 
-# _start: rel32 до main патчится ELF-линкером.
+# _start: передаёт argc/argv в __pl_entry; rel32 патчится линкером.
 .global _start
 _start:
-    call main
+    mov rdi, [rsp]       # argc
+    lea rsi, [rsp+8]     # argv
+    call __pl_entry
     mov edi, eax
     mov eax, 60          # exit
     syscall
@@ -222,5 +224,94 @@ pl_list_concat:
     ret
 .list_concat_oom:
     mov edi, 1
+    mov eax, 60          # exit
+    syscall
+
+# pl_args_list(argc, argv) -> [Str]; argv[0] пропускается.
+.global pl_args_list
+pl_args_list:
+    sub rsp, 64
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    xor ecx, ecx
+    cmp rdi, 1
+    jbe .args_count
+    lea rcx, [rdi-1]
+.args_count:
+    mov [rsp+16], rcx
+    lea rdi, [rcx*8+8]
+    add rdi, 15
+    and rdi, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rdi
+    cmp rdx, qword ptr [HEAP_END]
+    ja .args_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov [rsp+24], rax
+    mov rdx, [rsp+16]
+    mov [rax], rdx
+    mov qword ptr [rsp+32], 1
+.args_loop:
+    mov rax, [rsp+32]
+    cmp rax, [rsp]
+    jae .args_done
+    mov rcx, [rsp+8]
+    mov rdi, [rcx+rax*8]
+    xor rdx, rdx
+.args_strlen:
+    cmp byte ptr [rdi+rdx], 0
+    je .args_have_len
+    inc rdx
+    jmp .args_strlen
+.args_have_len:
+    mov [rsp+40], rdi
+    mov [rsp+48], rdx
+    lea rdi, [rdx+8]
+    add rdi, 15
+    and rdi, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, rdi
+    cmp rcx, qword ptr [HEAP_END]
+    ja .args_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov rdx, [rsp+48]
+    mov [rax], rdx
+    mov r8, rax
+    mov rsi, [rsp+40]
+    lea rdi, [r8+8]
+    mov rcx, [rsp+48]
+    rep movsb
+    mov rax, [rsp+24]
+    mov rcx, [rsp+32]
+    dec rcx
+    mov [rax+rcx*8+8], r8
+    inc qword ptr [rsp+32]
+    jmp .args_loop
+.args_done:
+    mov rax, [rsp+24]
+    add rsp, 64
+    ret
+.args_oom:
+    mov edi, 1
+    mov eax, 60          # exit
+    syscall
+
+# pl_panic(Str*): пишет сообщение в stderr и завершает процесс с кодом 101.
+.global pl_panic
+pl_panic:
+    mov rdx, [rdi]
+    lea rsi, [rdi+8]
+    mov edi, 2
+    mov eax, 1           # write
+    syscall
+    mov byte ptr [rsp-1], 10
+    lea rsi, [rsp-1]
+    mov edx, 1
+    mov edi, 2
+    mov eax, 1           # write
+    syscall
+    mov edi, 101
     mov eax, 60          # exit
     syscall
