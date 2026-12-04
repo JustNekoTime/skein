@@ -45,16 +45,17 @@
 
 ## M10 — прогресс
 
-M10a–f.8 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.9 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
 - DWARF v4 line info;
 - native Char/Float/Bytes/fs, nested ADT/records, интерполяция и Int-format specs;
-- epoll-wait и отмена blocking TCP.
+- epoll-wait и отмена blocking TCP;
+- envp/auxv, статический TLS и фатальные сигналы.
 
 Осталось в M10f: native async/stdlib/логика, постоянный epoll reactor-loop
-с eventfd, blocking pool, TLS/envp/auxv/сигналы и полная SLG.
+с eventfd, blocking pool и полная SLG.
 
 ## Итог
 

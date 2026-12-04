@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.40 (черновик)
+**Версия:** 0.41 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -679,7 +679,7 @@ Borrow checker v1 завершён. Остались необязательна�
 - Статический ELF, без libc, без динамического линкера.
 - M4b.2e: `_start` передаёт argc/argv в `__pl_entry`, который строит
   `[Str]` через `pl_args_list` и вызывает `main`; `panic` пишет в stderr
-  и делает `exit(101)`. envp/auxv пока не передаются.
+  и делает `exit(101)`. envp/auxv передаются с M10f.9.
 - Кодогенерация Cranelift → object-файл → **собственный минимальный
   ELF-линкер** → статический ELF. Системный `ld` не используется.
 - M4a: один RWX `PT_LOAD`; M4b.1 разделяет RX-код и RW-данные.
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.40 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.8).
+- [x] Дизайн-док v0.41 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.9).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1069,7 +1069,7 @@ AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
 **M4 завершён.** Acceptance выполнен на x86-64 и ARM64: hello,
 арифметика, списки, строки; ELF статический, есть LOAD-сегменты,
 section headers и entry point. DWARF, envp/auxv, TLS и сигналы
-отложены в позднюю полировку; M2e, M5, M6, M7, M8 и M9 закрыты,
+добавлены в M10c/M10f.9; M2e, M5, M6, M7, M8 и M9 закрыты,
 дальше — M10 (DWARF, native async/stdlib, модули, epoll).
 
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.8 — 239.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.9 — 242.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1184,10 +1184,10 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - native lowering async/logic/stdlib;
 - epoll-wait и cancellation blocking TCP сделаны (f.8); остались
   постоянный reactor-loop, eventfd и blocking pool;
-- envp/auxv, TLS, сигналы;
+- envp/auxv/TLS/сигналы сделаны (f.9);
 - полная SLG suspension;
 - постоянный epoll reactor-loop/eventfd и blocking pool.
-- 239 тестов после M10a–f.8 (modules, Char/Float/Bytes/fs, интерполяция, format specs, epoll-отмена).
+- 242 теста после M10a–f.9 (modules, Char/Float/Bytes/fs/env, интерполяция, format specs, epoll, TLS/сигналы).
 
 ---
 
@@ -1371,7 +1371,7 @@ fn main() {
 - [x] **M4c.2b:** ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] **M4:** acceptance достигнут на x86-64 и ARM64.
 - [x] **M4-polish/DWARF:** line info для native (M10c).
-- [ ] **M4-polish:** envp/auxv, TLS, сигналы.
+- [x] **M10f.9:** envp/auxv, TLS, сигналы.
 - [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
 - [ ] **M5-polish:** полная SLG suspension, `query` sugar, modules.
 - [x] **M6a:** spawn/await, async fn, пул воркеров, --threads N, sleep.
@@ -1395,7 +1395,8 @@ fn main() {
 - [x] **M10f.6:** native Bytes, печать/интерполяция и контейнеры.
 - [x] **M10f.7:** native fs (`read_file*`/`write_file*`/`file_exists`).
 - [x] **M10f.8:** epoll-wait и отмена blocking TCP.
-- [ ] **M10f:** native async/stdlib/logic, envp/TLS/сигналы, блокирующий пул, SLG.
+- [x] **M10f.9:** envp/auxv, статический TLS и фатальные сигналы.
+- [ ] **M10f:** native async/stdlib/logic, блокирующий пул, SLG.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

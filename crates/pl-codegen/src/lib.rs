@@ -156,6 +156,8 @@ struct CompiledModule {
     read_file_id: FuncId,
     write_file_id: FuncId,
     file_exists_id: FuncId,
+    env_get_id: FuncId,
+    raise_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -340,6 +342,12 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let file_exists_id = object_module
         .declare_function("pl_file_exists", Linkage::Import, &file_exists_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_file_exists: {error}")))?;
+    let env_get_id = object_module
+        .declare_function("pl_env_get", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_env_get: {error}")))?;
+    let raise_id = object_module
+        .declare_function("pl_raise", Linkage::Import, &println_str_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_raise: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -488,6 +496,8 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         read_file_id,
         write_file_id,
         file_exists_id,
+        env_get_id,
+        raise_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -994,6 +1004,22 @@ fn compile_function(
                     .declare_func_in_func(compiled.write_file_id, builder.func);
                 builder.ins().call(callee, &[path, content]);
             }
+            Inst::Raise { signal } => {
+                let signal = builder.use_var(variables[signal.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.raise_id, builder.func);
+                builder.ins().call(callee, &[signal]);
+            }
+            Inst::EnvGet { dst, name } => {
+                let name = builder.use_var(variables[name.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.env_get_id, builder.func);
+                let call = builder.ins().call(callee, &[name]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
             Inst::FileExists { dst, path } => {
                 let path = builder.use_var(variables[path.0 as usize]);
                 let callee = compiled
@@ -1433,22 +1459,10 @@ fn emit_binary(
 const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
 const RUNTIME_BASE: u64 = 0x0100_0000;
-const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8;
+const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256;
 const HEAP_SIZE: u64 = 16 * 1024 * 1024;
 
 const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
-const STUB_PRINT_OFFSET: usize = 0x17;
-const STUB_PRINT_INT_OFFSET: usize = 0x29;
-const STUB_PRINTLN_STR_OFFSET: usize = 0xd4;
-const STUB_STR_CONCAT_OFFSET: usize = 0x103;
-const STUB_STR_EQ_OFFSET: usize = 0x194;
-const STUB_STR_LEN_OFFSET: usize = 0x1c3;
-const STUB_ARGS_LIST_OFFSET: usize = 0x27b;
-const STUB_PANIC_OFFSET: usize = 0x38c;
-const STUB_EXIT_OFFSET: usize = 0x3cb;
-const STUB_TRACE_ENTER_OFFSET: usize = 0x3d2;
-const STUB_TRACE_LEAVE_OFFSET: usize = 0x3fa;
-
 const RUNTIME_STUBS_AARCH64: &[u8] = include_bytes!("../runtime/stubs_aarch64.bin");
 
 struct StubLayout {
@@ -1484,80 +1498,12 @@ struct StubLayout {
     read_file: usize,
     write_file: usize,
     file_exists: usize,
+    env_get: usize,
+    raise: usize,
     list_get_safe: usize,
 }
 
-const X86_STUBS: StubLayout = StubLayout {
-    bytes: RUNTIME_STUBS,
-    print: STUB_PRINT_OFFSET,
-    print_int: STUB_PRINT_INT_OFFSET,
-    println_str: Some(STUB_PRINTLN_STR_OFFSET),
-    str_concat: Some(STUB_STR_CONCAT_OFFSET),
-    str_eq: Some(STUB_STR_EQ_OFFSET),
-    str_len: Some(STUB_STR_LEN_OFFSET),
-    alloc: Some(STUB_ALLOC_OFFSET),
-    list_get: Some(STUB_LIST_GET_OFFSET),
-    list_concat: Some(STUB_LIST_CONCAT_OFFSET),
-    args_list: Some(STUB_ARGS_LIST_OFFSET),
-    panic: STUB_PANIC_OFFSET,
-    exit: STUB_EXIT_OFFSET,
-    trace_enter: STUB_TRACE_ENTER_OFFSET,
-    trace_leave: STUB_TRACE_LEAVE_OFFSET,
-    list_slice: 0x461,
-    print_char: 0x4f6,
-    int_to_str: 0x5ce,
-    int_fmt: 0x92d,
-    bool_to_str: 0x66e,
-    char_to_str: 0x6e3,
-    print_float: 0x7ee,
-    float_to_str: 0x82b,
-    bytes_get: 0xa30,
-    bytes_slice: 0xa86,
-    bytes_patch: 0xb31,
-    bytes_to_str: 0xbea,
-    bytes_display: 0xdb8,
-    println_bytes: 0xeab,
-    read_file: 0xfd0,
-    write_file: 0x1160,
-    file_exists: 0x1270,
-    list_get_safe: 0x4e5,
-};
-
-const AARCH64_STUBS: StubLayout = StubLayout {
-    bytes: RUNTIME_STUBS_AARCH64,
-    print: 0x14,
-    print_int: 0x2c,
-    println_str: Some(0x154),
-    str_concat: Some(0x1dc),
-    str_eq: Some(0x190),
-    str_len: Some(0x14c),
-    alloc: Some(0x114),
-    list_get: Some(0x298),
-    list_concat: Some(0x2bc),
-    args_list: Some(0x37c),
-    panic: 0xcc,
-    exit: 0xc4,
-    trace_enter: 0x4a0,
-    trace_leave: 0x4c4,
-    list_slice: 0x534,
-    print_char: 0x5f0,
-    int_to_str: 0x6e0,
-    int_fmt: 0xaf0,
-    bool_to_str: 0x7ac,
-    char_to_str: 0x838,
-    print_float: 0x964,
-    float_to_str: 0x9b0,
-    bytes_get: 0xc20,
-    bytes_slice: 0xc58,
-    bytes_patch: 0xce8,
-    bytes_to_str: 0xd9c,
-    bytes_display: 0xf1c,
-    println_bytes: 0x1050,
-    read_file: 0x122c,
-    write_file: 0x13b4,
-    file_exists: 0x14b8,
-    list_get_safe: 0x5d0,
-};
+include!("../runtime/offsets.rs");
 
 impl Target {
     fn stubs(self) -> &'static StubLayout {
@@ -1567,9 +1513,6 @@ impl Target {
         }
     }
 }
-const STUB_ALLOC_OFFSET: usize = 0x9f;
-const STUB_LIST_GET_OFFSET: usize = 0x1c7;
-const STUB_LIST_CONCAT_OFFSET: usize = 0x1e1;
 
 struct LinkSection {
     index: SectionIndex,
@@ -1744,6 +1687,8 @@ fn link_object(
         ("pl_read_file", Some(stubs.read_file)),
         ("pl_write_file", Some(stubs.write_file)),
         ("pl_file_exists", Some(stubs.file_exists)),
+        ("pl_env_get", Some(stubs.env_get)),
+        ("pl_raise", Some(stubs.raise)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -1768,17 +1713,20 @@ fn link_object(
 
     match target {
         Target::X86_64 => {
-            // call rel32 на позиции 10, next ip = +14.
-            let call_offset = ELF_TEXT_OFFSET as usize + 10;
-            let displacement = entry_address as i64 - (start_address as i64 + 14);
+            // rel32-поле вызова __pl_entry в _start.
+            let call_offset = ELF_TEXT_OFFSET as usize + X86_ENTRY_CALL_OFFSET;
+            let next_ip = start_address as i64 + X86_ENTRY_CALL_OFFSET as i64 + 4;
+            let displacement = entry_address as i64 - next_ip;
             let displacement = i32::try_from(displacement)
                 .map_err(|_| CodegenError::new("__pl_entry слишком далеко от _start"))?;
             output[call_offset..call_offset + 4].copy_from_slice(&displacement.to_le_bytes());
         }
         Target::Aarch64 => {
-            // bl imm26 на позиции 8; pc = адрес инструкции.
-            let call_offset = ELF_TEXT_OFFSET as usize + 8;
-            let delta = (entry_address as i64 - (start_address as i64 + 8)) >> 2;
+            // инструкция bl __pl_entry в _start; pc = адрес инструкции.
+            let call_offset = ELF_TEXT_OFFSET as usize + AARCH64_ENTRY_CALL_OFFSET;
+            let delta = (entry_address as i64
+                - (start_address as i64 + AARCH64_ENTRY_CALL_OFFSET as i64))
+                >> 2;
             if !(-(1i64 << 25)..(1i64 << 25)).contains(&delta) {
                 return Err(CodegenError::new("__pl_entry слишком далеко от _start"));
             }
@@ -3201,6 +3149,67 @@ mod tests {
         let _ = std::fs::remove_file(&text_path);
         assert_eq!(String::from_utf8_lossy(&output.stdout), "true\narm\n\n");
         assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_env_and_signals() {
+        let elf = compile_src(
+            "fn main() {\n\
+             \x20 println(len(os_env(\"PATH\")) > 0)\n\
+             \x20 println(os_env(\"PL_NO_SUCH_ENV_VAR_12345\"))\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n\n");
+        assert_eq!(output.status.code(), Some(0));
+
+        let elf = compile_src(
+            "fn main() {\n\
+             \x20 println(\"before\")\n\
+             \x20 os_raise(11)\n\
+             \x20 println(\"after\")\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("fatal signal"));
+        assert_eq!(output.status.code(), Some(139));
+    }
+
+    #[test]
+    fn runs_native_env_and_signals_aarch64_when_qemu_is_available() {
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let elf = compile_src_with(
+            "fn main() {\n\
+             \x20 println(len(os_env(\"PATH\")) > 0)\n\
+             \x20 os_raise(11)\n\
+             }",
+            Target::Aarch64,
+        );
+        let path = std::env::temp_dir().join(format!(
+            "pl_native_arm_env_{}_{}.elf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, &elf).expect("write elf");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let mut command = Command::new("qemu-aarch64-static");
+        command.arg(&path);
+        let output = run_command(command);
+        let _ = std::fs::remove_file(path);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("fatal signal"));
+        assert_eq!(output.status.code(), Some(139));
     }
 
     #[test]

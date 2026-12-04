@@ -1640,6 +1640,21 @@ impl Interpreter {
                     Err(error) => Err(RuntimeError::new(format!("tcp_read_opt: {error}"))),
                 }
             }
+            Builtin::OsEnv => {
+                expect_arity(name, &args, 1)?;
+                let name_value = expect_str(&args.remove(0), name)?;
+                Ok(Value::Str(std::env::var(name_value).unwrap_or_default()))
+            }
+            Builtin::OsRaise => {
+                expect_arity(name, &args, 1)?;
+                let Value::Int(signal) = args.remove(0) else {
+                    return Err(RuntimeError::new("`os_raise` ожидает Int"));
+                };
+                unsafe {
+                    libc::raise(signal as i32);
+                }
+                Ok(Value::Unit)
+            }
             Builtin::ReadFileBytes => {
                 expect_arity(name, &args, 1)?;
                 let path = expect_str(&args.remove(0), name)?;
@@ -3269,6 +3284,8 @@ enum Builtin {
     TcpReadOpt,
     ReadFileBytes,
     WriteFileBytes,
+    OsEnv,
+    OsRaise,
     ReadFile,
     WriteFile,
     FileExists,
@@ -3378,6 +3395,8 @@ impl Builtin {
             Builtin::TcpAcceptOpt => "tcp_accept_opt",
             Builtin::TcpReadOpt => "tcp_read_opt",
             Builtin::ReadFileBytes => "read_file_bytes",
+            Builtin::OsEnv => "os_env",
+            Builtin::OsRaise => "os_raise",
             Builtin::WriteFileBytes => "write_file_bytes",
             Builtin::ReadFile => "read_file",
             Builtin::WriteFile => "write_file",
@@ -3524,6 +3543,8 @@ impl Builtin {
                 2
             }
             Builtin::ReadFileBytes
+            | Builtin::OsEnv
+            | Builtin::OsRaise
             | Builtin::ReadFile
             | Builtin::FileExists
             | Builtin::BytesLen
@@ -3591,6 +3612,8 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("tcp_accept_opt", Builtin::TcpAcceptOpt),
     ("tcp_read_opt", Builtin::TcpReadOpt),
     ("read_file_bytes", Builtin::ReadFileBytes),
+    ("os_env", Builtin::OsEnv),
+    ("os_raise", Builtin::OsRaise),
     ("write_file_bytes", Builtin::WriteFileBytes),
     ("read_file", Builtin::ReadFile),
     ("write_file", Builtin::WriteFile),
@@ -4653,6 +4676,18 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
         assert!(error.message.contains("отменена"), "{error:?}");
         setter.join().expect("setter");
+    }
+
+    #[test]
+    fn runs_os_env() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 println(len(os_env(\"PATH\")) > 0)\n\
+             \x20 println(len(os_env(\"PL_NO_SUCH_ENV_VAR_12345\")))\n\
+             }",
+        )
+        .unwrap();
+        assert_eq!(output, "true\n0\n");
     }
 
     #[test]

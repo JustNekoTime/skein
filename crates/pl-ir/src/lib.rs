@@ -261,6 +261,13 @@ pub enum Inst {
         dst: Reg,
         path: Reg,
     },
+    EnvGet {
+        dst: Reg,
+        name: Reg,
+    },
+    Raise {
+        signal: Reg,
+    },
     IntToStrFmt {
         dst: Reg,
         src: Reg,
@@ -2618,6 +2625,34 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 self.emit(Inst::WriteFile { path, content });
                 Ok(Some(Value::unit()))
+            }
+            "os_raise" => {
+                expect(args, 1)?;
+                let signal = self.lower_expr(&args[0])?;
+                if signal.ty != Type::Int {
+                    return Err(LowerError::new(
+                        "os_raise ожидает Int-номер сигнала",
+                        args[0].span(),
+                    ));
+                }
+                let Some(signal) = signal.reg else {
+                    return Err(LowerError::new("сигнал без регистра", args[0].span()));
+                };
+                self.emit(Inst::Raise { signal });
+                Ok(Some(Value::unit()))
+            }
+            "os_env" => {
+                expect(args, 1)?;
+                let name = self.lower_expr(&args[0])?;
+                if name.ty != Type::Str {
+                    return Err(LowerError::new("os_env ожидает Str-имя", args[0].span()));
+                }
+                let Some(name) = name.reg else {
+                    return Err(LowerError::new("имя без регистра", args[0].span()));
+                };
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::EnvGet { dst, name });
+                Ok(Some(Value::scalar(Type::Str, dst)))
             }
             "file_exists" => {
                 expect(args, 1)?;

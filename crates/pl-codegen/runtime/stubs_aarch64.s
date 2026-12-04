@@ -9,6 +9,68 @@
 _start:
     ldr x0, [sp]
     add x1, sp, #8
+    add x3, x0, #1
+    add x2, x1, x3, lsl #3
+    movz x9, #0x0100, lsl #16
+    add x10, x9, #0x8000
+    str x2, [x10, #0x18]
+    mov x3, x2
+.env_scan_a:
+    ldr x4, [x3]
+    cbz x4, .env_scan_done_a
+    add x3, x3, #8
+    b .env_scan_a
+.env_scan_done_a:
+    add x3, x3, #8
+    str x3, [x10, #0x20]
+    movz x5, #0x0100, lsl #16
+    movk x5, #0x8040
+    msr tpidr_el0, x5
+    movz x9, #0x0100, lsl #16
+    add x10, x9, #0x8000
+    movz x11, #0x8100
+    movk x11, #0x0100, lsl #16
+    str x11, [x10, #0xa0]
+    str wzr, [x10, #0xa8]
+    mov x11, #16384
+    str x11, [x10, #0xb0]
+    mov x0, x10
+    add x0, x0, #0xa0
+    mov x1, #0
+    mov x8, #132
+    svc #0
+    adr x11, pl_signal_handler
+    str x11, [x10, #0x80]
+    mov x11, #0x08000000
+    str x11, [x10, #0x88]
+    str xzr, [x10, #0x90]
+    str xzr, [x10, #0x98]
+    mov x0, #4
+    add x1, x10, #0x80
+    mov x2, #0
+    mov x3, #8
+    mov x8, #134
+    svc #0
+    mov x0, #7
+    add x1, x10, #0x80
+    mov x2, #0
+    mov x3, #8
+    mov x8, #134
+    svc #0
+    mov x0, #8
+    add x1, x10, #0x80
+    mov x2, #0
+    mov x3, #8
+    mov x8, #134
+    svc #0
+    mov x0, #11
+    add x1, x10, #0x80
+    mov x2, #0
+    mov x3, #8
+    mov x8, #134
+    svc #0
+    ldr x0, [sp]
+    add x1, sp, #8
     bl __pl_entry
     mov x8, #93
     svc #0
@@ -1652,3 +1714,115 @@ pl_file_exists:
 .balign 4
 .fs_write_msg:
     .ascii "write_file: cannot write file"
+
+
+# pl_env_get(Str* name) -> Str*; пустая строка, если переменной нет.
+.balign 4
+.global pl_env_get
+pl_env_get:
+    mov x2, x0
+    ldr x1, [x2]
+    add x2, x2, #8
+    movz x9, #0x0100, lsl #16
+    add x10, x9, #0x8000
+    ldr x3, [x10, #0x18]
+.env_next_a:
+    ldr x4, [x3]
+    cbz x4, .env_missing_a
+    mov x5, #0
+.env_name_len_a:
+    ldrb w6, [x4, x5]
+    cbz w6, .env_next_entry_a
+    cmp w6, #61
+    b.eq .env_name_done_a
+    add x5, x5, #1
+    b .env_name_len_a
+.env_name_done_a:
+    cmp x5, x1
+    b.ne .env_next_entry_a
+    mov x6, #0
+.env_cmp_a:
+    cmp x6, x1
+    b.hs .env_found_a
+    ldrb w7, [x2, x6]
+    ldrb w8, [x4, x6]
+    cmp w7, w8
+    b.ne .env_next_entry_a
+    add x6, x6, #1
+    b .env_cmp_a
+.env_next_entry_a:
+    add x3, x3, #8
+    b .env_next_a
+.env_found_a:
+    add x7, x4, x5
+    add x7, x7, #1
+    mov x8, #0
+.env_value_len_a:
+    ldrb w9, [x7, x8]
+    cbz w9, .env_value_done_a
+    add x8, x8, #1
+    b .env_value_len_a
+.env_value_done_a:
+    add x11, x8, #8
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x12, x10, x11
+    ldr x13, [x9, #8]
+    cmp x12, x13
+    b.hi .env_oom_a
+    str x12, [x9]
+    str x8, [x10]
+    add x9, x10, #8
+    mov x11, #0
+.env_copy_a:
+    cmp x11, x8
+    b.hs .env_done_a
+    ldrb w12, [x7, x11]
+    strb w12, [x9, x11]
+    add x11, x11, #1
+    b .env_copy_a
+.env_done_a:
+    mov x0, x10
+    ret
+.env_missing_a:
+    adr x0, .env_empty_a
+    ret
+.env_oom_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+.balign 8
+.env_empty_a:
+    .quad 0
+
+
+# pl_signal_handler(sig): сообщение в stderr и exit(128+sig).
+.balign 4
+pl_signal_handler:
+    mov x19, x0
+    adr x1, .signal_msg_a
+    mov x2, #13
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    add x0, x19, #128
+    mov x8, #93
+    svc #0
+.balign 4
+.signal_msg_a:
+    .ascii "fatal signal\n"
+
+# pl_raise(i64 sig).
+.balign 4
+.global pl_raise
+pl_raise:
+    mov x19, x0
+    mov x8, #172
+    svc #0
+    mov w0, w0
+    mov w1, w19
+    mov x8, #129
+    svc #0
+    ret

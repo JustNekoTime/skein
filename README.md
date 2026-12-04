@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f.8 (modules, cancellable TCP/epoll, DWARF, native Float/Char/Bytes/fs/nested ADT/interpolation/format specs); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f.9 (modules, cancellable TCP/epoll, DWARF, native Float/Char/Bytes/fs/env/TLS/signals/interpolation/format specs); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -63,8 +63,7 @@ M10 добавляет module visibility для функций, типов, ти
 (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
 с UTF-8 и Str-интерполяцию
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 239 тестов; native async/stdlib, постоянный epoll reactor-loop и
-envp/TLS остаются в M10f.
+проверяет типы; `--no-check` отключает это. 242 теста; native async/stdlib и постоянный epoll reactor-loop остаются в M10f.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -73,7 +72,7 @@ envp/TLS остаются в M10f.
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — M10f: native async/stdlib, постоянный epoll reactor-loop, envp/TLS и полная SLG.
+Дальше — M10f: native async/stdlib, постоянный epoll reactor-loop и полная SLG.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -281,13 +280,14 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   `.text/.data/.bss/.runtime/.heap/.symtab/.strtab/.shstrtab` уже есть.
 - ARM64 поддержан для всего текущего нативного подмножества (проверяется
   через qemu-aarch64).
-- DWARF/line info уже есть; envp/auxv, TLS и сигналы ещё не сделаны.
+- DWARF/line info, envp/auxv, статический TLS и фатальные обработчики сигналов уже есть.
 - Аллокатор — bump-only на 16 MiB без освобождения; `Drop`/free появятся
   вместе с полноценным runtime.
-- Рантайм — `_start`, `write`, `exit`, печать, heap, argv и `panic`;
-  unwinding нет, panic-backtrace через shadow stack добавлен в M9.
-- Целевые платформы — Linux x86-64 и ARM64; системный ABI-слой
-  (envp/auxv, TLS, сигналы) позже.
+- Рантайм — `_start`, `write`, `exit`, печать, heap, argv/envp/auxv,
+  TLS, сигналы и `panic`; unwinding нет, panic-backtrace через shadow
+  stack добавлен в M9.
+- Целевые платформы — Linux x86-64 и ARM64; envp/auxv, TLS и
+  фатальные сигналы добавлены в M10f.9.
 - `pl run` по-прежнему использует интерпретатор, `pl build` — нативный путь.
 
 ## Ограничения M5
@@ -366,8 +366,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   используется в blocking-вариантах, постоянного reactor-loop нет.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
-- Native async/stdlib/logic, envp/TLS/сигналы, blocking pool и полная
-  SLG остаются в M10f.
+- Native async/stdlib/logic, blocking pool и полная SLG остаются в M10f.
 
 ## Структура
 
@@ -466,7 +465,6 @@ crates/pl-parser/tests/
 - [x] M4c.2b: ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] M4: acceptance достигнут на x86-64 и ARM64.
 - [x] M4-polish/DWARF: line info для native (M10c).
-- [ ] M4-polish: envp/auxv, TLS, сигналы.
 - [x] M5: логика с cut, typed solutions и таблизацией.
 - [x] M6a: `spawn`/`await`, `async fn`, пул воркеров, `--threads N`, sleep.
 - [x] M6b: `Chan[T]`/`send`/`recv` между задачами.
@@ -490,4 +488,5 @@ crates/pl-parser/tests/
 - [x] M10f.6: native Bytes, печать/интерполяция и контейнеры.
 - [x] M10f.7: native fs (`read_file*`/`write_file*`/`file_exists`).
 - [x] M10f.8: epoll-wait и отмена blocking TCP.
-- [ ] M10f: native async/stdlib/logic, envp/TLS/сигналы, blocking pool, SLG.
+- [x] M10f.9: envp/auxv, статический TLS и фатальные сигналы.
+- [ ] M10f: native async/stdlib/logic, blocking pool, SLG.

@@ -10,10 +10,72 @@
 .set TRACE_DEPTH, 0x01000010
 .set TRACE_STACK, 0x01000018
 .set TRACE_MAX, 4096
+.set ENVP, 0x01008018
+.set AUXV, 0x01008020
+.set TLS_BASE, 0x01008040
+.set SIGACTION, 0x01008080
+.set ALTSTACK, 0x010080a0
+.set ALTSTACK_MEM, 0x01008100
+.set ALTSTACK_SIZE, 16384
 
 # _start: передаёт argc/argv в __pl_entry; rel32 патчится линкером.
 .global _start
 _start:
+    mov rdi, [rsp]       # argc
+    lea rsi, [rsp+8]     # argv
+    lea rax, [rsi+rdi*8+8]
+    mov qword ptr [ENVP], rax
+    mov rcx, rax
+.env_scan:
+    mov rdx, [rcx]
+    test rdx, rdx
+    jz .env_scan_done
+    add rcx, 8
+    jmp .env_scan
+.env_scan_done:
+    add rcx, 8
+    mov qword ptr [AUXV], rcx
+    mov eax, 158         # arch_prctl
+    mov edi, 0x1002      # ARCH_SET_FS
+    lea rsi, [TLS_BASE]
+    syscall
+    mov qword ptr [ALTSTACK], ALTSTACK_MEM
+    mov qword ptr [ALTSTACK+8], 0
+    mov qword ptr [ALTSTACK+16], ALTSTACK_SIZE
+    mov eax, 131         # sigaltstack
+    lea rdi, [ALTSTACK]
+    xor esi, esi
+    syscall
+    lea rax, [rip + pl_signal_handler]
+    mov qword ptr [SIGACTION], rax
+    lea rax, [rip + pl_signal_restorer]
+    mov qword ptr [SIGACTION+8], 0x0c000000
+    mov qword ptr [SIGACTION+16], rax
+    mov qword ptr [SIGACTION+24], 0
+    mov edi, 4           # SIGILL
+    lea rsi, [SIGACTION]
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 13
+    syscall
+    mov edi, 7           # SIGBUS
+    lea rsi, [SIGACTION]
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 13
+    syscall
+    mov edi, 8           # SIGFPE
+    lea rsi, [SIGACTION]
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 13
+    syscall
+    mov edi, 11          # SIGSEGV
+    lea rsi, [SIGACTION]
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 13
+    syscall
     mov rdi, [rsp]       # argc
     lea rsi, [rsp+8]     # argv
     call __pl_entry
@@ -880,7 +942,7 @@ pl_bytes_get:
     ret
 .bytes_get_err:
     lea rsi, [rip + .bytes_get_msg]
-    mov edx, .bytes_get_msg_len
+    mov edx, offset .bytes_get_msg_len
     mov edi, 2
     mov eax, 1
     syscall
@@ -925,7 +987,7 @@ pl_bytes_slice:
     ret
 .bytes_slice_err:
     lea rsi, [rip + .bytes_slice_msg]
-    mov edx, .bytes_slice_msg_len
+    mov edx, offset .bytes_slice_msg_len
     mov edi, 2
     mov eax, 1
     syscall
@@ -974,7 +1036,7 @@ pl_bytes_patch:
     ret
 .bytes_patch_err:
     lea rsi, [rip + .bytes_patch_msg]
-    mov edx, .bytes_patch_msg_len
+    mov edx, offset .bytes_patch_msg_len
     mov edi, 2
     mov eax, 1
     syscall
@@ -1092,7 +1154,7 @@ pl_bytes_to_str:
     ret
 .bytes_utf8_bad:
     lea rsi, [rip + .bytes_utf8_msg]
-    mov edx, .bytes_utf8_msg_len
+    mov edx, offset .bytes_utf8_msg_len
     mov edi, 2
     mov eax, 1
     syscall
@@ -1371,7 +1433,7 @@ pl_read_file:
     ret
 .read_file_err:
     lea rsi, [rip + .read_file_msg]
-    mov edx, .read_file_msg_len
+    mov edx, offset .read_file_msg_len
     mov edi, 2
     mov eax, 1
     syscall
@@ -1439,7 +1501,7 @@ pl_write_file:
     ret
 .write_file_err:
     lea rsi, [rip + .write_file_msg]
-    mov edx, .write_file_msg_len
+    mov edx, offset .write_file_msg_len
     mov edi, 2
     mov eax, 1
     syscall
@@ -1486,3 +1548,110 @@ pl_file_exists:
     mov edi, 1
     mov eax, 60
     syscall
+
+
+# pl_env_get(Str* name) -> Str*; пустая строка, если переменной нет.
+.p2align 4
+.global pl_env_get
+pl_env_get:
+    lea r8, [rdi+8]
+    mov r9, [rdi]
+    mov r10, qword ptr [ENVP]
+.env_next:
+    mov r11, [r10]
+    test r11, r11
+    jz .env_missing
+    xor ecx, ecx
+.env_name_len:
+    movzx eax, byte ptr [r11+rcx]
+    test al, al
+    jz .env_next_entry
+    cmp al, '='
+    je .env_name_done
+    inc rcx
+    jmp .env_name_len
+.env_name_done:
+    cmp rcx, r9
+    jne .env_next_entry
+    xor edx, edx
+.env_cmp:
+    cmp rdx, r9
+    jae .env_found
+    mov al, [r8+rdx]
+    cmp al, [r11+rdx]
+    jne .env_next_entry
+    inc rdx
+    jmp .env_cmp
+.env_next_entry:
+    add r10, 8
+    jmp .env_next
+.env_found:
+    lea rdi, [r11+rcx+1]
+    xor ecx, ecx
+.env_value_len:
+    cmp byte ptr [rdi+rcx], 0
+    je .env_value_done
+    inc rcx
+    jmp .env_value_len
+.env_value_done:
+    mov r9, rcx
+    mov r10, rdi
+    mov r11, r9
+    add r11, 8
+    add r11, 15
+    and r11, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r11
+    cmp rcx, qword ptr [HEAP_END]
+    ja .env_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r9
+    lea rdi, [rax+8]
+    mov rsi, r10
+    mov rcx, r9
+    rep movsb
+    ret
+.env_missing:
+    lea rax, [rip + .env_empty]
+    ret
+.env_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall
+.env_empty:
+    .quad 0
+
+
+# pl_signal_handler(sig): сообщение в stderr и exit(128+sig).
+.p2align 4
+pl_signal_handler:
+    mov r12, rdi
+    lea rsi, [rip + .signal_msg]
+    mov edx, offset .signal_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    lea edi, [r12+128]
+    mov eax, 60
+    syscall
+pl_signal_restorer:
+    mov edi, 1
+    mov eax, 60
+    syscall
+.signal_msg:
+    .ascii "fatal signal\n"
+.set .signal_msg_len, . - .signal_msg
+
+# pl_raise(i64 sig).
+.p2align 4
+.global pl_raise
+pl_raise:
+    mov r8, rdi
+    mov eax, 39
+    syscall
+    mov edi, eax
+    mov esi, r8d
+    mov eax, 62
+    syscall
+    ret

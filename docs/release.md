@@ -67,6 +67,7 @@ cargo build --release -p pl-cli
 - `pl run` работает через интерпретатор; `pl build` — нативный путь.
 - Native-интерполяция поддерживает Int-format specs, но не Float-format specs.
 - `cancel` прерывает blocking TCP через epoll-wait, но не fs.
+- envp/auxv/TLS и фатальные сигналы есть; auxv/TLS не выведены в stdlib.
 - TCP: есть nonblocking-примитивы, cooperative cancel, epoll-wait
   и отмена blocking TCP; постоянного reactor-loop нет.
 - stdlib реализован встроенными функциями, без пакетов/namespace.

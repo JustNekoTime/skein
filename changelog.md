@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **00:39–00:51 — envp/auxv, TLS и сигналы.** `_start` сохраняет
+  ENVP/AUXV, ставит статический TLS и sigaltstack, вешает обработчики
+  SIGILL/SIGBUS/SIGFPE/SIGSEGV; builtins `os_env`/`os_raise`;
+  `gen_offsets.py` генерирует `offsets.rs` (символы + rel32/bl
+  `__pl_entry`) вместо ручных констант. Зачем: окружение, TLS и
+  диагностируемые фатальные сигналы. Дало: `os_env("PATH")`,
+  `os_raise(11)` → `fatal signal`, exit 139 на x86-64/ARM64.
 - **00:34–00:39 — native fs и epoll-отмена TCP.** native
   `read_file`/`read_file_bytes`/`write_file`/`write_file_bytes`/
   `file_exists` на open/openat, lseek, read/write; epoll-wait для
@@ -71,7 +78,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–00:39 — проверка.** 239 тестов, clippy чист, все примеры,
+- **23:35–00:51 — проверка.** 242 теста, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

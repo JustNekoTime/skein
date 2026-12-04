@@ -1413,6 +1413,7 @@ impl Checker {
                 vec![Type::Adt("TcpStream".into(), Vec::new())],
                 Type::Adt("Option".into(), vec![Type::Str]),
             ),
+            ("os_env", vec![Type::Str], Type::Str),
         ] {
             self.install_poly(name, 0, |_, _| {
                 Type::Function(params.clone(), Box::new(ret.clone()))
@@ -1597,6 +1598,8 @@ impl Checker {
             ("read_file", vec![Type::Str], Type::Str),
             ("write_file", vec![Type::Str, Type::Str], Type::Unit),
             ("file_exists", vec![Type::Str], Type::Bool),
+            ("os_env", vec![Type::Str], Type::Str),
+            ("os_raise", vec![i64_ty()], Type::Unit),
             ("bytes_len", vec![shared(Type::Bytes)], i64_ty()),
             ("bytes_get", vec![shared(Type::Bytes), i64_ty()], i64_ty()),
             (
