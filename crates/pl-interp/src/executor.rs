@@ -1,44 +1,73 @@
-//! M6: минимальный пул воркеров для spawn/await.
+//! M6-polish: work-stealing пул воркеров.
 //!
-//! Это не work-stealing: задания берутся из общего канала. Поведение
-//! параллельное, `--threads N` ограничивает число воркеров.
+//! У каждого воркера своя deque; при пустой очереди он сначала берёт
+//! задания из injector, затем крадёт из очередей соседей. Задачи — это
+//! обычные OS-thread jobs, а не stackless-корутины, поэтому миграция
+//! происходит между задачами, а не внутри await.
 
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
+struct Worker {
+    queue: Arc<Mutex<VecDeque<Job>>>,
+    handle: Option<JoinHandle<()>>,
+}
+
 pub struct Executor {
-    sender: Mutex<Option<Sender<Job>>>,
-    workers: Mutex<Vec<JoinHandle<()>>>,
+    workers: Vec<Worker>,
+    injector: Arc<Mutex<VecDeque<Job>>>,
+    shutdown: Arc<AtomicBool>,
+    next: AtomicUsize,
 }
 
 impl Executor {
     pub fn new(threads: usize) -> Self {
         let threads = threads.max(1);
-        let (sender, receiver) = mpsc::channel::<Job>();
-        let receiver = Arc::new(Mutex::new(receiver));
+        let injector = Arc::new(Mutex::new(VecDeque::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let queues: Vec<Arc<Mutex<VecDeque<Job>>>> = (0..threads)
+            .map(|_| Arc::new(Mutex::new(VecDeque::new())))
+            .collect();
+
         let mut workers = Vec::new();
-        for _ in 0..threads {
-            let receiver = receiver.clone();
-            workers.push(thread::spawn(move || {
+        for id in 0..threads {
+            let queue = queues[id].clone();
+            let worker_queue = queue.clone();
+            let injector = injector.clone();
+            let shutdown = shutdown.clone();
+            let all = queues.clone();
+            let handle = thread::spawn(move || {
                 loop {
-                    let job = {
-                        let guard = receiver.lock().expect("executor receiver");
-                        guard.recv()
-                    };
-                    let Ok(job) = job else {
+                    if shutdown.load(Ordering::Relaxed) {
                         break;
-                    };
-                    let _ = catch_unwind(AssertUnwindSafe(job));
+                    }
+                    let job = pop_job(id, &worker_queue, &all, &injector);
+                    if let Some(job) = job {
+                        let _ = catch_unwind(AssertUnwindSafe(job));
+                        continue;
+                    }
+                    thread::yield_now();
+                    thread::sleep(Duration::from_micros(50));
                 }
-            }));
+            });
+            workers.push(Worker {
+                queue,
+                handle: Some(handle),
+            });
         }
+
         Self {
-            sender: Mutex::new(Some(sender)),
-            workers: Mutex::new(workers),
+            workers,
+            injector,
+            shutdown,
+            next: AtomicUsize::new(0),
         }
     }
 
@@ -48,29 +77,59 @@ impl Executor {
         T: Send + 'static,
     {
         let (sender, receiver) = mpsc::channel();
-        let task = Box::new(move || {
+        let task: Job = Box::new(move || {
             let result = catch_unwind(AssertUnwindSafe(job))
                 .map_err(|_| "задача запаниковала".to_string())
                 .and_then(|result| result);
             let _ = sender.send(result);
         });
-        if let Some(sender) = self.sender.lock().expect("executor sender").as_ref() {
-            let _ = sender.send(task);
+
+        if self.workers.is_empty() {
+            self.injector.lock().expect("injector").push_back(task);
+        } else {
+            let index = self.next.fetch_add(1, Ordering::Relaxed) % self.workers.len();
+            self.workers[index]
+                .queue
+                .lock()
+                .expect("worker queue")
+                .push_back(task);
         }
+
         TaskHandle {
             receiver: Mutex::new(Some(receiver)),
         }
     }
 }
 
+fn pop_job(
+    id: usize,
+    local: &Arc<Mutex<VecDeque<Job>>>,
+    all: &[Arc<Mutex<VecDeque<Job>>>],
+    injector: &Arc<Mutex<VecDeque<Job>>>,
+) -> Option<Job> {
+    if let Some(job) = local.lock().ok()?.pop_back() {
+        return Some(job);
+    }
+    if let Some(job) = injector.lock().ok()?.pop_front() {
+        return Some(job);
+    }
+    for offset in 1..all.len() {
+        let other = (id + offset) % all.len();
+        if let Ok(mut queue) = all[other].lock() {
+            if let Some(job) = queue.pop_front() {
+                return Some(job);
+            }
+        }
+    }
+    None
+}
+
 impl Drop for Executor {
     fn drop(&mut self) {
-        if let Ok(mut sender) = self.sender.lock() {
-            sender.take();
-        }
-        if let Ok(mut workers) = self.workers.lock() {
-            for worker in workers.drain(..) {
-                let _ = worker.join();
+        self.shutdown.store(true, Ordering::Relaxed);
+        for worker in &mut self.workers {
+            if let Some(handle) = worker.handle.take() {
+                let _ = handle.join();
             }
         }
     }

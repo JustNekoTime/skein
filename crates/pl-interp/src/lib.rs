@@ -9,9 +9,11 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 mod executor;
@@ -1260,6 +1262,209 @@ impl Interpreter {
                     .map_err(|_| RuntimeError::new("канал закрыт"))?;
                 value.into_value()
             }
+            Builtin::Mutex => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let value = SendValue::from_value(&value)?;
+                Ok(Value::Mutex(Arc::new(Mutex::new(value))))
+            }
+            Builtin::MutexGet => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::Mutex(mutex) = value else {
+                    return Err(RuntimeError::new("`mutex_get` ожидает Mutex"));
+                };
+                let guard = mutex
+                    .lock()
+                    .map_err(|_| RuntimeError::new("mutex заблокирован"))?;
+                guard.clone().into_value()
+            }
+            Builtin::MutexSet => {
+                expect_arity(name, &args, 2)?;
+                let mutex = args.remove(0);
+                let value = args.remove(0);
+                let Value::Mutex(mutex) = mutex else {
+                    return Err(RuntimeError::new("`mutex_set` ожидает Mutex"));
+                };
+                let value = SendValue::from_value(&value)?;
+                let mut guard = mutex
+                    .lock()
+                    .map_err(|_| RuntimeError::new("mutex заблокирован"))?;
+                *guard = value;
+                Ok(Value::Unit)
+            }
+            Builtin::MutexUpdate => {
+                expect_arity(name, &args, 2)?;
+                let mutex = args.remove(0);
+                let function = args.remove(0);
+                let Value::Mutex(mutex) = mutex else {
+                    return Err(RuntimeError::new("`mutex_update` ожидает Mutex"));
+                };
+                let mut guard = mutex
+                    .lock()
+                    .map_err(|_| RuntimeError::new("mutex заблокирован"))?;
+                let current = guard.clone().into_value()?;
+                let updated = self.call_value(function, vec![current])?;
+                *guard = SendValue::from_value(&updated)?;
+                Ok(Value::Unit)
+            }
+            Builtin::RwLock => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let value = SendValue::from_value(&value)?;
+                Ok(Value::RwLock(Arc::new(RwLock::new(value))))
+            }
+            Builtin::RwRead => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::RwLock(lock) = value else {
+                    return Err(RuntimeError::new("`rw_read` ожидает RwLock"));
+                };
+                let guard = lock
+                    .read()
+                    .map_err(|_| RuntimeError::new("rwlock заблокирован"))?;
+                guard.clone().into_value()
+            }
+            Builtin::RwWrite => {
+                expect_arity(name, &args, 2)?;
+                let lock = args.remove(0);
+                let value = args.remove(0);
+                let Value::RwLock(lock) = lock else {
+                    return Err(RuntimeError::new("`rw_write` ожидает RwLock"));
+                };
+                let value = SendValue::from_value(&value)?;
+                let mut guard = lock
+                    .write()
+                    .map_err(|_| RuntimeError::new("rwlock заблокирован"))?;
+                *guard = value;
+                Ok(Value::Unit)
+            }
+            Builtin::Shared => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let value = SendValue::from_value(&value)?;
+                Ok(Value::Shared(Arc::new(value)))
+            }
+            Builtin::SharedGet => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::Shared(shared) = value else {
+                    return Err(RuntimeError::new("`shared_get` ожидает Shared"));
+                };
+                shared.as_ref().clone().into_value()
+            }
+            Builtin::TcpListen => {
+                expect_arity(name, &args, 1)?;
+                let addr = args.remove(0);
+                let Value::Str(addr) = addr else {
+                    return Err(RuntimeError::new("`tcp_listen` ожидает Str"));
+                };
+                let listener = TcpListener::bind(&addr)
+                    .map_err(|error| RuntimeError::new(format!("tcp_listen: {error}")))?;
+                Ok(Value::TcpListener(Arc::new(listener)))
+            }
+            Builtin::TcpAccept => {
+                expect_arity(name, &args, 1)?;
+                let listener = args.remove(0);
+                let Value::TcpListener(listener) = listener else {
+                    return Err(RuntimeError::new("`tcp_accept` ожидает TcpListener"));
+                };
+                let (stream, _) = listener
+                    .accept()
+                    .map_err(|error| RuntimeError::new(format!("tcp_accept: {error}")))?;
+                Ok(Value::TcpStream(Arc::new(Mutex::new(stream))))
+            }
+            Builtin::TcpRead => {
+                expect_arity(name, &args, 1)?;
+                let stream = args.remove(0);
+                let Value::TcpStream(stream) = stream else {
+                    return Err(RuntimeError::new("`tcp_read` ожидает TcpStream"));
+                };
+                let mut buffer = [0u8; 4096];
+                let mut guard = stream
+                    .lock()
+                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                let read = guard
+                    .read(&mut buffer)
+                    .map_err(|error| RuntimeError::new(format!("tcp_read: {error}")))?;
+                Ok(Value::Str(
+                    String::from_utf8_lossy(&buffer[..read]).into_owned(),
+                ))
+            }
+            Builtin::TcpReadLine => {
+                expect_arity(name, &args, 1)?;
+                let stream = args.remove(0);
+                let Value::TcpStream(stream) = stream else {
+                    return Err(RuntimeError::new("`tcp_read_line` ожидает TcpStream"));
+                };
+                let mut guard = stream
+                    .lock()
+                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                let mut line = Vec::new();
+                let mut byte = [0u8; 1];
+                loop {
+                    let read = guard
+                        .read(&mut byte)
+                        .map_err(|error| RuntimeError::new(format!("tcp_read_line: {error}")))?;
+                    if read == 0 {
+                        break;
+                    }
+                    line.push(byte[0]);
+                    if byte[0] == b'\n' {
+                        break;
+                    }
+                }
+                Ok(Value::Str(String::from_utf8_lossy(&line).into_owned()))
+            }
+            Builtin::TcpWrite => {
+                expect_arity(name, &args, 2)?;
+                let stream = args.remove(0);
+                let data = args.remove(0);
+                let Value::Str(data) = data else {
+                    return Err(RuntimeError::new("`tcp_write` ожидает Str"));
+                };
+                let Value::TcpStream(stream) = stream else {
+                    return Err(RuntimeError::new("`tcp_write` ожидает TcpStream"));
+                };
+                let mut guard = stream
+                    .lock()
+                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                guard
+                    .write_all(data.as_bytes())
+                    .map_err(|error| RuntimeError::new(format!("tcp_write: {error}")))?;
+                guard
+                    .flush()
+                    .map_err(|error| RuntimeError::new(format!("tcp_write: {error}")))?;
+                Ok(Value::Unit)
+            }
+            Builtin::TcpLocalAddr => {
+                expect_arity(name, &args, 1)?;
+                let listener = args.remove(0);
+                let Value::TcpListener(listener) = listener else {
+                    return Err(RuntimeError::new("`tcp_local_addr` ожидает TcpListener"));
+                };
+                let addr = listener
+                    .local_addr()
+                    .map_err(|error| RuntimeError::new(format!("tcp_local_addr: {error}")))?;
+                Ok(Value::Str(addr.to_string()))
+            }
+            Builtin::TcpClose => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                match value {
+                    Value::TcpListener(_) => Ok(Value::Unit),
+                    Value::TcpStream(stream) => {
+                        let guard = stream
+                            .lock()
+                            .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                        let _ = guard.shutdown(std::net::Shutdown::Both);
+                        Ok(Value::Unit)
+                    }
+                    other => Err(RuntimeError::new(format!(
+                        "`tcp_close` ожидает TcpListener или TcpStream, получено {other}"
+                    ))),
+                }
+            }
             Builtin::Sleep => {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
@@ -2222,6 +2427,11 @@ enum Value {
     Variant(String, Vec<Value>),
     Task(Rc<TaskState>),
     Chan(Arc<ChanShared>),
+    Mutex(Arc<Mutex<SendValue>>),
+    RwLock(Arc<RwLock<SendValue>>),
+    Shared(Arc<SendValue>),
+    TcpListener(Arc<TcpListener>),
+    TcpStream(Arc<Mutex<TcpStream>>),
 }
 
 struct ChanShared {
@@ -2258,6 +2468,11 @@ enum SendValue {
     Record(Vec<(String, SendValue)>),
     Variant(String, Vec<SendValue>),
     Chan(Arc<ChanShared>),
+    Mutex(Arc<Mutex<SendValue>>),
+    RwLock(Arc<RwLock<SendValue>>),
+    Shared(Arc<SendValue>),
+    TcpListener(Arc<TcpListener>),
+    TcpStream(Arc<Mutex<TcpStream>>),
 }
 
 impl SendValue {
@@ -2307,6 +2522,11 @@ impl SendValue {
                     .collect::<Result<Vec<_>, _>>()?,
             ),
             Value::Chan(chan) => SendValue::Chan(chan.clone()),
+            Value::Mutex(mutex) => SendValue::Mutex(mutex.clone()),
+            Value::RwLock(lock) => SendValue::RwLock(lock.clone()),
+            Value::Shared(shared) => SendValue::Shared(shared.clone()),
+            Value::TcpListener(listener) => SendValue::TcpListener(listener.clone()),
+            Value::TcpStream(stream) => SendValue::TcpStream(stream.clone()),
             other => {
                 return Err(RuntimeError::new(format!(
                     "значение {} нельзя передать в задачу (не Send)",
@@ -2362,6 +2582,11 @@ impl SendValue {
                     .collect::<Result<Vec<_>, _>>()?,
             ),
             SendValue::Chan(chan) => Value::Chan(chan),
+            SendValue::Mutex(mutex) => Value::Mutex(mutex),
+            SendValue::RwLock(lock) => Value::RwLock(lock),
+            SendValue::Shared(shared) => Value::Shared(shared),
+            SendValue::TcpListener(listener) => Value::TcpListener(listener),
+            SendValue::TcpStream(stream) => Value::TcpStream(stream),
         })
     }
 }
@@ -2389,6 +2614,11 @@ impl Value {
             Value::Variant(_, _) => "Variant",
             Value::Task(_) => "Task",
             Value::Chan(_) => "Chan",
+            Value::Mutex(_) => "Mutex",
+            Value::RwLock(_) => "RwLock",
+            Value::Shared(_) => "Shared",
+            Value::TcpListener(_) => "TcpListener",
+            Value::TcpStream(_) => "TcpStream",
         }
     }
 }
@@ -2479,6 +2709,11 @@ impl fmt::Display for Value {
             }
             Value::Task(_) => write!(f, "<task>"),
             Value::Chan(_) => write!(f, "<chan>"),
+            Value::Mutex(_) => write!(f, "<mutex>"),
+            Value::RwLock(_) => write!(f, "<rwlock>"),
+            Value::Shared(_) => write!(f, "<shared>"),
+            Value::TcpListener(_) => write!(f, "<tcp-listener>"),
+            Value::TcpStream(_) => write!(f, "<tcp-stream>"),
         }
     }
 }
@@ -2542,6 +2777,22 @@ enum Builtin {
     Chan,
     Send,
     Recv,
+    Mutex,
+    MutexGet,
+    MutexSet,
+    MutexUpdate,
+    RwLock,
+    RwRead,
+    RwWrite,
+    Shared,
+    SharedGet,
+    TcpListen,
+    TcpAccept,
+    TcpRead,
+    TcpReadLine,
+    TcpWrite,
+    TcpLocalAddr,
+    TcpClose,
     Map,
     Where,
     Fold,
@@ -2598,6 +2849,22 @@ impl Builtin {
             Builtin::Chan => "chan",
             Builtin::Send => "send",
             Builtin::Recv => "recv",
+            Builtin::Mutex => "mutex",
+            Builtin::MutexGet => "mutex_get",
+            Builtin::MutexSet => "mutex_set",
+            Builtin::MutexUpdate => "mutex_update",
+            Builtin::RwLock => "rwlock",
+            Builtin::RwRead => "rw_read",
+            Builtin::RwWrite => "rw_write",
+            Builtin::Shared => "shared",
+            Builtin::SharedGet => "shared_get",
+            Builtin::TcpListen => "tcp_listen",
+            Builtin::TcpAccept => "tcp_accept",
+            Builtin::TcpRead => "tcp_read",
+            Builtin::TcpReadLine => "tcp_read_line",
+            Builtin::TcpWrite => "tcp_write",
+            Builtin::TcpLocalAddr => "tcp_local_addr",
+            Builtin::TcpClose => "tcp_close",
             Builtin::Map => "map",
             Builtin::Where => "where",
             Builtin::Fold => "fold",
@@ -2697,6 +2964,16 @@ impl Builtin {
             Builtin::Chan => 0,
             Builtin::Send => 2,
             Builtin::Recv => 1,
+            Builtin::Mutex | Builtin::RwLock | Builtin::Shared => 1,
+            Builtin::MutexGet | Builtin::RwRead | Builtin::SharedGet => 1,
+            Builtin::MutexSet | Builtin::MutexUpdate | Builtin::RwWrite => 2,
+            Builtin::TcpListen
+            | Builtin::TcpAccept
+            | Builtin::TcpRead
+            | Builtin::TcpReadLine
+            | Builtin::TcpLocalAddr
+            | Builtin::TcpClose => 1,
+            Builtin::TcpWrite => 2,
         }
     }
 }
@@ -2710,6 +2987,22 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("chan", Builtin::Chan),
     ("send", Builtin::Send),
     ("recv", Builtin::Recv),
+    ("mutex", Builtin::Mutex),
+    ("mutex_get", Builtin::MutexGet),
+    ("mutex_set", Builtin::MutexSet),
+    ("mutex_update", Builtin::MutexUpdate),
+    ("rwlock", Builtin::RwLock),
+    ("rw_read", Builtin::RwRead),
+    ("rw_write", Builtin::RwWrite),
+    ("shared", Builtin::Shared),
+    ("shared_get", Builtin::SharedGet),
+    ("tcp_listen", Builtin::TcpListen),
+    ("tcp_accept", Builtin::TcpAccept),
+    ("tcp_read", Builtin::TcpRead),
+    ("tcp_read_line", Builtin::TcpReadLine),
+    ("tcp_write", Builtin::TcpWrite),
+    ("tcp_local_addr", Builtin::TcpLocalAddr),
+    ("tcp_close", Builtin::TcpClose),
     ("map", Builtin::Map),
     ("where", Builtin::Where),
     ("filter", Builtin::Where),
@@ -3072,6 +3365,11 @@ fn runtime_type_key(value: &Value, variant_to_adt: &HashMap<String, String>) -> 
             .unwrap_or_else(|| name.clone()),
         Value::Task(_) => "Task".into(),
         Value::Chan(_) => "Chan".into(),
+        Value::Mutex(_) => "Mutex".into(),
+        Value::RwLock(_) => "RwLock".into(),
+        Value::Shared(_) => "Shared".into(),
+        Value::TcpListener(_) => "TcpListener".into(),
+        Value::TcpStream(_) => "TcpStream".into(),
     }
 }
 
@@ -3353,6 +3651,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "107\n42\n");
+    }
+
+    #[test]
+    fn runs_tcp_echo_server() {
+        use std::io::{Read, Write};
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe port");
+        let port = probe.local_addr().expect("local addr").port();
+        drop(probe);
+        let source = format!(
+            "fn main() {{\n\
+             \x20 let listener = tcp_listen(\"127.0.0.1:{port}\")\n\
+             \x20 let client = tcp_accept(listener)\n\
+             \x20 let line = tcp_read_line(client)\n\
+             \x20 tcp_write(client, line)\n\
+             \x20 tcp_close(client)\n\
+             \x20 tcp_close(listener)\n\
+             \x20 }}"
+        );
+        let server = std::thread::spawn(move || run_src(&source).map_err(|error| error.message));
+        let mut stream = None;
+        for _ in 0..100 {
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(connected) => {
+                    stream = Some(connected);
+                    break;
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let mut stream = stream.expect("connect to echo server");
+        stream.write_all(b"ping\n").expect("write");
+        let mut line = String::new();
+        stream
+            .try_clone()
+            .expect("clone stream")
+            .take(64)
+            .read_to_string(&mut line)
+            .expect("read");
+        assert_eq!(line, "ping\n");
+        server.join().expect("server thread").expect("server run");
+    }
+
+    #[test]
+    fn runs_mutex_rwlock_and_shared() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let m: Mutex[Int] = mutex(0)\n\
+             \x20 let a = spawn { mutex_update(m, (x -> x + 1))\n   0 }\n\
+             \x20 let b = spawn { mutex_update(m, (x -> x + 1))\n   0 }\n\
+             \x20 await a\n\
+             \x20 await b\n\
+             \x20 println(mutex_get(m))\n\
+             \x20 let rw: RwLock[Str] = rwlock(\"a\")\n\
+             \x20 rw_write(rw, \"b\")\n\
+             \x20 println(rw_read(rw))\n\
+             \x20 let s: Shared[Str] = shared(\"c\")\n\
+             \x20 println(shared_get(s))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "2\nb\nc\n");
     }
 
     #[test]

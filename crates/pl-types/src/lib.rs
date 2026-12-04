@@ -873,6 +873,15 @@ impl Checker {
                         "Result" if resolved.len() == 2 => Ok(Type::Adt("Result".into(), resolved)),
                         "Task" if resolved.len() == 1 => Ok(Type::Adt("Task".into(), resolved)),
                         "Chan" if resolved.len() == 1 => Ok(Type::Adt("Chan".into(), resolved)),
+                        "Mutex" if resolved.len() == 1 => Ok(Type::Adt("Mutex".into(), resolved)),
+                        "RwLock" if resolved.len() == 1 => Ok(Type::Adt("RwLock".into(), resolved)),
+                        "Shared" if resolved.len() == 1 => Ok(Type::Adt("Shared".into(), resolved)),
+                        "TcpListener" if resolved.is_empty() => {
+                            Ok(Type::Adt("TcpListener".into(), Vec::new()))
+                        }
+                        "TcpStream" if resolved.is_empty() => {
+                            Ok(Type::Adt("TcpStream".into(), Vec::new()))
+                        }
                         _ => Err(TypeError::new(format!("неизвестный тип `{name}`"), *span)),
                     };
                 }
@@ -1071,6 +1080,108 @@ impl Checker {
                 vec![Type::Adt("Chan".into(), vec![Type::Var(vars[0])])],
                 Box::new(Type::Var(vars[0])),
             )
+        });
+        self.install_poly("mutex", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0])],
+                Box::new(Type::Adt("Mutex".into(), vec![Type::Var(vars[0])])),
+            )
+        });
+        self.install_poly("mutex_get", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Adt("Mutex".into(), vec![Type::Var(vars[0])])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.install_poly("mutex_set", 1, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::Adt("Mutex".into(), vec![Type::Var(vars[0])]),
+                    Type::Var(vars[0]),
+                ],
+                Box::new(Type::Unit),
+            )
+        });
+        self.install_poly("mutex_update", 1, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::Adt("Mutex".into(), vec![Type::Var(vars[0])]),
+                    Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Var(vars[0]))),
+                ],
+                Box::new(Type::Unit),
+            )
+        });
+        self.install_poly("rwlock", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0])],
+                Box::new(Type::Adt("RwLock".into(), vec![Type::Var(vars[0])])),
+            )
+        });
+        self.install_poly("rw_read", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Adt("RwLock".into(), vec![Type::Var(vars[0])])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        self.install_poly("rw_write", 1, |_, vars| {
+            Type::Function(
+                vec![
+                    Type::Adt("RwLock".into(), vec![Type::Var(vars[0])]),
+                    Type::Var(vars[0]),
+                ],
+                Box::new(Type::Unit),
+            )
+        });
+        self.install_poly("shared", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Var(vars[0])],
+                Box::new(Type::Adt("Shared".into(), vec![Type::Var(vars[0])])),
+            )
+        });
+        self.install_poly("shared_get", 1, |_, vars| {
+            Type::Function(
+                vec![Type::Adt("Shared".into(), vec![Type::Var(vars[0])])],
+                Box::new(Type::Var(vars[0])),
+            )
+        });
+        for (name, params, ret) in [
+            (
+                "tcp_listen",
+                vec![Type::Str],
+                Type::Adt("TcpListener".into(), Vec::new()),
+            ),
+            (
+                "tcp_accept",
+                vec![Type::Adt("TcpListener".into(), Vec::new())],
+                Type::Adt("TcpStream".into(), Vec::new()),
+            ),
+            (
+                "tcp_read",
+                vec![Type::Adt("TcpStream".into(), Vec::new())],
+                Type::Str,
+            ),
+            (
+                "tcp_read_line",
+                vec![Type::Adt("TcpStream".into(), Vec::new())],
+                Type::Str,
+            ),
+            (
+                "tcp_write",
+                vec![Type::Adt("TcpStream".into(), Vec::new()), Type::Str],
+                Type::Unit,
+            ),
+            (
+                "tcp_local_addr",
+                vec![Type::Adt("TcpListener".into(), Vec::new())],
+                Type::Str,
+            ),
+        ] {
+            self.install_poly(name, 0, |_, _| {
+                Type::Function(params.clone(), Box::new(ret.clone()))
+            });
+        }
+        self.install_poly("tcp_close", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Unit))
         });
         self.install_poly("map", 2, |_, vars| {
             Type::Function(
@@ -2514,7 +2625,14 @@ impl Checker {
             | Type::Function(_, _)
             // Для generic-кода M3 предполагает Copy-поведение неизвестного T.
             | Type::Var(_) => true,
-            Type::Adt(name, _) if name == "Chan" => true,
+            Type::Adt(name, _)
+                if matches!(
+                    name.as_str(),
+                    "Chan" | "Mutex" | "RwLock" | "Shared" | "TcpListener" | "TcpStream"
+                ) =>
+            {
+                true
+            }
             _ => false,
         }
     }
@@ -5368,6 +5486,26 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("не Send"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_shared_primitives() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let m: Mutex[Int] = mutex(0)\n\
+             \x20 let a = spawn {\n\
+             \x20   mutex_update(m, (x -> x + 1))\n\
+             \x20   0\n\
+             \x20 }\n\
+             \x20 await a\n\
+             \x20 println(mutex_get(m))\n\
+             \x20 let rw: RwLock[Str] = rwlock(\"a\")\n\
+             \x20 rw_write(rw, \"b\")\n\
+             \x20 println(rw_read(rw))\n\
+             \x20 let s: Shared[Str] = shared(\"c\")\n\
+             \x20 println(shared_get(s))\n\
+             \x20 }",
+        );
     }
 
     #[test]

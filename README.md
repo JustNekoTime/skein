@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M6a/M6b (async + Chan); M2e/M4/M5 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M6-polish (work-stealing, shared state, TCP); M2e/M4/M5 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -40,8 +40,11 @@ M5 добавляет `rel`/`fact`/`table`, `solve`, унификацию с occ
 DFS, cut, `not`, `is`, typed solutions и таблизацию ancestor/грамматики.
 M6a/M6b добавляет `spawn`/`await`, `async fn`, пул воркеров,
 `pl run --threads N`, `sleep(ms)` и каналы `Chan[T]` с `send`/`recv`.
-186 тестов; DWARF/backtrace, модульная видимость, Mutex/RwLock/Shared
-и сеть/echo-сервер вынесены в полировку.
+Добавлены work-stealing пул (per-worker deque + steal), `Mutex`/`RwLock`/
+`Shared` (`mutex_get`/`mutex_set`/`mutex_update`, `rw_read`/`rw_write`,
+`shared_get`) и минимальный TCP API (`tcp_listen`/`tcp_accept`/
+`tcp_read`/`tcp_read_line`/`tcp_write`/`tcp_close`). 189 тестов;
+DWARF/backtrace и модульная видимость остаются в полировке.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -156,6 +159,14 @@ pl run examples/async_parallel.pl --threads 3
 pl run examples/async_channel.pl --threads 2
 # 42
 
+pl run examples/shared_state.pl --threads 2
+# 2
+# hello
+# shared
+
+pl run examples/network/echo_server.pl
+# клиент: nc 127.0.0.1 45678
+
 pl build examples/native_hello.pl -o /tmp/pl-native-hello
 # build ok: /tmp/pl-native-hello
 pl build examples/native_arith.pl --release -o /tmp/pl-native-arith
@@ -249,12 +260,13 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 ## Ограничения M6
 
-- Пул воркеров общий (mpsc-очередь), не work-stealing с per-worker deque.
+- Пул work-stealing на уровне задач (per-worker deque + steal), но не
+  stackless-корутин: миграция не происходит внутри `await`.
 - `Task` линейный: handle нужно `await`-ить; задача без await — ошибка.
-- `Mutex`/`RwLock`/`Shared` и сетевой реактор/echo-сервер ещё не сделаны;
-  для общения задач есть `Chan[T]`.
-- Пул не поддерживает миграцию/отмену задач; blocking syscalls в async
-  не проверяются отдельно.
+- `Mutex`/`RwLock` API упрощён: `get`/`set`/`update`, без guard-объектов;
+  `Shared` неизменяемый.
+- TCP API блокирующий, без epoll-реактора, nonblocking и отмены задач.
+- Native async/Task ещё не кодогенерируется; всё работает в интерпретаторе.
 - `--threads N` задаёт число воркеров; по умолчанию — available_parallelism.
 
 ## Структура
@@ -311,6 +323,8 @@ examples/
   async_tasks.pl
   async_parallel.pl
   async_channel.pl
+  shared_state.pl
+  network/echo_server.pl
 crates/pl-parser/tests/
   examples.rs  # все примеры обязаны парситься
 ```
@@ -349,4 +363,5 @@ crates/pl-parser/tests/
 - [x] M5: логика с cut, typed solutions и таблизацией.
 - [x] M6a: `spawn`/`await`, `async fn`, пул воркеров, `--threads N`, sleep.
 - [x] M6b: `Chan[T]`/`send`/`recv` между задачами.
-- [ ] M6-polish: work-stealing, Mutex/RwLock/Shared, сеть/echo-сервер.
+- [x] M6-polish: work-stealing, `Mutex`/`RwLock`/`Shared`, TCP echo-сервер.
+- [ ] M6-runtime-polish: epoll/nonblocking, отмена, native async.

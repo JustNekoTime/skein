@@ -3,6 +3,24 @@
 Время указано локально (UTC+05). Записи добавляются по мере работы;
 в каждой — что изменено и зачем.
 
+## 2026-12-04 21:26 — M6-polish: work-stealing, shared state, TCP
+
+- Пул воркеров переведён на per-worker deque + injector + stealing.
+- Добавлены `Mutex[T]`, `RwLock[T]`, `Shared[T]`:
+  `mutex`/`mutex_get`/`mutex_set`/`mutex_update`, `rwlock`/`rw_read`/
+  `rw_write`, `shared`/`shared_get`; handle Copy/Send.
+- Минимальный TCP API на std::net: `tcp_listen`/`tcp_accept`/`tcp_read`/
+  `tcp_read_line`/`tcp_write`/`tcp_close`/`tcp_local_addr`.
+- Echo-сервер проверен тестом с реальным TCP-клиентом.
+- Type checker: типы Mutex/RwLock/Shared/TcpListener/TcpStream,
+  Copy-хендлы, Send-проверки.
+- 189 тестов; примеры `shared_state.pl`, `network/echo_server.pl`.
+
+**Зачем:** закрыть практический M6-polish: параллельное разделяемое
+состояние и сетевой echo. Остались только необязательные
+stackless-корутины с миграцией внутри await, epoll/nonblocking,
+отмена задач и native async.
+
 ## 2026-12-04 20:59 — M6a/M6b: задачи, воркеры и каналы
 
 - `spawn` запускает блок в пуле воркеров; `await` потребляет линейный

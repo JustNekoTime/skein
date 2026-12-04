@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.31 (черновик)
+**Версия:** 0.32 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -662,11 +662,13 @@ Borrow checker v1 завершён. Остались необязательна�
 - Заимствования через `await` запрещены: состояние задачи владеет данными.
 - Отмена задач и `select` — позже.
 - Паника в любой задаче завершает процесс (`exit_group`).
-- **M6a/M6b реализовано (интерпретатор):** `spawn`/`await`, `async fn`
-  (`Task[T]`), пул воркеров mpsc + `--threads N`, `sleep(ms)`,
-  линейный `Task` (handle обязателен к await), `Chan[T]` с `send`/`recv`.
-  Ограничения: общая очередь вместо work-stealing, нет
-  `Mutex`/`RwLock`/`Shared`, сети/echo-сервера и отмены задач.
+- **M6 реализовано в интерпретаторе:** `spawn`/`await`, `async fn`
+  (`Task[T]`), work-stealing пул (per-worker deque + steal) +
+  `--threads N`, `sleep(ms)`, линейный `Task`, `Chan[T]`,
+  `Mutex`/`RwLock`/`Shared` (get/set/update без guard-объектов) и
+  блокирующий TCP API (`tcp_listen`/`tcp_accept`/`tcp_read_line`/...).
+  Ограничения: задачи — OS-thread jobs, миграция не внутри await;
+  нет epoll/nonblocking, отмены задач и native async.
 
 ---
 
@@ -873,7 +875,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.31 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6a/M6b).
+- [x] Дизайн-док v0.32 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1086,19 +1088,23 @@ section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
 - Acceptance: `ancestor`, грамматика парсера и Datalog-разбор выполнены.
 - Полировка: полная SLG suspension, `query` sugar, modules.
 
-### M6 — Async + multicore (M6a/M6b готовы в интерпретаторе)
+### M6 — Async + multicore (готово в интерпретаторе)
 
 - **M6a реализовано:** `Task`, `spawn`, `await`, `async fn`, пул
-  воркеров с общей mpsc-очередью, `sleep(ms)`, `pl run --threads N`.
-  `Task` линейный; `spawn` проверяет Send-результат и захваты refs.
-- **M6b частично:** `Chan[T]` (`chan`/`send`/`recv`) и передача каналов
-  в задачи; `Mutex`/`RwLock`/`Shared` ещё нет.
-- Параллельные CPU-задачи реально выполняются несколькими воркерами
-  (проверено тестом и `--threads`).
-- Остаточное: work-stealing/per-worker deque, `clone`/futex/TLS,
-  epoll-реактор, сеть/echo-сервер, отмена задач и blocking pool.
-- Acceptance: таймер и параллельные задачи выполнены; echo-сервер
-  требует net-API из M7.
+  воркеров, `sleep(ms)`, `pl run --threads N`, линейный `Task`,
+  Send-проверки.
+- **M6b реализовано:** `Chan[T]` (`chan`/`send`/`recv`),
+  `Mutex`/`RwLock`/`Shared` (`mutex_get`/`mutex_set`/`mutex_update`,
+  `rw_read`/`rw_write`, `shared_get`).
+- **M6-polish реализовано:** work-stealing (per-worker deque + steal),
+  TCP echo API (`tcp_listen`/`tcp_accept`/`tcp_read`/`tcp_read_line`/
+  `tcp_write`/`tcp_close`/`tcp_local_addr`).
+- Параллельные CPU-задачи реально выполняются воркерами; echo-сервер
+  проверен Rust-тестом с реальным TCP-клиентом.
+- Остаточное: stackless-корутины с миграцией внутри await, epoll/
+  nonblocking, отмена задач, blocking pool, native async/Task.
+- 189 тестов; примеры `async_tasks.pl`, `async_parallel.pl`,
+  `async_channel.pl`, `shared_state.pl`, `network/echo_server.pl`.
 
 ### M7 — Stdlib и демо
 
@@ -1286,8 +1292,9 @@ fn main() -> Result[(), Error] {
 - [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
 - [ ] **M5-polish:** полная SLG suspension, `query` sugar, modules.
 - [x] **M6a:** spawn/await, async fn, пул воркеров, --threads N, sleep.
-- [x] **M6b (Chan):** Chan[T]/send/recv между задачами.
-- [ ] **M6-polish:** work-stealing, Mutex/RwLock/Shared, сеть/echo-сервер.
+- [x] **M6b:** Chan/Mutex/RwLock/Shared между задачами.
+- [x] **M6-polish:** work-stealing, TCP echo-сервер.
+- [ ] **M6-runtime-polish:** epoll/nonblocking, отмена, native async.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация до реализации M6.
