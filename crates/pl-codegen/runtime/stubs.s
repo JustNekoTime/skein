@@ -1281,3 +1281,208 @@ pl_println_bytes:
     mov edi, 1
     mov eax, 60
     syscall
+
+
+# pl_read_file(Str* path) -> Str* (или Bytes*, layout одинаков).
+.p2align 4
+.global pl_read_file
+pl_read_file:
+    sub rsp, 64
+    mov r8, [rdi]
+    mov r9, r8
+    add r9, 1
+    add r9, 15
+    and r9, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r9
+    cmp rcx, qword ptr [HEAP_END]
+    ja .fs_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r10, rax
+    mov rcx, r8
+    lea rsi, [rdi+8]
+    mov rdi, r10
+    rep movsb
+    mov byte ptr [r10+r8], 0
+    mov rdi, r10
+    xor esi, esi
+    xor edx, edx
+    mov eax, 2
+    syscall
+    test rax, rax
+    js .read_file_err
+    mov [rsp], rax
+    mov rdi, rax
+    xor esi, esi
+    mov edx, 2
+    mov eax, 8
+    syscall
+    test rax, rax
+    js .read_file_err
+    mov [rsp+8], rax
+    mov rdi, [rsp]
+    xor esi, esi
+    xor edx, edx
+    mov eax, 8
+    syscall
+    test rax, rax
+    js .read_file_err
+    mov r9, [rsp+8]
+    add r9, 8
+    add r9, 15
+    and r9, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r9
+    cmp rcx, qword ptr [HEAP_END]
+    ja .fs_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rsp+16], rax
+    mov rcx, [rsp+8]
+    mov [rax], rcx
+    mov [rsp+24], rcx
+    lea rcx, [rax+8]
+    mov [rsp+32], rcx
+.read_file_loop:
+    mov rdx, [rsp+24]
+    test rdx, rdx
+    jz .read_file_done
+    mov rdi, [rsp]
+    mov rsi, [rsp+32]
+    xor eax, eax
+    syscall
+    test rax, rax
+    js .read_file_err
+    jz .read_file_done
+    add [rsp+32], rax
+    sub [rsp+24], rax
+    jmp .read_file_loop
+.read_file_done:
+    mov rax, [rsp+16]
+    mov rcx, [rsp+8]
+    sub rcx, [rsp+24]
+    mov [rax], rcx
+    mov rdi, [rsp]
+    mov eax, 3
+    syscall
+    mov rax, [rsp+16]
+    add rsp, 64
+    ret
+.read_file_err:
+    lea rsi, [rip + .read_file_msg]
+    mov edx, .read_file_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.read_file_msg:
+    .ascii "read_file: cannot read file"
+.set .read_file_msg_len, . - .read_file_msg
+
+# pl_write_file(Str* path, Str* content).
+.p2align 4
+.global pl_write_file
+pl_write_file:
+    sub rsp, 64
+    mov [rsp+40], rsi
+    mov r8, [rdi]
+    mov r9, r8
+    add r9, 1
+    add r9, 15
+    and r9, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r9
+    cmp rcx, qword ptr [HEAP_END]
+    ja .fs_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r10, rax
+    mov rcx, r8
+    lea rsi, [rdi+8]
+    mov rdi, r10
+    rep movsb
+    mov byte ptr [r10+r8], 0
+    mov rdi, r10
+    mov esi, 577
+    mov edx, 0x1a4
+    mov eax, 2
+    syscall
+    test rax, rax
+    js .write_file_err
+    mov [rsp], rax
+    mov r9, [rsp+40]
+    mov rcx, [r9]
+    mov [rsp+8], rcx
+    lea rcx, [r9+8]
+    mov [rsp+16], rcx
+.write_file_loop:
+    mov rdx, [rsp+8]
+    test rdx, rdx
+    jz .write_file_done
+    mov rdi, [rsp]
+    mov rsi, [rsp+16]
+    mov eax, 1
+    syscall
+    test rax, rax
+    jle .write_file_err
+    add [rsp+16], rax
+    sub [rsp+8], rax
+    jmp .write_file_loop
+.write_file_done:
+    mov rdi, [rsp]
+    mov eax, 3
+    syscall
+    add rsp, 64
+    ret
+.write_file_err:
+    lea rsi, [rip + .write_file_msg]
+    mov edx, .write_file_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.write_file_msg:
+    .ascii "write_file: cannot write file"
+.set .write_file_msg_len, . - .write_file_msg
+
+# pl_file_exists(Str* path) -> Bool.
+.p2align 4
+.global pl_file_exists
+pl_file_exists:
+    mov r8, [rdi]
+    mov r9, r8
+    add r9, 1
+    add r9, 15
+    and r9, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r9
+    cmp rcx, qword ptr [HEAP_END]
+    ja .fs_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r10, rax
+    mov rcx, r8
+    lea rsi, [rdi+8]
+    mov rdi, r10
+    rep movsb
+    mov byte ptr [r10+r8], 0
+    mov rdi, r10
+    xor esi, esi
+    mov eax, 21
+    syscall
+    test rax, rax
+    jnz .file_absent
+    mov eax, 1
+    ret
+.file_absent:
+    xor eax, eax
+    ret
+.fs_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall

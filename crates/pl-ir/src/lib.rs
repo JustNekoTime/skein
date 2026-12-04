@@ -249,6 +249,18 @@ pub enum Inst {
         dst: Reg,
         src: Reg,
     },
+    ReadFile {
+        dst: Reg,
+        path: Reg,
+    },
+    WriteFile {
+        path: Reg,
+        content: Reg,
+    },
+    FileExists {
+        dst: Reg,
+        path: Reg,
+    },
     IntToStrFmt {
         dst: Reg,
         src: Reg,
@@ -2561,6 +2573,67 @@ impl<'a> FunctionLowerer<'a> {
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::BytesToStr { dst, src });
                 Ok(Some(Value::scalar(Type::Str, dst)))
+            }
+            "read_file" | "read_file_bytes" => {
+                expect(args, 1)?;
+                let path = self.lower_expr(&args[0])?;
+                if path.ty != Type::Str {
+                    return Err(LowerError::new(
+                        format!("{name} ожидает Str-путь"),
+                        args[0].span(),
+                    ));
+                }
+                let Some(path) = path.reg else {
+                    return Err(LowerError::new("путь без регистра", args[0].span()));
+                };
+                let ty = if name == "read_file" {
+                    Type::Str
+                } else {
+                    Type::Bytes
+                };
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::ReadFile { dst, path });
+                Ok(Some(Value::scalar(ty, dst)))
+            }
+            "write_file" | "write_file_bytes" => {
+                expect(args, 2)?;
+                let path = self.lower_expr(&args[0])?;
+                let content = self.lower_expr(&args[1])?;
+                let expected = if name == "write_file" {
+                    Type::Str
+                } else {
+                    Type::Bytes
+                };
+                if path.ty != Type::Str || content.ty != expected {
+                    return Err(LowerError::new(
+                        format!(
+                            "{name} ожидает Str-путь и {expected}",
+                            expected = expected.name()
+                        ),
+                        span,
+                    ));
+                }
+                let (Some(path), Some(content)) = (path.reg, content.reg) else {
+                    return Err(LowerError::new("write_file без регистра", span));
+                };
+                self.emit(Inst::WriteFile { path, content });
+                Ok(Some(Value::unit()))
+            }
+            "file_exists" => {
+                expect(args, 1)?;
+                let path = self.lower_expr(&args[0])?;
+                if path.ty != Type::Str {
+                    return Err(LowerError::new(
+                        "file_exists ожидает Str-путь",
+                        args[0].span(),
+                    ));
+                }
+                let Some(path) = path.reg else {
+                    return Err(LowerError::new("путь без регистра", args[0].span()));
+                };
+                let dst = self.alloc_reg(Type::Bool);
+                self.emit(Inst::FileExists { dst, path });
+                Ok(Some(Value::scalar(Type::Bool, dst)))
             }
             "str_bytes" => {
                 expect(args, 1)?;

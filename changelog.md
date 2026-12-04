@@ -33,6 +33,15 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **00:34–00:39 — native fs и epoll-отмена TCP.** native
+  `read_file`/`read_file_bytes`/`write_file`/`write_file_bytes`/
+  `file_exists` на open/openat, lseek, read/write; epoll-wait для
+  blocking `tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write` с
+  проверкой `cancel` каждые 50 мс. Зачем: native stdlib fs и
+  прерываемая блокирующая сеть. Дало: файловый roundtrip и отмена
+  TCP-ожиданий на x86-64/ARM64; тесты `runs_native_file_io`,
+  `epoll_reactor_*`. Ограничение: epoll на каждый wait, без
+  постоянного reactor-loop/eventfd; fs не прерывается.
 - **00:21–00:34 — native format specs и Bytes.** `{n:08x}`/`{n:X}`/
   `{n:08b}`/`{n:o}`/`{neg:08}`, `IntToStrFmt` и `pl_int_fmt`; Bytes как
   полноценный native-тип: литералы, `bytes_len/get/slice/concat/patch`,
@@ -62,11 +71,11 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–00:34 — проверка.** 235 тестов, clippy чист, все примеры,
+- **23:35–00:39 — проверка.** 239 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).
-- M10f: native async/stdlib/логика, epoll, envp/TLS, SLG.
+- M10f: native async/stdlib/логика, постоянный epoll loop, envp/TLS, SLG.
 
 **Зачем:** M10 закрывает три крупных слоя: namespaces/visibility,
 управление задачами и nonblocking I/O, стандартный debug info.

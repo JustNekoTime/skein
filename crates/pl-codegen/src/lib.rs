@@ -153,6 +153,9 @@ struct CompiledModule {
     bytes_to_str_id: FuncId,
     bytes_display_id: FuncId,
     println_bytes_id: FuncId,
+    read_file_id: FuncId,
+    write_file_id: FuncId,
+    file_exists_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -316,6 +319,27 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let println_bytes_id = object_module
         .declare_function("pl_println_bytes", Linkage::Import, &println_bytes_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_println_bytes: {error}")))?;
+    let read_file_id = object_module
+        .declare_function("pl_read_file", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_read_file: {error}")))?;
+    let write_file_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.params.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let write_file_id = object_module
+        .declare_function("pl_write_file", Linkage::Import, &write_file_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_write_file: {error}")))?;
+    let file_exists_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::I8));
+        sig
+    };
+    let file_exists_id = object_module
+        .declare_function("pl_file_exists", Linkage::Import, &file_exists_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_file_exists: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -461,6 +485,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         bytes_to_str_id,
         bytes_display_id,
         println_bytes_id,
+        read_file_id,
+        write_file_id,
+        file_exists_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -950,6 +977,32 @@ fn compile_function(
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
+            Inst::ReadFile { dst, path } => {
+                let path = builder.use_var(variables[path.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.read_file_id, builder.func);
+                let call = builder.ins().call(callee, &[path]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::WriteFile { path, content } => {
+                let path = builder.use_var(variables[path.0 as usize]);
+                let content = builder.use_var(variables[content.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.write_file_id, builder.func);
+                builder.ins().call(callee, &[path, content]);
+            }
+            Inst::FileExists { dst, path } => {
+                let path = builder.use_var(variables[path.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.file_exists_id, builder.func);
+                let call = builder.ins().call(callee, &[path]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
             Inst::BytesToDisplayStr { dst, src } => {
                 let value = builder.use_var(variables[src.0 as usize]);
                 let callee = compiled
@@ -1428,6 +1481,9 @@ struct StubLayout {
     bytes_to_str: usize,
     bytes_display: usize,
     println_bytes: usize,
+    read_file: usize,
+    write_file: usize,
+    file_exists: usize,
     list_get_safe: usize,
 }
 
@@ -1461,6 +1517,9 @@ const X86_STUBS: StubLayout = StubLayout {
     bytes_to_str: 0xbea,
     bytes_display: 0xdb8,
     println_bytes: 0xeab,
+    read_file: 0xfd0,
+    write_file: 0x1160,
+    file_exists: 0x1270,
     list_get_safe: 0x4e5,
 };
 
@@ -1494,6 +1553,9 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     bytes_to_str: 0xd9c,
     bytes_display: 0xf1c,
     println_bytes: 0x1050,
+    read_file: 0x122c,
+    write_file: 0x13b4,
+    file_exists: 0x14b8,
     list_get_safe: 0x5d0,
 };
 
@@ -1679,6 +1741,9 @@ fn link_object(
         ("pl_bytes_to_str", Some(stubs.bytes_to_str)),
         ("pl_bytes_display", Some(stubs.bytes_display)),
         ("pl_println_bytes", Some(stubs.println_bytes)),
+        ("pl_read_file", Some(stubs.read_file)),
+        ("pl_write_file", Some(stubs.write_file)),
+        ("pl_file_exists", Some(stubs.file_exists)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -3050,6 +3115,91 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             "b\"hi\\xff\"\nb\"i\\xff\"\nb\"aXY\"\nok\n"
         );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_file_io() {
+        let text_path = std::env::temp_dir().join(format!(
+            "pl_native_fs_{}_{}.txt",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let bytes_path = std::env::temp_dir().join(format!(
+            "pl_native_fs_{}_{}.bin",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let missing = std::env::temp_dir().join(format!(
+            "pl_native_fs_missing_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let source = format!(
+            "fn main() {{\n\
+             \x20 write_file(\"{text}\", \"hello\\n\")\n\
+             \x20 println(file_exists(\"{text}\"))\n\
+             \x20 println(read_file(\"{text}\"))\n\
+             \x20 write_file_bytes(\"{bytes}\", b\"ABC\\x00\\xff\")\n\
+             \x20 println(file_exists(\"{bytes}\"))\n\
+             \x20 println(read_file_bytes(\"{bytes}\"))\n\
+             \x20 println(file_exists(\"{missing}\"))\n\
+             }}",
+            text = text_path.display(),
+            bytes = bytes_path.display(),
+            missing = missing.display()
+        );
+        let elf = compile_src(&source);
+        let output = run_elf(&elf);
+        let _ = std::fs::remove_file(&text_path);
+        let _ = std::fs::remove_file(&bytes_path);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "true\nhello\n\ntrue\nb\"ABC\\x00\\xff\"\nfalse\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_file_io_aarch64_when_qemu_is_available() {
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let text_path = std::env::temp_dir().join(format!(
+            "pl_native_fs_arm_{}_{}.txt",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let source = format!(
+            "fn main() {{\n\
+             \x20 write_file(\"{text}\", \"arm\\n\")\n\
+             \x20 println(file_exists(\"{text}\"))\n\
+             \x20 println(read_file(\"{text}\"))\n\
+             }}",
+            text = text_path.display()
+        );
+        let elf = compile_src_with(&source, Target::Aarch64);
+        let path = std::env::temp_dir().join(format!(
+            "pl_native_arm_fs_{}_{}.elf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, &elf).expect("write elf");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let mut command = Command::new("qemu-aarch64-static");
+        command.arg(&path);
+        let output = run_command(command);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(&text_path);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "true\narm\n\n");
         assert_eq!(output.status.code(), Some(0));
     }
 

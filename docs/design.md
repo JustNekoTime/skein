@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.39 (черновик)
+**Версия:** 0.40 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.39 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.6).
+- [x] Дизайн-док v0.40 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.8).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.6 — 235.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.8 — 239.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1182,11 +1182,12 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 
 **M10f (открыто):**
 - native lowering async/logic/stdlib;
-- epoll-реактор, cancellation blocking I/O, blocking pool;
+- epoll-wait и cancellation blocking TCP сделаны (f.8); остались
+  постоянный reactor-loop, eventfd и blocking pool;
 - envp/auxv, TLS, сигналы;
 - полная SLG suspension;
-- native stdlib fs (`read_file*`/`write_file*`).
-- 235 тестов после M10a–f.6 (modules, Char/Float/Bytes, интерполяция, format specs, nested ADT).
+- постоянный epoll reactor-loop/eventfd и blocking pool.
+- 239 тестов после M10a–f.8 (modules, Char/Float/Bytes/fs, интерполяция, format specs, epoll-отмена).
 
 ---
 
@@ -1392,7 +1393,9 @@ fn main() {
 - [x] **M10f.4:** native Float, Float-контейнеры и Float-интерполяция.
 - [x] **M10f.5:** native Int-format specs (`x`/`X`/`b`/`o`, zero-padding).
 - [x] **M10f.6:** native Bytes, печать/интерполяция и контейнеры.
-- [ ] **M10f:** native async/stdlib/logic, epoll, envp/TLS/сигналы, SLG.
+- [x] **M10f.7:** native fs (`read_file*`/`write_file*`/`file_exists`).
+- [x] **M10f.8:** epoll-wait и отмена blocking TCP.
+- [ ] **M10f:** native async/stdlib/logic, envp/TLS/сигналы, блокирующий пул, SLG.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

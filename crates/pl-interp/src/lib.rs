@@ -11,6 +11,7 @@ use std::fmt;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, RawFd};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc;
@@ -1134,6 +1135,10 @@ impl Interpreter {
         }
     }
 
+    fn wait_fd(&self, fd: RawFd, events: u32) -> Result<(), RuntimeError> {
+        wait_fd_cancellable(fd, events, self.cancel.as_ref())
+    }
+
     fn call_value(&mut self, callee: Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
         match callee {
             Value::Function(function) => self.call_user(function, args),
@@ -1450,6 +1455,9 @@ impl Interpreter {
                 let Value::TcpListener(listener) = listener else {
                     return Err(RuntimeError::new("`tcp_accept` ожидает TcpListener"));
                 };
+                if !fd_is_nonblocking(listener.as_raw_fd()) {
+                    self.wait_fd(listener.as_raw_fd(), libc::EPOLLIN as u32)?;
+                }
                 let (stream, _) = listener
                     .accept()
                     .map_err(|error| RuntimeError::new(format!("tcp_accept: {error}")))?;
@@ -1465,6 +1473,9 @@ impl Interpreter {
                 let mut guard = stream
                     .lock()
                     .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                if !fd_is_nonblocking(guard.as_raw_fd()) {
+                    self.wait_fd(guard.as_raw_fd(), libc::EPOLLIN as u32)?;
+                }
                 let read = guard
                     .read(&mut buffer)
                     .map_err(|error| RuntimeError::new(format!("tcp_read: {error}")))?;
@@ -1484,6 +1495,9 @@ impl Interpreter {
                 let mut line = Vec::new();
                 let mut byte = [0u8; 1];
                 loop {
+                    if !fd_is_nonblocking(guard.as_raw_fd()) {
+                        self.wait_fd(guard.as_raw_fd(), libc::EPOLLIN as u32)?;
+                    }
                     let read = guard
                         .read(&mut byte)
                         .map_err(|error| RuntimeError::new(format!("tcp_read_line: {error}")))?;
@@ -1510,6 +1524,9 @@ impl Interpreter {
                 let mut guard = stream
                     .lock()
                     .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                if !fd_is_nonblocking(guard.as_raw_fd()) {
+                    self.wait_fd(guard.as_raw_fd(), libc::EPOLLOUT as u32)?;
+                }
                 guard
                     .write_all(data.as_bytes())
                     .map_err(|error| RuntimeError::new(format!("tcp_write: {error}")))?;
@@ -4368,6 +4385,54 @@ fn expr_kind(expr: &Expr) -> &'static str {
     }
 }
 
+fn fd_is_nonblocking(fd: RawFd) -> bool {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    flags >= 0 && flags & libc::O_NONBLOCK != 0
+}
+
+fn wait_fd_cancellable(
+    fd: RawFd,
+    events: u32,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<(), RuntimeError> {
+    let epoll = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+    if epoll < 0 {
+        return Err(RuntimeError::new(format!(
+            "epoll_create1: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let mut event = libc::epoll_event {
+        events,
+        u64: fd as u64,
+    };
+    if unsafe { libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd, &mut event) } < 0 {
+        let error = std::io::Error::last_os_error();
+        unsafe { libc::close(epoll) };
+        return Err(RuntimeError::new(format!("epoll_ctl: {error}")));
+    }
+    let result = loop {
+        if cancel.is_some_and(|cancel| cancel.load(AtomicOrdering::Relaxed)) {
+            break Err(RuntimeError::new("задача отменена"));
+        }
+        let mut ready = libc::epoll_event { events: 0, u64: 0 };
+        let count = unsafe { libc::epoll_wait(epoll, &mut ready, 1, 50) };
+        if count > 0 {
+            break Ok(());
+        }
+        if count == 0 {
+            continue;
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        break Err(RuntimeError::new(format!("epoll_wait: {error}")));
+    };
+    unsafe { libc::close(epoll) };
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4557,6 +4622,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "cancelled\n");
+    }
+
+    #[test]
+    fn epoll_reactor_wakes_on_readiness() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        let (mut left, mut right) = UnixStream::pair().expect("pair");
+        right.write_all(b"x").expect("write");
+        wait_fd_cancellable(left.as_raw_fd(), libc::EPOLLIN as u32, None).expect("ready");
+        let mut byte = [0u8; 1];
+        left.read_exact(&mut byte).expect("read");
+        assert_eq!(byte, [b'x']);
+    }
+
+    #[test]
+    fn epoll_reactor_honours_cancellation() {
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+        let (left, _right) = UnixStream::pair().expect("pair");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            flag.store(true, AtomicOrdering::Relaxed);
+        });
+        let started = Instant::now();
+        let error =
+            wait_fd_cancellable(left.as_raw_fd(), libc::EPOLLIN as u32, Some(&cancel)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(error.message.contains("отменена"), "{error:?}");
+        setter.join().expect("setter");
     }
 
     #[test]

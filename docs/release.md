@@ -57,7 +57,7 @@ cargo build --release -p pl-cli
 ## Известные ограничения 0.1
 
 - Native-бэкенд поддерживает не весь язык: нет async, логики,
-  stdlib fs/ELF/text, модулей; Float/Char/Bytes/nested ADT,
+  stdlib ELF/text, логики; Float/Char/Bytes/fs/nested ADT,
   Str/Int/Bool/Char/Float/Bytes-интерполяция и Int-format specs есть.
 - Нативный backtrace есть: shadow stack имён функций, panic печатает
   кадры с `file:line:column`. Есть DWARF v4 line info и `.symtab`/
@@ -66,7 +66,8 @@ cargo build --release -p pl-cli
   методы типажей остаются глобальными именами.
 - `pl run` работает через интерпретатор; `pl build` — нативный путь.
 - Native-интерполяция поддерживает Int-format specs, но не Float-format specs.
-- TCP: есть nonblocking-примитивы и cooperative cancel, но нет
-  epoll-реактора и отмены blocking I/O.
+- `cancel` прерывает blocking TCP через epoll-wait, но не fs.
+- TCP: есть nonblocking-примитивы, cooperative cancel, epoll-wait
+  и отмена blocking TCP; постоянного reactor-loop нет.
 - stdlib реализован встроенными функциями, без пакетов/namespace.
 - Глубина вызовов интерпретатора ограничена `MAX_CALL_DEPTH = 512`.

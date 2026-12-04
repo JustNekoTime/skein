@@ -1416,3 +1416,239 @@ pl_println_bytes:
 .balign 4
 .bytes_utf8_msg:
     .ascii "bytes_to_str: invalid UTF-8"
+
+
+# pl_read_file(Str* path) -> Str* (или Bytes*, layout одинаков).
+.balign 4
+.global pl_read_file
+pl_read_file:
+    sub sp, sp, #96
+    mov x9, x0
+    ldr x10, [x9]
+    add x11, x10, #1
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .fs_oom_a
+    str x14, [x12]
+    add x9, x9, #8
+    mov x14, x13
+    mov x15, x10
+.fs_read_path_copy:
+    cbz x15, .fs_read_path_done
+    ldrb w16, [x9], #1
+    strb w16, [x14], #1
+    sub x15, x15, #1
+    b .fs_read_path_copy
+.fs_read_path_done:
+    strb wzr, [x13, x10]
+    mov x0, #-100
+    mov x1, x13
+    mov x2, #0
+    mov x3, #0
+    mov x8, #56
+    svc #0
+    cmp x0, #0
+    b.lt .fs_read_err
+    str x0, [sp, #0]
+    ldr x0, [sp, #0]
+    mov x1, #0
+    mov x2, #2
+    mov x8, #62
+    svc #0
+    cmp x0, #0
+    b.lt .fs_read_err
+    str x0, [sp, #8]
+    ldr x0, [sp, #0]
+    mov x1, #0
+    mov x2, #0
+    mov x8, #62
+    svc #0
+    cmp x0, #0
+    b.lt .fs_read_err
+    ldr x9, [sp, #8]
+    add x9, x9, #8
+    add x9, x9, #15
+    and x9, x9, #-16
+    movz x10, #0x0100, lsl #16
+    ldr x11, [x10]
+    add x12, x11, x9
+    ldr x13, [x10, #8]
+    cmp x12, x13
+    b.hi .fs_oom_a
+    str x12, [x10]
+    str x11, [sp, #16]
+    ldr x9, [sp, #8]
+    str x9, [x11]
+    str x9, [sp, #24]
+    add x9, x11, #8
+    str x9, [sp, #32]
+.fs_read_loop:
+    ldr x2, [sp, #24]
+    cbz x2, .fs_read_done
+    ldr x0, [sp, #0]
+    ldr x1, [sp, #32]
+    mov x8, #63
+    svc #0
+    cmp x0, #0
+    b.lt .fs_read_err
+    cbz x0, .fs_read_done
+    ldr x1, [sp, #32]
+    add x1, x1, x0
+    str x1, [sp, #32]
+    ldr x1, [sp, #24]
+    sub x1, x1, x0
+    str x1, [sp, #24]
+    b .fs_read_loop
+.fs_read_done:
+    ldr x9, [sp, #16]
+    ldr x10, [sp, #8]
+    ldr x11, [sp, #24]
+    sub x10, x10, x11
+    str x10, [x9]
+    ldr x0, [sp, #0]
+    mov x8, #57
+    svc #0
+    ldr x0, [sp, #16]
+    add sp, sp, #96
+    ret
+.fs_read_err:
+    adr x1, .fs_read_msg
+    mov x2, #27
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_write_file(Str* path, Str* content).
+.balign 4
+.global pl_write_file
+pl_write_file:
+    sub sp, sp, #96
+    str x1, [sp, #40]
+    mov x9, x0
+    ldr x10, [x9]
+    add x11, x10, #1
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .fs_oom_a
+    str x14, [x12]
+    add x9, x9, #8
+    mov x14, x13
+    mov x15, x10
+.fs_write_path_copy:
+    cbz x15, .fs_write_path_done
+    ldrb w16, [x9], #1
+    strb w16, [x14], #1
+    sub x15, x15, #1
+    b .fs_write_path_copy
+.fs_write_path_done:
+    strb wzr, [x13, x10]
+    mov x0, #-100
+    mov x1, x13
+    mov x2, #577
+    mov x3, #0x1a4
+    mov x8, #56
+    svc #0
+    cmp x0, #0
+    b.lt .fs_write_err
+    str x0, [sp, #0]
+    ldr x9, [sp, #40]
+    ldr x10, [x9]
+    str x10, [sp, #8]
+    add x10, x9, #8
+    str x10, [sp, #16]
+.fs_write_loop:
+    ldr x2, [sp, #8]
+    cbz x2, .fs_write_done
+    ldr x0, [sp, #0]
+    ldr x1, [sp, #16]
+    mov x8, #64
+    svc #0
+    cmp x0, #0
+    b.le .fs_write_err
+    ldr x1, [sp, #16]
+    add x1, x1, x0
+    str x1, [sp, #16]
+    ldr x1, [sp, #8]
+    sub x1, x1, x0
+    str x1, [sp, #8]
+    b .fs_write_loop
+.fs_write_done:
+    ldr x0, [sp, #0]
+    mov x8, #57
+    svc #0
+    add sp, sp, #96
+    ret
+.fs_write_err:
+    adr x1, .fs_write_msg
+    mov x2, #29
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_file_exists(Str* path) -> Bool.
+.balign 4
+.global pl_file_exists
+pl_file_exists:
+    mov x9, x0
+    ldr x10, [x9]
+    add x11, x10, #1
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .fs_oom_a
+    str x14, [x12]
+    add x9, x9, #8
+    mov x14, x13
+    mov x15, x10
+.fs_exists_path_copy:
+    cbz x15, .fs_exists_path_done
+    ldrb w16, [x9], #1
+    strb w16, [x14], #1
+    sub x15, x15, #1
+    b .fs_exists_path_copy
+.fs_exists_path_done:
+    strb wzr, [x13, x10]
+    mov x0, #-100
+    mov x1, x13
+    mov x2, #0
+    mov x3, #0
+    mov x8, #48
+    svc #0
+    cmp x0, #0
+    b.ne .fs_exists_no
+    mov x0, #1
+    ret
+.fs_exists_no:
+    mov x0, #0
+    ret
+.fs_oom_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+.balign 4
+.fs_read_msg:
+    .ascii "read_file: cannot read file"
+.balign 4
+.fs_write_msg:
+    .ascii "write_file: cannot write file"
