@@ -5,14 +5,15 @@
 
 ## 2026-12-04 23:22–23:37 — M10a–c: модули, отмена, nonblocking TCP, DWARF
 
-- **23:22–23:40 — модульная видимость функций и типов.** `function_modules`,
-  `qualified_functions`, `type_modules`, `qualified_types`,
-  `module_imports`, `current_module`; `mod`/`use`/`pub` работают для
-  функций и типов, `pl run` по умолчанию type-check'ает (`--no-check`
-  отключает). Зачем: private/pub раньше игнорировались.
-  Дало: `elf::header()`/`use elf::*`/qualified types работают, private
-  снаружи и `use elf::secret`/`use types::Secret` отвергаются.
-  Ограничение: типажи и варианты ADT пока плоские.
+- **23:22–23:47 — модульная видимость функций, типов, типажей и вариантов.**
+  `function_modules`, `qualified_functions`, `type_modules`,
+  `qualified_types`, `variant_types`, `trait_modules`,
+  `qualified_traits`, `module_imports`, `current_module`; `mod`/`use`/
+  `pub` работают для функций, типов, вариантов и типажей; `pl run`
+  по умолчанию type-check'ает (`--no-check` отключает). Зачем:
+  private/pub раньше игнорировались. Дало: qualified functions/types,
+  `use`/glob, видимость вариантов и trait bounds; private снаружи
+  отвергается. Ограничение: методы типажей остаются глобальными.
 - **23:26 — cooperative cancellation.** `TaskState` + `Arc<AtomicBool>`,
   builtin `cancel(task)`, проверки в `eval_block`/`while`/`for`/`sleep`.
   Зачем: задачи нельзя было остановить. Дало: busy-loop и долгий sleep
@@ -28,10 +29,10 @@
   передаёт file/line/column. Зачем: shadow-stack backtrace не заменяет
   debug info. Дало: `readelf --debug-dump` и `addr2line` работают без
   предупреждений; разметка по началам функций.
-- **23:35–23:41 — проверка.** 224 теста, clippy чист, все примеры,
+- **23:35–23:47 — проверка.** 226 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
-- M10d: native async/stdlib/логика, epoll, типы/типажи в модулях,
-  envp/TLS, SLG.
+- M10d: видимость функций/типов/типажей/вариантов завершена.
+- M10e: native async/stdlib/логика, epoll, envp/TLS, SLG.
 
 **Зачем:** M10 закрывает три крупных слоя: namespaces/visibility,
 управление задачами и nonblocking I/O, стандартный debug info.

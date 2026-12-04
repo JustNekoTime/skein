@@ -1154,14 +1154,14 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–c — 224.
+- 206 тестов на момент M9; после аудита — 217, после M10a–d module — 226.
 - Остаточное (M10): DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
 ### M10 — Modules, async I/O и DWARF
 
-**M10a (готово): модульная видимость функций и типов.**
-- `mod`/`use`/`pub` для функций и типов: private доступны внутри модуля,
+**M10a (готово): модульная видимость функций, типов, типажей и вариантов.**
+- `mod`/`use`/`pub` для функций, типов, типажей и вариантов: private доступны внутри модуля,
   `pub` — по qualified-пути, `use name`/`use *` дают alias/импорт.
 - `pl run` по умолчанию делает type check, `--no-check` отключает.
 
@@ -1176,14 +1176,13 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
   .debug_line_str/.debug_str`; `addr2line`/`readelf` работают.
 - Размечаются начала функций, не каждая инструкция.
 
-**M10d (открыто):**
+**M10e (открыто):**
 - native lowering async/logic/stdlib;
 - epoll-реактор, cancellation blocking I/O, blocking pool;
-- типажи/варианты в модулях;
 - envp/auxv, TLS, сигналы;
 - полная SLG suspension;
 - native Float/Char/Bytes, вложенные ADT, интерполяция.
-- 224 теста после M10a–c.
+- 226 тестов после M10a–d (модули).
 
 ---
 
@@ -1378,10 +1377,11 @@ fn main() {
 - [x] **M7:** fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
 - [x] **M8:** release-polish — symtab, backtrace, диагностики, `pl --version`.
 - [x] **M9:** native backtrace через shadow stack, source-имена кадров.
-- [x] **M10a:** модульная видимость функций и типов (`mod`/`use`/`pub`).
+- [x] **M10a:** модульная видимость функций, типов, типажей и вариантов (`mod`/`use`/`pub`).
 - [x] **M10b:** отмена задач и nonblocking TCP.
 - [x] **M10c:** DWARF v4 line info для native.
-- [ ] **M10d:** native async/stdlib, epoll, типажи/варианты в модулях, envp/TLS, SLG.
+- [x] **M10d:** полная видимость модулей: функции, типы, варианты, типажи.
+- [ ] **M10e:** native async/stdlib, epoll, envp/TLS, SLG.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

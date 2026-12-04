@@ -398,6 +398,13 @@ struct TypeVisibility {
 }
 
 #[derive(Clone)]
+struct TraitVisibility {
+    module: Vec<String>,
+    qualified: String,
+    is_pub: bool,
+}
+
+#[derive(Clone)]
 struct FunctionInfo {
     name: String,
     module: Vec<String>,
@@ -435,8 +442,12 @@ struct Checker {
     qualified_functions: HashMap<String, FunctionVisibility>,
     type_modules: HashMap<String, TypeVisibility>,
     qualified_types: HashMap<String, TypeVisibility>,
+    variant_types: HashMap<String, TypeVisibility>,
+    trait_modules: HashMap<String, TraitVisibility>,
+    qualified_traits: HashMap<String, TraitVisibility>,
     module_imports: HashMap<Vec<String>, HashMap<String, String>>,
     module_type_imports: HashMap<Vec<String>, HashMap<String, String>>,
+    module_trait_imports: HashMap<Vec<String>, HashMap<String, String>>,
     current_module: Vec<String>,
     current_block_tail: Vec<Stmt>,
     next_borrow_id: u64,
@@ -475,8 +486,12 @@ impl Checker {
             qualified_functions: HashMap::new(),
             type_modules: HashMap::new(),
             qualified_types: HashMap::new(),
+            variant_types: HashMap::new(),
+            trait_modules: HashMap::new(),
+            qualified_traits: HashMap::new(),
             module_imports: HashMap::new(),
             module_type_imports: HashMap::new(),
+            module_trait_imports: HashMap::new(),
             current_module: Vec::new(),
             current_block_tail: Vec::new(),
             next_borrow_id: 1,
@@ -705,7 +720,27 @@ impl Checker {
                 is_pub: decl.is_pub,
             };
             self.type_modules.insert(name.clone(), visibility.clone());
-            self.qualified_types.insert(qualified, visibility);
+            self.qualified_types.insert(qualified, visibility.clone());
+            let variants: Vec<String> = match &decl.value {
+                TypeExpr::Sum { variants, .. } => variants
+                    .iter()
+                    .filter_map(|variant| match variant {
+                        TypeExpr::Named { path, .. } => {
+                            path.last().map(|segment| segment.name.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                TypeExpr::Named { path, .. }
+                    if path.last().is_some_and(|segment| segment.name == name) =>
+                {
+                    vec![name.clone()]
+                }
+                _ => Vec::new(),
+            };
+            for variant in variants {
+                self.variant_types.insert(variant, visibility.clone());
+            }
             self.type_order.push(name);
         }
 
@@ -759,6 +794,31 @@ impl Checker {
             self.module_type_imports.insert(module, imports);
         }
         Ok(())
+    }
+
+    fn variant_visible_from(&self, name: &str, qualified: bool) -> bool {
+        let Some(parent) = self.variant_types.get(name) else {
+            return true;
+        };
+        if parent.module.is_empty()
+            || parent.module == self.current_module
+            || self.current_module.starts_with(&parent.module)
+        {
+            return true;
+        }
+        if !parent.is_pub {
+            return false;
+        }
+        if qualified {
+            return true;
+        }
+        self.module_type_imports
+            .get(&self.current_module)
+            .is_some_and(|imports| {
+                imports
+                    .values()
+                    .any(|qualified| qualified == &parent.qualified)
+            })
     }
 
     fn type_visible_from(&self, name: &str, full: &str) -> bool {
@@ -1819,9 +1879,10 @@ impl Checker {
 
     fn collect_traits(&mut self, program: &Program) -> Result<(), TypeError> {
         let mut decls = Vec::new();
-        collect_trait_decls(&program.items, &mut decls);
+        collect_trait_decls_with_modules(&program.items, &mut Vec::new(), &mut decls);
 
-        for decl in decls {
+        for (decl, module) in decls {
+            self.current_module = module.clone();
             let name = decl.name.name.clone();
             if self.traits.contains_key(&name) {
                 return Err(TypeError::new(
@@ -1901,10 +1962,93 @@ impl Checker {
                 }
             }
 
+            let qualified = if module.is_empty() {
+                name.clone()
+            } else {
+                format!("{}::{}", module.join("::"), name)
+            };
+            let visibility = TraitVisibility {
+                module,
+                qualified: qualified.clone(),
+                is_pub: decl.is_pub,
+            };
+            self.trait_modules.insert(name.clone(), visibility.clone());
+            self.qualified_traits.insert(qualified, visibility);
             self.traits.insert(name, TraitDef { param_var, methods });
         }
 
+        let mut uses = HashMap::new();
+        collect_use_decls(&program.items, &mut Vec::new(), &mut uses);
+        self.resolve_trait_uses(uses)?;
         Ok(())
+    }
+
+    fn resolve_trait_uses(
+        &mut self,
+        uses: HashMap<Vec<String>, Vec<pl_ast::UseDecl>>,
+    ) -> Result<(), TypeError> {
+        for (module, declarations) in uses {
+            let mut imports = HashMap::new();
+            for use_decl in declarations {
+                let segments: Vec<String> = use_decl
+                    .path
+                    .iter()
+                    .map(|segment| segment.name.clone())
+                    .collect();
+                if use_decl.glob {
+                    let target_module = segments;
+                    for (qualified, item) in &self.qualified_traits {
+                        if item.module == target_module && item.is_pub {
+                            let alias = qualified
+                                .rsplit("::")
+                                .next()
+                                .unwrap_or(qualified)
+                                .to_string();
+                            imports.insert(alias, qualified.clone());
+                        }
+                    }
+                    continue;
+                }
+                let Some((name, _)) = segments.split_last() else {
+                    continue;
+                };
+                let qualified = segments.join("::");
+                let Some(item) = self.qualified_traits.get(&qualified) else {
+                    continue;
+                };
+                if !item.is_pub && item.module != module {
+                    return Err(TypeError::new(
+                        format!("`{qualified}` не является публичным типажом"),
+                        use_decl.span,
+                    ));
+                }
+                imports.insert(name.clone(), qualified);
+            }
+            self.module_trait_imports.insert(module, imports);
+        }
+        Ok(())
+    }
+
+    fn trait_visible_from(&self, name: &str) -> bool {
+        let Some(visibility) = self.trait_modules.get(name) else {
+            return true;
+        };
+        if visibility.module.is_empty()
+            || visibility.module == self.current_module
+            || self.current_module.starts_with(&visibility.module)
+        {
+            return true;
+        }
+        if !visibility.is_pub {
+            return false;
+        }
+        self.module_trait_imports
+            .get(&self.current_module)
+            .is_some_and(|imports| {
+                imports
+                    .values()
+                    .any(|qualified| qualified == &visibility.qualified)
+            })
     }
 
     fn check_trait_default_body(
@@ -1934,10 +2078,17 @@ impl Checker {
 
     fn collect_impls(&mut self, program: &Program) -> Result<(), TypeError> {
         let mut decls = Vec::new();
-        collect_impl_decls(&program.items, &mut decls);
+        collect_impl_decls_with_modules(&program.items, &mut Vec::new(), &mut decls);
 
-        for decl in decls {
+        for (decl, module) in decls {
+            self.current_module = module;
             let trait_name = decl.trait_name.name.clone();
+            if !self.trait_visible_from(&trait_name) {
+                return Err(TypeError::new(
+                    format!("типаж `{trait_name}` не виден из текущего модуля"),
+                    decl.trait_name.span,
+                ));
+            }
             let Some(trait_def) = self.traits.get(&trait_name).cloned() else {
                 return Err(TypeError::new(
                     format!("неизвестный типаж `{trait_name}`"),
@@ -2508,6 +2659,12 @@ impl Checker {
                     if !self.is_known_trait(&bound.name) {
                         return Err(TypeError::new(
                             format!("неизвестный типаж `{}`", bound.name),
+                            bound.span,
+                        ));
+                    }
+                    if !self.trait_visible_from(&bound.name) {
+                        return Err(TypeError::new(
+                            format!("типаж `{}` не виден из текущего модуля", bound.name),
                             bound.span,
                         ));
                     }
@@ -4193,6 +4350,12 @@ impl Checker {
                     .iter()
                     .rev()
                     .any(|scope| scope.contains_key(&ident.name));
+                if !is_local && !self.variant_visible_from(&ident.name, false) {
+                    return Err(TypeError::new(
+                        format!("вариант `{}` не виден из текущего модуля", ident.name),
+                        ident.span,
+                    ));
+                }
                 if !is_local {
                     if let Some(visibility) = self.function_modules.get(&ident.name) {
                         if !self.function_visible_from(visibility) {
@@ -4227,6 +4390,16 @@ impl Checker {
                     .map(|segment| segment.name.as_str())
                     .collect::<Vec<_>>()
                     .join("::");
+                let last_name = segments
+                    .last()
+                    .map(|segment| segment.name.as_str())
+                    .unwrap_or("");
+                if !self.variant_visible_from(last_name, segments.len() > 1) {
+                    return Err(TypeError::new(
+                        format!("вариант `{last_name}` не виден из текущего модуля"),
+                        *span,
+                    ));
+                }
                 if let Some(visibility) = self.qualified_functions.get(&full) {
                     if !visibility.is_pub
                         && visibility.module != self.current_module
@@ -4849,6 +5022,12 @@ impl Checker {
         match pattern {
             Pattern::Wildcard { .. } => Ok(()),
             Pattern::Ident(ident) => {
+                if !self.variant_visible_from(&ident.name, false) {
+                    return Err(TypeError::new(
+                        format!("вариант `{}` не виден из текущего модуля", ident.name),
+                        ident.span,
+                    ));
+                }
                 let uppercase = ident
                     .name
                     .chars()
@@ -5328,11 +5507,19 @@ fn collect_use_decls(
     }
 }
 
-fn collect_trait_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::TraitDecl>) {
+fn collect_trait_decls_with_modules<'a>(
+    items: &'a [Item],
+    module: &mut Vec<String>,
+    out: &mut Vec<(&'a pl_ast::TraitDecl, Vec<String>)>,
+) {
     for item in items {
         match item {
-            Item::Trait(decl) => out.push(decl),
-            Item::Mod(module) => collect_trait_decls(&module.items, out),
+            Item::Trait(decl) => out.push((decl, module.clone())),
+            Item::Mod(decl) => {
+                module.push(decl.name.name.clone());
+                collect_trait_decls_with_modules(&decl.items, module, out);
+                module.pop();
+            }
             _ => {}
         }
     }
@@ -5418,11 +5605,19 @@ fn logic_goal_vars(goal: &LogicGoal) -> Vec<String> {
     out
 }
 
-fn collect_impl_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::ImplDecl>) {
+fn collect_impl_decls_with_modules<'a>(
+    items: &'a [Item],
+    module: &mut Vec<String>,
+    out: &mut Vec<(&'a pl_ast::ImplDecl, Vec<String>)>,
+) {
     for item in items {
         match item {
-            Item::Impl(decl) => out.push(decl),
-            Item::Mod(module) => collect_impl_decls(&module.items, out),
+            Item::Impl(decl) => out.push((decl, module.clone())),
+            Item::Mod(decl) => {
+                module.push(decl.name.name.clone());
+                collect_impl_decls_with_modules(&decl.items, module, out);
+                module.pop();
+            }
             _ => {}
         }
     }
@@ -6056,6 +6251,87 @@ mod tests {
     fn rejects_return_type_mismatch() {
         let error = check_src("fn f() -> Int {\n  \"x\"\n}").unwrap_err();
         assert!(error.message.contains("несовместимые типы"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_module_trait_visibility() {
+        expect_ok(
+            r#"mod pretty {
+  pub trait Pretty[T] {
+    fn pretty(x: T) -> Str
+  }
+}
+use pretty::Pretty
+impl Pretty[Int] {
+  fn pretty(x: Int) -> Str { "int:{x}" }
+}
+fn render[T: Pretty](value: T) -> Str { pretty(value) }
+fn main() { println(render(42)) }"#,
+        );
+
+        let error = check_src(
+            r#"mod pretty { pub trait Pretty[T] { fn pretty(x: T) -> Str } }
+impl Pretty[Int] { fn pretty(x: Int) -> Str { "x" } }
+fn main() { println(1) }"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("типаж `Pretty` не виден"),
+            "{error:?}"
+        );
+
+        let error = check_src(
+            r#"mod pretty { trait Pretty[T] { fn pretty(x: T) -> Str } }
+impl Pretty[Int] { fn pretty(x: Int) -> Str { "x" } }
+fn main() { println(1) }"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не виден"), "{error:?}");
+
+        let error = check_src(
+            r#"mod pretty { trait Pretty[T] { fn pretty(x: T) -> Str } }
+use pretty::Pretty
+fn main() { println(1) }"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не является публичным"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_module_variant_visibility() {
+        expect_ok(
+            r#"mod types { pub type Color = Red | Blue }
+use types::Color
+fn main() {
+  let c: Color = Red
+  match c {
+    Red => println("red")
+    Blue => println("blue")
+  }
+  let q: types::Color = types::Blue
+  println(q)
+}"#,
+        );
+
+        let error = check_src(
+            r#"mod types { pub type Color = Red | Blue }
+fn main() { let c = Red; println(c) }"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("вариант `Red` не виден"),
+            "{error:?}"
+        );
+
+        let error = check_src(
+            r#"mod types { type Private = Hidden | Visible }
+fn main() { let c = Hidden; println(c) }"#,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("вариант `Hidden` не виден"),
+            "{error:?}"
+        );
     }
 
     #[test]

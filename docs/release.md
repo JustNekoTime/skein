@@ -62,8 +62,8 @@ cargo build --release -p pl-cli
 - Нативный backtrace есть: shadow stack имён функций, panic печатает
   кадры с `file:line:column`. Есть DWARF v4 line info и `.symtab`/
   `.strtab`; разметка — по началам функций.
-- Модульная видимость enforced для функций; типы/типажи/варианты
-  остаются плоскими.
+- Модульная видимость enforced для функций, типов, типажей и вариантов;
+  методы типажей остаются глобальными именами.
 - `pl run` работает через интерпретатор; `pl build` — нативный путь.
 - TCP: есть nonblocking-примитивы и cooperative cancel, но нет
   epoll-реактора и отмены blocking I/O.

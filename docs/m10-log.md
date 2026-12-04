@@ -2,15 +2,17 @@
 
 Формат: время, что сделано, зачем, что это дало.
 
-## 23:22–23:40 — Модульная видимость функций и типов
+## 23:22–23:47 — Модульная видимость функций, типов, типажей и вариантов
 
-**Что:** добавлены `function_modules`, `qualified_functions`, `module_imports`,
-`type_modules`, `qualified_types`, `module_type_imports` и
-`current_module` в type checker. `mod`/`use` теперь влияют на
-видимость функций и типов: private доступны только внутри модуля
-(и вложенным), `pub` — по qualified-пути, `use path::name` даёт alias,
-`use path::*` импортирует публичные имена. `pl run` по умолчанию
-делает type check; для старого поведения есть `--no-check`.
+**Что:** добавлены `function_modules`, `qualified_functions`, `type_modules`,
+`qualified_types`, `variant_types`, `trait_modules`,
+`qualified_traits`, `module_imports`, `module_type_imports`,
+`module_trait_imports` и `current_module` в type checker. `mod`/`use`
+теперь влияют на видимость функций, типов, вариантов и типажей:
+private доступны только внутри модуля (и вложенным), `pub` — по
+qualified-пути, `use path::name` даёт alias, `use path::*` импортирует
+публичные имена. `pl run` по умолчанию делает type check; для старого
+поведения есть `--no-check`.
 
 **Зачем:** закрыть главный language-level gap M10: до этого `pub`/`use`
 игнорировались, а все имена были плоскими.
@@ -19,9 +21,11 @@
 `secret()` без `use`, `use elf::secret` для private; валидные
 `use elf::header` и `use elf::*` работают. Для типов проверяются
 private/pub, `use` и qualified-пути. Покрыто
-`checks_module_visibility_and_use`, `checks_module_type_visibility`.
+`checks_module_visibility_and_use`, `checks_module_type_visibility`,
+`checks_module_variant_visibility`, `checks_module_trait_visibility`.
 
-**Ограничение:** типажи и варианты ADT остаются плоскими.
+**Ограничение:** методы типажей остаются глобальными именами, а не
+полноценными namespace-методами.
 
 ## 23:26 — Отмена задач
 
@@ -77,7 +81,8 @@ Rust-тест проверяет `None` до клиента, `Some` после �
 
 ## 23:35 — Проверка
 
-- 224 теста, `clippy -D warnings` чист.
+- 226 тестов, `clippy -D warnings` чист; пример `examples/modules.pl`
+  проверяет видимость функций/типов/вариантов/типажей.
 - Все примеры `pl check`/`pl run`.
 - Native x86-64/ARM64 smoke, DWARF проверен вручную через
   `readelf`/`addr2line`.
