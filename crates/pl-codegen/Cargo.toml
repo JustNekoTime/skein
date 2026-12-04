@@ -7,7 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 pl-ir = { workspace = true }
-cranelift-codegen = "0.121.2"
+cranelift-codegen = { version = "0.121.2", features = ["arm64"] }
 cranelift-entity = "0.121.2"
 cranelift-frontend = "0.121.2"
 cranelift-module = "0.121.2"

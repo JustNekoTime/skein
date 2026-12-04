@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M4c (в процессе, opt-level). Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M4c (в процессе, x86-64 + ARM64). Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -30,7 +30,9 @@ Bool, записям и guard'ам. `main(args: [Str])` получает argv, `
 завершает процесс с заданным кодом. ELF получил таблицу секций
 `.text/.data/.bss/.runtime/.heap/.shstrtab`. 164 теста;
 `clippy -D warnings` чист. `pl build --release` включает Cranelift
-opt_level=speed. Логика, M2e, ARM64 и DWARF — в следующих milestone'ах.
+opt_level=speed; `--target aarch64` собирает статический ARM64 ELF
+с AArch64 syscall-заглушками. Логика, M2e и DWARF — в следующих
+milestone'ах.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -118,6 +120,10 @@ pl build examples/native_hello.pl -o /tmp/pl-native-hello
 pl build examples/native_arith.pl --release -o /tmp/pl-native-arith
 # build ok: /tmp/pl-native-arith
 
+pl build examples/native_hello.pl --target aarch64 -o /tmp/pl-native-arm
+qemu-aarch64-static /tmp/pl-native-arm
+# hello, native pl
+
 /tmp/pl-native-hello
 # hello, native pl
 
@@ -174,12 +180,14 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   и интерполяция — дальше в M4b.
 - ELF разделён на RX-код, RW-данные и RW runtime/heap; section headers
   `.text/.data/.bss/.runtime/.heap/.shstrtab` уже есть.
-- ARM64, DWARF и оптимизации ещё не сделаны.
+- ARM64 поддержан для всего текущего нативного подмножества (проверяется
+  через qemu-aarch64); DWARF и backtrace ещё не сделаны.
 - Аллокатор — bump-only на 16 MiB без освобождения; `Drop`/free появятся
   вместе с полноценным runtime.
 - Рантайм — `_start`, `write`, `exit`, печать, heap, argv и `panic`;
   unwinding и backtrace ещё нет.
-- Целевая платформа — Linux x86-64; ARM64 и системный ABI-слой позже.
+- Целевые платформы — Linux x86-64 и ARM64; системный ABI-слой
+  (envp/auxv, TLS, сигналы) позже.
 - `pl run` по-прежнему использует интерпретатор, `pl build` — нативный путь.
 
 ## Структура
@@ -192,7 +200,7 @@ crates/
   pl-types/    # M2–M3h: HM, ADT, traits, records, move/linear/borrow/NLL
   pl-interp/   # M1 tree-walking интерпретатор
   pl-ir/       # M4a: core IR и lowering из AST
-  pl-codegen/  # M4a: Cranelift, syscall-заглушки, ELF-линкер
+  pl-codegen/  # Cranelift, x86-64/ARM64 syscall-заглушки, ELF-линкер
   pl-cli/      # CLI: lex / parse / check / run / build
 docs/
   design.md    # дизайн языка и архитектура
@@ -257,7 +265,8 @@ crates/pl-parser/tests/
 - [x] M4b.2e: аргументы `main`, `panic`, нативные ADT/string примеры.
 - [x] M4c.1: section headers, `exit(code)`, native exit-код.
 - [x] M4c.2a: `pl build --release`, Cranelift opt_level=speed.
-- [ ] M4c.2b: ARM64, DWARF.
+- [x] M4c.2b: ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
+- [ ] M4c.2c: DWARF, backtrace.
 - [ ] M4c: ARM64, нормальные section headers, отладочная информация.
 - [ ] M5: логика с cut и табилизацией.
 - [ ] M6: async + multicore work-stealing.

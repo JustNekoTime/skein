@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.26 (черновик)
+**Версия:** 0.27 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -858,7 +858,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.26 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3h, M4a–M4c.2a).
+- [x] Дизайн-док v0.27 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3h, M4a–M4c.2b).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1031,10 +1031,13 @@ heap-блоки с каноническим layout'ом (сортировка п
 **M4c.1 реализовано:** таблица секций (`.text/.data/.bss/.runtime/.heap/
 .shstrtab`), `exit(code)`, native exit-код.
 
-**M4c.2a реализовано:** `pl build --release` → Cranelift `opt_level=speed`;
-164 теста.
+**M4c.2a реализовано:** `pl build --release` → Cranelift `opt_level=speed`.
 
-**M4c.2b:** ARM64, DWARF.
+**M4c.2b реализовано:** ARM64 ELF (Cranelift AArch64), отдельные
+AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
+`pl build --target aarch64`; тест под qemu-aarch64. 165 тестов.
+
+**M4c.2c:** DWARF, backtrace.
 **M4c:** ARM64, DWARF, оптимизации.
 
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
@@ -1232,7 +1235,8 @@ fn main() -> Result[(), Error] {
 - [x] **M4b.2e:** аргументы `main`, `panic`, нативные ADT/string примеры.
 - [x] **M4c.1:** section headers, `exit(code)`, native exit-код.
 - [x] **M4c.2a:** `pl build --release`, Cranelift opt_level=speed.
-- [ ] **M4c.2b:** ARM64, DWARF.
+- [x] **M4c.2b:** ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
+- [ ] **M4c.2c:** DWARF, backtrace.
 - [ ] **M4c:** ARM64, DWARF, оптимизации.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,

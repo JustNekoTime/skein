@@ -1,0 +1,378 @@
+# AArch64 syscall-заглушки M4c (минимальный набор: hello/arith).
+# Сборка:
+#   clang -target aarch64-linux-gnu -c stubs_aarch64.s -o stubs_aarch64.o
+#   llvm-objcopy -O binary --only-section=.text stubs_aarch64.o stubs_aarch64.bin
+.text
+
+# _start: argc/argv со стека, вызов __pl_entry, exit(x0).
+.global _start
+_start:
+    ldr x0, [sp]
+    add x1, sp, #8
+    bl __pl_entry
+    mov x8, #93
+    svc #0
+
+# pl_print(ptr, len): write(1, ptr, len)
+.global pl_print
+pl_print:
+    mov x2, x1
+    mov x1, x0
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    ret
+
+# pl_println_int(i64): десятичное число + '\n'.
+.global pl_println_int
+pl_println_int:
+    sub sp, sp, #64
+    mov x9, #10
+    mov x2, sp
+    add x2, x2, #40
+    mov x3, x2
+    mov x4, x0
+    cmp x4, #0
+    b.ge .positive
+    neg x4, x4
+    mov x12, #1
+    b .convert
+.positive:
+    mov x12, #0
+.convert:
+    udiv x10, x4, x9
+    msub x11, x10, x9, x4
+    add w11, w11, #48
+    sub x2, x2, #1
+    strb w11, [x2]
+    mov x4, x10
+    cbnz x4, .convert
+    cmp x12, #0
+    b.eq .write
+    sub x2, x2, #1
+    mov w11, #45
+    strb w11, [x2]
+.write:
+    mov x1, x2
+    sub x2, x3, x2
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    mov w11, #10
+    strb w11, [x3]
+    mov x1, x3
+    mov x2, #1
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    add sp, sp, #64
+    ret
+
+# pl_exit(code)
+.global pl_exit
+pl_exit:
+    mov x8, #93
+    svc #0
+
+# pl_panic(Str*): сообщение в stderr + exit(101).
+.global pl_panic
+pl_panic:
+    ldr x2, [x0]
+    add x1, x0, #8
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    sub sp, sp, #16
+    mov w11, #10
+    strb w11, [sp]
+    mov x1, sp
+    mov x2, #1
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    add sp, sp, #16
+    mov x0, #101
+    mov x8, #93
+    svc #0
+
+# pl_alloc(size) -> ptr: bump-allocator.
+.global pl_alloc
+pl_alloc:
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .alloc_oom
+    str x11, [x9]
+    mov x0, x10
+    ret
+.alloc_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_str_len(Str*) -> i64
+.global pl_str_len
+pl_str_len:
+    ldr x0, [x0]
+    ret
+
+# pl_println_str(Str*)
+.global pl_println_str
+pl_println_str:
+    ldr x2, [x0]
+    add x1, x0, #8
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    sub sp, sp, #16
+    mov w11, #10
+    strb w11, [sp]
+    mov x1, sp
+    mov x2, #1
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    add sp, sp, #16
+    ret
+
+# pl_str_eq(a, b) -> Bool
+.global pl_str_eq
+pl_str_eq:
+    ldr x2, [x0]
+    ldr x3, [x1]
+    cmp x2, x3
+    b.ne .str_eq_false
+    add x0, x0, #8
+    add x1, x1, #8
+    cbz x2, .str_eq_true
+.str_eq_loop:
+    ldrb w4, [x0]
+    ldrb w5, [x1]
+    cmp w4, w5
+    b.ne .str_eq_false
+    add x0, x0, #1
+    add x1, x1, #1
+    subs x2, x2, #1
+    b.ne .str_eq_loop
+.str_eq_true:
+    mov w0, #1
+    ret
+.str_eq_false:
+    mov w0, #0
+    ret
+
+# pl_str_concat(a, b) -> Str*
+.global pl_str_concat
+pl_str_concat:
+    sub sp, sp, #64
+    str x0, [sp]
+    str x1, [sp, #8]
+    ldr x2, [x0]
+    ldr x3, [x1]
+    str x2, [sp, #16]
+    str x3, [sp, #24]
+    add x4, x2, x3
+    add x0, x4, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .str_concat_oom
+    str x11, [x9]
+    mov x8, x10
+    str x8, [sp, #32]
+    ldr x2, [sp, #16]
+    ldr x3, [sp, #24]
+    add x4, x2, x3
+    str x4, [x8]
+    ldr x9, [sp]
+    add x9, x9, #8
+    add x10, x8, #8
+    mov x11, x2
+    cbz x11, .str_copy_b
+.str_copy_a:
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    subs x11, x11, #1
+    b.ne .str_copy_a
+.str_copy_b:
+    ldr x9, [sp, #8]
+    add x9, x9, #8
+    ldr x11, [sp, #24]
+    cbz x11, .str_concat_done
+.str_copy_b_loop:
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    subs x11, x11, #1
+    b.ne .str_copy_b_loop
+.str_concat_done:
+    ldr x0, [sp, #32]
+    add sp, sp, #64
+    ret
+.str_concat_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_list_get(list, index) -> i64
+.global pl_list_get
+pl_list_get:
+    ldr x2, [x0]
+    cmp x1, x2
+    b.hs .list_get_bad
+    add x0, x0, #8
+    ldr x0, [x0, x1, lsl #3]
+    ret
+.list_get_bad:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_list_concat(a, b) -> list*
+.global pl_list_concat
+pl_list_concat:
+    sub sp, sp, #64
+    str x0, [sp]
+    str x1, [sp, #8]
+    ldr x2, [x0]
+    ldr x3, [x1]
+    str x2, [sp, #16]
+    str x3, [sp, #24]
+    add x4, x2, x3
+    lsl x0, x4, #3
+    add x0, x0, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .list_concat_oom
+    str x11, [x9]
+    mov x8, x10
+    str x8, [sp, #32]
+    ldr x4, [sp, #16]
+    ldr x5, [sp, #24]
+    add x4, x4, x5
+    str x4, [x8]
+    ldr x9, [sp]
+    add x9, x9, #8
+    add x10, x8, #8
+    ldr x11, [sp, #16]
+    cbz x11, .list_copy_b
+.list_copy_a:
+    ldr x12, [x9], #8
+    str x12, [x10], #8
+    subs x11, x11, #1
+    b.ne .list_copy_a
+.list_copy_b:
+    ldr x9, [sp, #8]
+    add x9, x9, #8
+    ldr x11, [sp, #24]
+    cbz x11, .list_concat_done
+.list_copy_b_loop:
+    ldr x12, [x9], #8
+    str x12, [x10], #8
+    subs x11, x11, #1
+    b.ne .list_copy_b_loop
+.list_concat_done:
+    ldr x0, [sp, #32]
+    add sp, sp, #64
+    ret
+.list_concat_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_args_list(argc, argv) -> [Str]; argv[0] пропускается.
+.global pl_args_list
+pl_args_list:
+    sub sp, sp, #96
+    str x0, [sp]
+    str x1, [sp, #8]
+    mov x2, #0
+    cmp x0, #1
+    b.le .args_count_ready
+    sub x2, x0, #1
+.args_count_ready:
+    str x2, [sp, #16]
+    lsl x0, x2, #3
+    add x0, x0, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .args_oom
+    str x11, [x9]
+    str x10, [sp, #24]
+    ldr x2, [sp, #16]
+    str x2, [x10]
+    mov x11, #1
+    str x11, [sp, #32]
+.args_loop:
+    ldr x11, [sp, #32]
+    ldr x12, [sp]
+    cmp x11, x12
+    b.hs .args_done
+    ldr x9, [sp, #8]
+    ldr x10, [x9, x11, lsl #3]
+    mov x12, #0
+.args_strlen:
+    ldrb w13, [x10, x12]
+    cbz w13, .args_have_len
+    add x12, x12, #1
+    b .args_strlen
+.args_have_len:
+    str x10, [sp, #40]
+    str x12, [sp, #48]
+    add x0, x12, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .args_oom
+    str x11, [x9]
+    mov x8, x10
+    ldr x2, [sp, #48]
+    str x2, [x8]
+    ldr x9, [sp, #40]
+    add x10, x8, #8
+    mov x11, x2
+    cbz x11, .args_copied
+.args_copy:
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    subs x11, x11, #1
+    b.ne .args_copy
+.args_copied:
+    ldr x9, [sp, #24]
+    add x9, x9, #8
+    ldr x11, [sp, #32]
+    sub x11, x11, #1
+    str x8, [x9, x11, lsl #3]
+    add x11, x11, #1
+    add x11, x11, #1
+    str x11, [sp, #32]
+    b .args_loop
+.args_done:
+    ldr x0, [sp, #24]
+    add sp, sp, #96
+    ret
+.args_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0

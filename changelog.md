@@ -3,6 +3,20 @@
 Время указано локально (UTC+05). Записи добавляются по мере работы;
 в каждой — что изменено и зачем.
 
+## 2026-12-04 19:35 — M4c.2b: ARM64
+
+- `Target::Aarch64` в `pl_codegen::Options`, `pl build --target aarch64`.
+- Cranelift AArch64 + ELF `EM_AARCH64`; линкер понимает
+  `CALL26/JUMP26/ADRP/ADD_ABS_LO12_NC/LDST*_ABS_LO12_NC/ABS64`.
+- Отдельные AArch64 syscall-заглушки: `_start`, write/exit, itoa,
+  bump-alloc, Str/List runtime, argv, panic.
+- Тест компилирует ARM64 ELF и запускает его через `qemu-aarch64-static`:
+  строки, списки, ADT/match, аргументы.
+- 165 тестов.
+
+**Зачем:** вторая целевая платформа из дизайна; заодно проверяется, что
+IR и линкер не привязаны к одной архитектуре.
+
 ## 2026-12-04 19:26 — M4c.2a: release-оптимизация
 
 - `pl_codegen::Options { optimize }`; `compile_with`.

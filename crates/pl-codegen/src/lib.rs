@@ -43,10 +43,34 @@ impl fmt::Display for CodegenError {
 
 impl std::error::Error for CodegenError {}
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    #[default]
+    X86_64,
+    Aarch64,
+}
+
+impl Target {
+    fn isa_name(self) -> &'static str {
+        match self {
+            Target::X86_64 => "x86_64-unknown-linux-gnu",
+            Target::Aarch64 => "aarch64-unknown-linux-gnu",
+        }
+    }
+
+    fn machine(self) -> u16 {
+        match self {
+            Target::X86_64 => 62,
+            Target::Aarch64 => 183,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
     /// Включить Cranelift opt_level=speed.
     pub optimize: bool,
+    pub target: Target,
 }
 
 /// Скомпилировать IR в статический ELF x86-64.
@@ -56,7 +80,7 @@ pub fn compile(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
 
 pub fn compile_with(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, CodegenError> {
     let object = emit_object(module, options)?;
-    link_object(&object)
+    link_object(&object, options.target)
 }
 
 fn cl_type(ty: Type) -> Option<cl::Type> {
@@ -113,8 +137,8 @@ fn emit_object(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, Code
     flag_builder
         .set("opt_level", if options.optimize { "speed" } else { "none" })
         .map_err(|error| CodegenError::new(format!("cranelift flags: {error}")))?;
-    let isa_builder = cranelift_codegen::isa::lookup_by_name("x86_64-unknown-linux-gnu")
-        .map_err(|error| CodegenError::new(format!("x86_64 target: {error}")))?;
+    let isa_builder = cranelift_codegen::isa::lookup_by_name(options.target.isa_name())
+        .map_err(|error| CodegenError::new(format!("target: {error}")))?;
     let isa = isa_builder
         .finish(settings::Flags::new(flag_builder))
         .map_err(|error| CodegenError::new(format!("cranelift isa: {error}")))?;
@@ -813,6 +837,65 @@ const STUB_STR_LEN_OFFSET: usize = 0x1c3;
 const STUB_ARGS_LIST_OFFSET: usize = 0x27b;
 const STUB_PANIC_OFFSET: usize = 0x38c;
 const STUB_EXIT_OFFSET: usize = 0x3c6;
+
+const RUNTIME_STUBS_AARCH64: &[u8] = include_bytes!("../runtime/stubs_aarch64.bin");
+
+struct StubLayout {
+    bytes: &'static [u8],
+    print: usize,
+    print_int: usize,
+    println_str: Option<usize>,
+    str_concat: Option<usize>,
+    str_eq: Option<usize>,
+    str_len: Option<usize>,
+    alloc: Option<usize>,
+    list_get: Option<usize>,
+    list_concat: Option<usize>,
+    args_list: Option<usize>,
+    panic: usize,
+    exit: usize,
+}
+
+const X86_STUBS: StubLayout = StubLayout {
+    bytes: RUNTIME_STUBS,
+    print: STUB_PRINT_OFFSET,
+    print_int: STUB_PRINT_INT_OFFSET,
+    println_str: Some(STUB_PRINTLN_STR_OFFSET),
+    str_concat: Some(STUB_STR_CONCAT_OFFSET),
+    str_eq: Some(STUB_STR_EQ_OFFSET),
+    str_len: Some(STUB_STR_LEN_OFFSET),
+    alloc: Some(STUB_ALLOC_OFFSET),
+    list_get: Some(STUB_LIST_GET_OFFSET),
+    list_concat: Some(STUB_LIST_CONCAT_OFFSET),
+    args_list: Some(STUB_ARGS_LIST_OFFSET),
+    panic: STUB_PANIC_OFFSET,
+    exit: STUB_EXIT_OFFSET,
+};
+
+const AARCH64_STUBS: StubLayout = StubLayout {
+    bytes: RUNTIME_STUBS_AARCH64,
+    print: 0x14,
+    print_int: 0x2c,
+    println_str: Some(0x150),
+    str_concat: Some(0x1d8),
+    str_eq: Some(0x18c),
+    str_len: Some(0x148),
+    alloc: Some(0x110),
+    list_get: Some(0x294),
+    list_concat: Some(0x2b8),
+    args_list: Some(0x378),
+    panic: 0xcc,
+    exit: 0xc4,
+};
+
+impl Target {
+    fn stubs(self) -> &'static StubLayout {
+        match self {
+            Target::X86_64 => &X86_STUBS,
+            Target::Aarch64 => &AARCH64_STUBS,
+        }
+    }
+}
 const STUB_ALLOC_OFFSET: usize = 0x9f;
 const STUB_LIST_GET_OFFSET: usize = 0x1c7;
 const STUB_LIST_CONCAT_OFFSET: usize = 0x1e1;
@@ -829,7 +912,7 @@ struct LinkSection {
     undefined: bool,
 }
 
-fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
+fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenError> {
     let file = object::File::parse(object_bytes)
         .map_err(|error| CodegenError::new(format!("object parse: {error}")))?;
 
@@ -863,21 +946,14 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
         });
     }
 
+    let stubs = target.stubs();
     let mut output = vec![0u8; ELF_TEXT_OFFSET as usize];
     let start_address = ELF_BASE + ELF_TEXT_OFFSET;
-    output.extend_from_slice(RUNTIME_STUBS);
-    let print_address = start_address + STUB_PRINT_OFFSET as u64;
-    let print_int_address = start_address + STUB_PRINT_INT_OFFSET as u64;
-    let println_str_address = start_address + STUB_PRINTLN_STR_OFFSET as u64;
-    let str_concat_address = start_address + STUB_STR_CONCAT_OFFSET as u64;
-    let str_eq_address = start_address + STUB_STR_EQ_OFFSET as u64;
-    let str_len_address = start_address + STUB_STR_LEN_OFFSET as u64;
-    let alloc_address = start_address + STUB_ALLOC_OFFSET as u64;
-    let list_get_address = start_address + STUB_LIST_GET_OFFSET as u64;
-    let list_concat_address = start_address + STUB_LIST_CONCAT_OFFSET as u64;
-    let args_list_address = start_address + STUB_ARGS_LIST_OFFSET as u64;
-    let panic_address = start_address + STUB_PANIC_OFFSET as u64;
-    let exit_address = start_address + STUB_EXIT_OFFSET as u64;
+    output.extend_from_slice(stubs.bytes);
+    let print_address = start_address + stubs.print as u64;
+    let print_int_address = start_address + stubs.print_int as u64;
+    let panic_address = start_address + stubs.panic as u64;
+    let exit_address = start_address + stubs.exit as u64;
 
     for section in sections
         .iter_mut()
@@ -954,16 +1030,22 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
     externals.insert("_start".to_string(), start_address);
     externals.insert("pl_print".to_string(), print_address);
     externals.insert("pl_println_int".to_string(), print_int_address);
-    externals.insert("pl_println_str".to_string(), println_str_address);
-    externals.insert("pl_str_concat".to_string(), str_concat_address);
-    externals.insert("pl_str_eq".to_string(), str_eq_address);
-    externals.insert("pl_str_len".to_string(), str_len_address);
-    externals.insert("pl_alloc".to_string(), alloc_address);
-    externals.insert("pl_list_get".to_string(), list_get_address);
-    externals.insert("pl_list_concat".to_string(), list_concat_address);
-    externals.insert("pl_args_list".to_string(), args_list_address);
     externals.insert("pl_panic".to_string(), panic_address);
     externals.insert("pl_exit".to_string(), exit_address);
+    for (name, offset) in [
+        ("pl_println_str", stubs.println_str),
+        ("pl_str_concat", stubs.str_concat),
+        ("pl_str_eq", stubs.str_eq),
+        ("pl_str_len", stubs.str_len),
+        ("pl_alloc", stubs.alloc),
+        ("pl_list_get", stubs.list_get),
+        ("pl_list_concat", stubs.list_concat),
+        ("pl_args_list", stubs.args_list),
+    ] {
+        if let Some(offset) = offset {
+            externals.insert(name.to_string(), start_address + offset as u64);
+        }
+    }
     let entry_address = file
         .symbols()
         .find(|symbol| symbol.name().ok() == Some("__pl_entry"))
@@ -980,12 +1062,31 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
         .transpose()?
         .ok_or_else(|| CodegenError::new("в объекте нет символа `__pl_entry`"))?;
 
-    // `_start`: call __pl_entry (rel32 на позиции 10, next ip = +14).
-    let call_offset = ELF_TEXT_OFFSET as usize + 10;
-    let displacement = entry_address as i64 - (start_address as i64 + 14);
-    let displacement = i32::try_from(displacement)
-        .map_err(|_| CodegenError::new("__pl_entry слишком далеко от _start"))?;
-    output[call_offset..call_offset + 4].copy_from_slice(&displacement.to_le_bytes());
+    match target {
+        Target::X86_64 => {
+            // call rel32 на позиции 10, next ip = +14.
+            let call_offset = ELF_TEXT_OFFSET as usize + 10;
+            let displacement = entry_address as i64 - (start_address as i64 + 14);
+            let displacement = i32::try_from(displacement)
+                .map_err(|_| CodegenError::new("__pl_entry слишком далеко от _start"))?;
+            output[call_offset..call_offset + 4].copy_from_slice(&displacement.to_le_bytes());
+        }
+        Target::Aarch64 => {
+            // bl imm26 на позиции 8; pc = адрес инструкции.
+            let call_offset = ELF_TEXT_OFFSET as usize + 8;
+            let delta = (entry_address as i64 - (start_address as i64 + 8)) >> 2;
+            if !(-(1i64 << 25)..(1i64 << 25)).contains(&delta) {
+                return Err(CodegenError::new("__pl_entry слишком далеко от _start"));
+            }
+            let mut word = u32::from_le_bytes(
+                output[call_offset..call_offset + 4]
+                    .try_into()
+                    .expect("instruction"),
+            );
+            word = (word & !0x03ff_ffff) | (delta as u32 & 0x03ff_ffff);
+            output[call_offset..call_offset + 4].copy_from_slice(&word.to_le_bytes());
+        }
+    }
 
     let mut symbol_names = HashMap::new();
     for symbol in file.symbols() {
@@ -1005,7 +1106,7 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
         }
         let mut data = section.data.clone();
         for (offset, relocation) in &section.relocations {
-            let target = match relocation.target() {
+            let symbol_value = match relocation.target() {
                 RelocationTarget::Symbol(index) => {
                     resolve_symbol(index, &symbol_addresses, &symbol_names, &externals)?
                 }
@@ -1018,7 +1119,14 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
                 }
             };
             let place = section.address + offset;
-            apply_relocation(&mut data, *offset as usize, relocation, target, place)?;
+            apply_relocation(
+                &mut data,
+                *offset as usize,
+                relocation,
+                target,
+                symbol_value,
+                place,
+            )?;
         }
         let start = section.file_offset;
         output[start..start + data.len()].copy_from_slice(&data);
@@ -1138,6 +1246,7 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
         shoff as u64,
         headers.len() as u16,
         6,
+        target.machine(),
     );
     Ok(output)
 }
@@ -1207,6 +1316,7 @@ fn apply_relocation(
     data: &mut [u8],
     offset: usize,
     relocation: &object::Relocation,
+    target: Target,
     symbol: u64,
     place: u64,
 ) -> Result<(), CodegenError> {
@@ -1216,6 +1326,9 @@ fn apply_relocation(
         0
     };
     let addend = relocation.addend() + implicit;
+    if target == Target::Aarch64 {
+        return apply_relocation_aarch64(data, offset, relocation, symbol, place, addend);
+    }
     let value = match relocation.kind() {
         RelocationKind::Relative | RelocationKind::PltRelative => {
             (symbol as i64).wrapping_add(addend) - place as i64
@@ -1248,6 +1361,106 @@ fn apply_relocation(
             )));
         }
     }
+    Ok(())
+}
+
+fn apply_relocation_aarch64(
+    data: &mut [u8],
+    offset: usize,
+    relocation: &object::Relocation,
+    symbol: u64,
+    place: u64,
+    addend: i64,
+) -> Result<(), CodegenError> {
+    let r_type = match relocation.flags() {
+        object::RelocationFlags::Elf { r_type } => r_type,
+        other => {
+            return Err(CodegenError::new(format!(
+                "AArch64: неподдерживаемые flags {other:?}"
+            )));
+        }
+    };
+    let value = symbol as i64 + addend;
+    match r_type {
+        // R_AARCH64_ABS64
+        257 => write_u64(data, offset, value)?,
+        // R_AARCH64_CALL26 / R_AARCH64_JUMP26
+        282 | 283 => {
+            let delta = (value - place as i64) >> 2;
+            if !(-(1i64 << 25)..(1i64 << 25)).contains(&delta) {
+                return Err(CodegenError::new("AArch64 branch вне диапазона"));
+            }
+            let mut word = read_u32(data, offset)?;
+            word = (word & !0x03ff_ffff) | (delta as u32 & 0x03ff_ffff);
+            write_u32(data, offset, word)?;
+        }
+        // R_AARCH64_ADR_PREL_PG_HI21
+        275 => {
+            let target_page = value & !0xfff;
+            let place_page = (place & !0xfff) as i64;
+            let delta = (target_page - place_page) >> 12;
+            if !(-(1i64 << 20)..(1i64 << 20)).contains(&delta) {
+                return Err(CodegenError::new("AArch64 ADRP вне диапазона"));
+            }
+            let delta = delta as u32;
+            let mut word = read_u32(data, offset)?;
+            word &= !((0x3u32 << 29) | (0x7ffffu32 << 5));
+            word |= (delta & 0x3) << 29;
+            word |= ((delta >> 2) & 0x7ffff) << 5;
+            write_u32(data, offset, word)?;
+        }
+        // R_AARCH64_ADD_ABS_LO12_NC
+        277 => {
+            let mut word = read_u32(data, offset)?;
+            word &= !(0xfffu32 << 10);
+            word |= ((value as u64 & 0xfff) as u32) << 10;
+            write_u32(data, offset, word)?;
+        }
+        // R_AARCH64_LDST64_ABS_LO12_NC
+        285 => {
+            let mut word = read_u32(data, offset)?;
+            word &= !(0xfffu32 << 10);
+            word |= (((value as u64 & 0xfff) >> 3) as u32) << 10;
+            write_u32(data, offset, word)?;
+        }
+        // R_AARCH64_LDST128_ABS_LO12_NC
+        286 => {
+            let mut word = read_u32(data, offset)?;
+            word &= !(0xfffu32 << 10);
+            word |= (((value as u64 & 0xfff) >> 4) as u32) << 10;
+            write_u32(data, offset, word)?;
+        }
+        other => {
+            return Err(CodegenError::new(format!(
+                "AArch64: неподдерживаемая релокация R_AARCH64_{other}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn read_u32(data: &[u8], offset: usize) -> Result<u32, CodegenError> {
+    let bytes: [u8; 4] = data
+        .get(offset..offset + 4)
+        .ok_or_else(|| CodegenError::new("релокация за концом секции"))?
+        .try_into()
+        .expect("slice length");
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn write_u32(data: &mut [u8], offset: usize, value: u32) -> Result<(), CodegenError> {
+    if offset + 4 > data.len() {
+        return Err(CodegenError::new("релокация за концом секции"));
+    }
+    data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn write_u64(data: &mut [u8], offset: usize, value: i64) -> Result<(), CodegenError> {
+    if offset + 8 > data.len() {
+        return Err(CodegenError::new("релокация за концом секции"));
+    }
+    data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     Ok(())
 }
 
@@ -1289,6 +1502,7 @@ fn write_elf_header(
     shoff: u64,
     shnum: u16,
     shstrndx: u16,
+    machine: u16,
 ) {
     output[0..4].copy_from_slice(b"\x7fELF");
     output[4] = 2; // ELFCLASS64
@@ -1297,8 +1511,8 @@ fn write_elf_header(
     output[7] = 0; // System V ABI
     // e_type = ET_EXEC
     output[16..18].copy_from_slice(&2u16.to_le_bytes());
-    // e_machine = EM_X86_64
-    output[18..20].copy_from_slice(&62u16.to_le_bytes());
+    // e_machine
+    output[18..20].copy_from_slice(&machine.to_le_bytes());
     // e_version
     output[20..24].copy_from_slice(&1u32.to_le_bytes());
     // e_entry
@@ -1351,9 +1565,20 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn compile_src(source: &str) -> Vec<u8> {
+        compile_src_with(source, Target::X86_64)
+    }
+
+    fn compile_src_with(source: &str, target: Target) -> Vec<u8> {
         let program = pl_parser::parse_source(source).expect("parse");
         let module = pl_ir::lower(&program).expect("lower");
-        compile(&module).expect("compile")
+        compile_with(
+            &module,
+            Options {
+                optimize: false,
+                target,
+            },
+        )
+        .expect("compile")
     }
 
     fn program_headers(elf: &[u8]) -> Vec<(u32, u64, u64)> {
@@ -1617,6 +1842,55 @@ mod tests {
         let output = run_elf(&elf);
         assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
         assert_eq!(output.status.code(), Some(7));
+    }
+
+    #[test]
+    fn runs_native_aarch64_when_qemu_is_available() {
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let elf = compile_src_with(
+            "type Pair = One(Int) | Two(Int, Int)\n\
+             fn score(pair: Pair) -> Int {\n\
+             \x20 match pair { One(x) => x, Two(a, b) => a + b }\n\
+             \x20 }\n\
+             fn main(args: [Str]) -> Int {\n\
+             \x20 println(\"arm\")\n\
+             \x20 let xs = [1, 2, 3]\n\
+             \x20 for x in xs { println(x) }\n\
+             \x20 println(score(Two(4, 5)))\n\
+             \x20 for arg in args { println(arg) }\n\
+             \x20 0\n\
+             \x20 }",
+            Target::Aarch64,
+        );
+        assert_eq!(u16::from_le_bytes(elf[18..20].try_into().unwrap()), 183);
+        let path = std::env::temp_dir().join(format!(
+            "pl_native_arm_{}_{}.elf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, &elf).expect("write elf");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let output = Command::new("qemu-aarch64-static")
+            .arg(&path)
+            .arg("one")
+            .output()
+            .expect("run aarch64 binary");
+        let _ = std::fs::remove_file(path);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "arm\n1\n2\n3\n9\none\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
     }
 
     #[test]

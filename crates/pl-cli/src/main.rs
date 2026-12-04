@@ -186,6 +186,7 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
         &module,
         pl_codegen::Options {
             optimize: build.release,
+            target: build.target,
         },
     ) {
         Ok(elf) => elf,
@@ -216,11 +217,13 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
 struct BuildArgs {
     output: String,
     release: bool,
+    target: pl_codegen::Target,
 }
 
 fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
     let mut output = None;
     let mut release = false;
+    let mut target = pl_codegen::Target::X86_64;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -235,12 +238,26 @@ fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
                 release = true;
                 index += 1;
             }
+            "--target" => {
+                let Some(value) = args.get(index + 1) else {
+                    return Err("после --target нужен triple".into());
+                };
+                target = match value.as_str() {
+                    "x86_64" | "x86_64-unknown-linux-gnu" => pl_codegen::Target::X86_64,
+                    "aarch64" | "arm64" | "aarch64-unknown-linux-gnu" => {
+                        pl_codegen::Target::Aarch64
+                    }
+                    other => return Err(format!("неизвестный target `{other}`")),
+                };
+                index += 2;
+            }
             other => return Err(format!("неизвестный аргумент build: `{other}`")),
         }
     }
     Ok(BuildArgs {
         output: output.unwrap_or_else(|| "a.out".to_string()),
         release,
+        target,
     })
 }
 
