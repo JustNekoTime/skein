@@ -391,6 +391,13 @@ struct FunctionVisibility {
 }
 
 #[derive(Clone)]
+struct TypeVisibility {
+    module: Vec<String>,
+    qualified: String,
+    is_pub: bool,
+}
+
+#[derive(Clone)]
 struct FunctionInfo {
     name: String,
     module: Vec<String>,
@@ -426,7 +433,10 @@ struct Checker {
     current_ref_params: Vec<Vec<RefParam>>,
     function_modules: HashMap<String, FunctionVisibility>,
     qualified_functions: HashMap<String, FunctionVisibility>,
+    type_modules: HashMap<String, TypeVisibility>,
+    qualified_types: HashMap<String, TypeVisibility>,
     module_imports: HashMap<Vec<String>, HashMap<String, String>>,
+    module_type_imports: HashMap<Vec<String>, HashMap<String, String>>,
     current_module: Vec<String>,
     current_block_tail: Vec<Stmt>,
     next_borrow_id: u64,
@@ -463,7 +473,10 @@ impl Checker {
             current_ref_params: Vec::new(),
             function_modules: HashMap::new(),
             qualified_functions: HashMap::new(),
+            type_modules: HashMap::new(),
+            qualified_types: HashMap::new(),
             module_imports: HashMap::new(),
+            module_type_imports: HashMap::new(),
             current_module: Vec::new(),
             current_block_tail: Vec::new(),
             next_borrow_id: 1,
@@ -636,9 +649,9 @@ impl Checker {
 
     fn collect_type_defs(&mut self, program: &Program) -> Result<(), TypeError> {
         let mut decls = Vec::new();
-        collect_type_decls(&program.items, &mut decls);
+        collect_type_decls_with_modules(&program.items, &mut Vec::new(), &mut decls);
 
-        for decl in decls {
+        for (decl, module) in decls {
             let name = decl.name.name.clone();
             if self.type_defs.contains_key(&name) {
                 return Err(TypeError::new(
@@ -681,14 +694,109 @@ impl Checker {
                     expr: Some(decl.value.clone()),
                 },
             );
+            let qualified = if module.is_empty() {
+                name.clone()
+            } else {
+                format!("{}::{}", module.join("::"), name)
+            };
+            let visibility = TypeVisibility {
+                module: module.clone(),
+                qualified: qualified.clone(),
+                is_pub: decl.is_pub,
+            };
+            self.type_modules.insert(name.clone(), visibility.clone());
+            self.qualified_types.insert(qualified, visibility);
             self.type_order.push(name);
         }
 
+        let mut uses = HashMap::new();
+        collect_use_decls(&program.items, &mut Vec::new(), &mut uses);
+        self.resolve_type_uses(uses)?;
         Ok(())
+    }
+
+    fn resolve_type_uses(
+        &mut self,
+        uses: HashMap<Vec<String>, Vec<pl_ast::UseDecl>>,
+    ) -> Result<(), TypeError> {
+        for (module, declarations) in uses {
+            let mut imports = HashMap::new();
+            for use_decl in declarations {
+                let segments: Vec<String> = use_decl
+                    .path
+                    .iter()
+                    .map(|segment| segment.name.clone())
+                    .collect();
+                if use_decl.glob {
+                    let target_module = segments;
+                    for (qualified, item) in &self.qualified_types {
+                        if item.module == target_module && item.is_pub {
+                            let alias = qualified
+                                .rsplit("::")
+                                .next()
+                                .unwrap_or(qualified)
+                                .to_string();
+                            imports.insert(alias, qualified.clone());
+                        }
+                    }
+                    continue;
+                }
+                let Some((name, _)) = segments.split_last() else {
+                    continue;
+                };
+                let qualified = segments.join("::");
+                let Some(item) = self.qualified_types.get(&qualified) else {
+                    continue;
+                };
+                if !item.is_pub && item.module != module {
+                    return Err(TypeError::new(
+                        format!("`{qualified}` не является публичным типом"),
+                        use_decl.span,
+                    ));
+                }
+                imports.insert(name.clone(), qualified);
+            }
+            self.module_type_imports.insert(module, imports);
+        }
+        Ok(())
+    }
+
+    fn type_visible_from(&self, name: &str, full: &str) -> bool {
+        let visibility = self
+            .qualified_types
+            .get(full)
+            .or_else(|| self.type_modules.get(name));
+        let Some(visibility) = visibility else {
+            return true;
+        };
+        if visibility.module.is_empty() {
+            return true;
+        }
+        if visibility.module == self.current_module
+            || self.current_module.starts_with(&visibility.module)
+        {
+            return true;
+        }
+        if !visibility.is_pub {
+            return false;
+        }
+        if full == visibility.qualified && full.contains("::") {
+            return true;
+        }
+        self.module_type_imports
+            .get(&self.current_module)
+            .is_some_and(|imports| {
+                imports
+                    .values()
+                    .any(|qualified| qualified == &visibility.qualified)
+            })
     }
 
     fn resolve_all_type_defs(&mut self) -> Result<(), TypeError> {
         for name in self.type_order.clone() {
+            if let Some(visibility) = self.type_modules.get(&name) {
+                self.current_module = visibility.module.clone();
+            }
             self.resolve_type_body(&name)?;
         }
         Ok(())
@@ -839,6 +947,17 @@ impl Checker {
                 let Some(name) = path.last().map(|p| p.name.clone()) else {
                     return Err(TypeError::new("пустое имя типа", *span));
                 };
+                let full = path
+                    .iter()
+                    .map(|segment| segment.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                if !self.type_visible_from(&name, &full) {
+                    return Err(TypeError::new(
+                        format!("тип `{full}` не виден из текущего модуля"),
+                        *span,
+                    ));
+                }
 
                 if let Some(def) = self.type_defs.get(&name) {
                     if def.params.len() != args.len() {
@@ -2356,6 +2475,7 @@ impl Checker {
         collect_use_decls(&program.items, &mut Vec::new(), &mut uses);
 
         for (decl, module) in decls {
+            self.current_module = module.clone();
             let type_vars = decl
                 .type_params
                 .iter()
@@ -5151,11 +5271,19 @@ const BUILTIN_TYPE_NAMES: &[&str] = &[
     "Vec",
 ];
 
-fn collect_type_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::TypeDecl>) {
+fn collect_type_decls_with_modules<'a>(
+    items: &'a [Item],
+    module: &mut Vec<String>,
+    out: &mut Vec<(&'a pl_ast::TypeDecl, Vec<String>)>,
+) {
     for item in items {
         match item {
-            Item::Type(decl) => out.push(decl),
-            Item::Mod(module) => collect_type_decls(&module.items, out),
+            Item::Type(decl) => out.push((decl, module.clone())),
+            Item::Mod(decl) => {
+                module.push(decl.name.name.clone());
+                collect_type_decls_with_modules(&decl.items, module, out);
+                module.pop();
+            }
             _ => {}
         }
     }
@@ -5928,6 +6056,49 @@ mod tests {
     fn rejects_return_type_mismatch() {
         let error = check_src("fn f() -> Int {\n  \"x\"\n}").unwrap_err();
         assert!(error.message.contains("несовместимые типы"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_module_type_visibility() {
+        expect_ok(
+            r#"mod types {
+  type Hidden = Int
+  pub type Header = %{magic: Hidden}
+  pub type Public = Hidden
+}
+use types::Header
+use types::Public
+fn main() {
+  let header: Header = %{magic: 7}
+  let public: Public = 9
+  let qualified: types::Public = 3
+  println(header.magic)
+  println(public)
+  println(qualified)
+}"#,
+        );
+
+        let error = check_src(
+            r#"mod types { type Secret = Int }
+fn main() { let x: types::Secret = 1; println(x) }"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не виден"), "{error:?}");
+
+        let error = check_src(
+            r#"mod types { pub type Header = Int }
+fn main() { let x: Header = 1; println(x) }"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не виден"), "{error:?}");
+
+        let error = check_src(
+            r#"mod types { type Secret = Int }
+use types::Secret
+fn main() { let x: Secret = 1; println(x) }"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не является публичным"), "{error:?}");
     }
 
     #[test]

@@ -5,12 +5,14 @@
 
 ## 2026-12-04 23:22–23:37 — M10a–c: модули, отмена, nonblocking TCP, DWARF
 
-- **23:22 — модульная видимость функций.** `function_modules`,
-  `qualified_functions`, `module_imports`, `current_module`; `mod`/`use`/
-  `pub` работают для функций, `pl run` по умолчанию type-check'ает
-  (`--no-check` отключает). Зачем: private/pub раньше игнорировались.
-  Дало: `elf::header()`/`use elf::*` работают, private снаружи и
-  `use elf::secret` отвергаются. Ограничение: только функции.
+- **23:22–23:40 — модульная видимость функций и типов.** `function_modules`,
+  `qualified_functions`, `type_modules`, `qualified_types`,
+  `module_imports`, `current_module`; `mod`/`use`/`pub` работают для
+  функций и типов, `pl run` по умолчанию type-check'ает (`--no-check`
+  отключает). Зачем: private/pub раньше игнорировались.
+  Дало: `elf::header()`/`use elf::*`/qualified types работают, private
+  снаружи и `use elf::secret`/`use types::Secret` отвергаются.
+  Ограничение: типажи и варианты ADT пока плоские.
 - **23:26 — cooperative cancellation.** `TaskState` + `Arc<AtomicBool>`,
   builtin `cancel(task)`, проверки в `eval_block`/`while`/`for`/`sleep`.
   Зачем: задачи нельзя было остановить. Дало: busy-loop и долгий sleep
@@ -26,7 +28,7 @@
   передаёт file/line/column. Зачем: shadow-stack backtrace не заменяет
   debug info. Дало: `readelf --debug-dump` и `addr2line` работают без
   предупреждений; разметка по началам функций.
-- **23:35–23:37 — проверка.** 223 теста, clippy чист, все примеры,
+- **23:35–23:41 — проверка.** 224 теста, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: native async/stdlib/логика, epoll, типы/типажи в модулях,
   envp/TLS, SLG.

@@ -58,12 +58,12 @@ call stack интерпретатора при runtime-ошибке, подсв�
 M9 добавляет native backtrace: теневой стек имён функций в runtime,
 `pl_trace_enter`/`pl_trace_leave`, символы и `file:line:column` в кадрах;
 работает на x86-64 и ARM64.
-M10 добавляет module visibility для функций (`mod`/`use`/`pub`),
+M10 добавляет module visibility для функций и типов (`mod`/`use`/`pub`),
 кооперативную отмену задач (`cancel`), nonblocking TCP
 (`tcp_accept_opt`/`tcp_read_opt`) и DWARF v4 line info
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 223 теста; native async/stdlib,
-полный epoll, типы/типажи в модулях и envp/TLS остаются в M10d.
+проверяет типы; `--no-check` отключает это. 224 теста; native async/stdlib,
+полный epoll, типажи/варианты в модулях и envp/TLS остаются в M10d.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций (`mod`/`use`/`pub
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — M10d: native async/stdlib, epoll-реактор, типы/типажи в модулях,
+Дальше — M10d: native async/stdlib, epoll-реактор, типажи/варианты в модулях,
 envp/TLS и полная SLG.
 
 - Дизайн: [docs/design.md](docs/design.md)
@@ -352,14 +352,14 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 ## Ограничения M10
 
-- Модульная видимость enforced для функций; типы, типажи и варианты
+- Модульная видимость enforced для функций и типов; типажи и варианты
   пока остаются плоскими.
 - `cancel` кооперативная: блокирующий TCP/fs не прерывается.
 - `tcp_accept_opt`/`tcp_read_opt` — nonblocking-примитивы, не epoll-
   реактор; `tcp_write` остаётся блокирующим.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
-- Native async/stdlib/логика, типы/типажи в модулях, epoll, envp/TLS
+- Native async/stdlib/логика, типажи/варианты в модулях, epoll, envp/TLS
   и полная SLG остаются в M10d.
 
 ## Структура
@@ -468,7 +468,7 @@ crates/pl-parser/tests/
 - [x] M7: fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
 - [x] M8: release-polish — symtab, backtrace, диагностики, `pl --version`.
 - [x] M9: native backtrace через shadow stack, source-имена кадров.
-- [x] M10a: модульная видимость функций (`mod`/`use`/`pub`).
+- [x] M10a: модульная видимость функций и типов (`mod`/`use`/`pub`).
 - [x] M10b: отмена задач, nonblocking TCP.
 - [x] M10c: DWARF v4 line info для native.
-- [ ] M10d: native async/stdlib, epoll, типы/типажи в модулях, envp/TLS, SLG.
+- [ ] M10d: native async/stdlib, epoll, типажи/варианты в модулях, envp/TLS, SLG.

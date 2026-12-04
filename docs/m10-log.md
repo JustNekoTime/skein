@@ -2,25 +2,26 @@
 
 Формат: время, что сделано, зачем, что это дало.
 
-## 23:22 — Модульная видимость функций
+## 23:22–23:40 — Модульная видимость функций и типов
 
-**Что:** добавлены `function_modules`, `qualified_functions`,
-`module_imports` и `current_module` в type checker. `mod`/`use` теперь
-влияют на видимость функций: private доступны только внутри модуля
+**Что:** добавлены `function_modules`, `qualified_functions`, `module_imports`,
+`type_modules`, `qualified_types`, `module_type_imports` и
+`current_module` в type checker. `mod`/`use` теперь влияют на
+видимость функций и типов: private доступны только внутри модуля
 (и вложенным), `pub` — по qualified-пути, `use path::name` даёт alias,
-`use path::*` импортирует публичные функции. `pl run` теперь по
-умолчанию делает type check; для старого поведения есть `--no-check`.
+`use path::*` импортирует публичные имена. `pl run` по умолчанию
+делает type check; для старого поведения есть `--no-check`.
 
 **Зачем:** закрыть главный language-level gap M10: до этого `pub`/`use`
 игнорировались, а все имена были плоскими.
 
 **Что дало:** `pl check` и `pl run` отвергают `elf::secret()` снаружи,
 `secret()` без `use`, `use elf::secret` для private; валидные
-`use elf::header` и `use elf::*` работают. Покрыто
-`checks_module_visibility_and_use`.
+`use elf::header` и `use elf::*` работают. Для типов проверяются
+private/pub, `use` и qualified-пути. Покрыто
+`checks_module_visibility_and_use`, `checks_module_type_visibility`.
 
-**Ограничение:** пока enforced только для функций; типы/типажи/варианты
-пока остаются плоскими.
+**Ограничение:** типажи и варианты ADT остаются плоскими.
 
 ## 23:26 — Отмена задач
 
@@ -76,7 +77,7 @@ Rust-тест проверяет `None` до клиента, `Some` после �
 
 ## 23:35 — Проверка
 
-- 223 теста, `clippy -D warnings` чист.
+- 224 теста, `clippy -D warnings` чист.
 - Все примеры `pl check`/`pl run`.
 - Native x86-64/ARM64 smoke, DWARF проверен вручную через
   `readelf`/`addr2line`.
