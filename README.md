@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M4c (в процессе, x86-64 + ARM64). Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M4 завершён. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -31,8 +31,10 @@ Bool, записям и guard'ам. `main(args: [Str])` получает argv, `
 `.text/.data/.bss/.runtime/.heap/.shstrtab`. 164 теста;
 `clippy -D warnings` чист. `pl build --release` включает Cranelift
 opt_level=speed; `--target aarch64` собирает статический ARM64 ELF
-с AArch64 syscall-заглушками. Логика, M2e и DWARF — в следующих
-milestone'ах.
+с AArch64 syscall-заглушками. M4 acceptance выполнен: нативные hello,
+арифметика, списки и строки на x86-64 и ARM64, `ldd` пуст,
+`readelf` видит корректные LOAD и секции. DWARF/backtrace вынесены
+в позднюю полировку; следующий крупный блок — M2e/M5.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -181,7 +183,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - ELF разделён на RX-код, RW-данные и RW runtime/heap; section headers
   `.text/.data/.bss/.runtime/.heap/.shstrtab` уже есть.
 - ARM64 поддержан для всего текущего нативного подмножества (проверяется
-  через qemu-aarch64); DWARF и backtrace ещё не сделаны.
+  через qemu-aarch64).
+- DWARF, backtrace, envp/auxv, TLS и сигналы ещё не сделаны.
 - Аллокатор — bump-only на 16 MiB без освобождения; `Drop`/free появятся
   вместе с полноценным runtime.
 - Рантайм — `_start`, `write`, `exit`, печать, heap, argv и `panic`;
@@ -266,7 +269,9 @@ crates/pl-parser/tests/
 - [x] M4c.1: section headers, `exit(code)`, native exit-код.
 - [x] M4c.2a: `pl build --release`, Cranelift opt_level=speed.
 - [x] M4c.2b: ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
-- [ ] M4c.2c: DWARF, backtrace.
+- [x] M4: acceptance достигнут на x86-64 и ARM64.
+- [ ] M4-polish: DWARF, backtrace, envp/auxv, TLS, сигналы.
 - [ ] M4c: ARM64, нормальные section headers, отладочная информация.
+- [ ] M2e: row-полиморфные стек-эффекты (IR уже есть).
 - [ ] M5: логика с cut и табилизацией.
 - [ ] M6: async + multicore work-stealing.

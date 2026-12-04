@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.27 (черновик)
+**Версия:** 0.28 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -858,7 +858,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.27 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3h, M4a–M4c.2b).
+- [x] Дизайн-док v0.28 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3h, M4).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1037,7 +1037,10 @@ heap-блоки с каноническим layout'ом (сортировка п
 AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
 `pl build --target aarch64`; тест под qemu-aarch64. 165 тестов.
 
-**M4c.2c:** DWARF, backtrace.
+**M4 завершён.** Acceptance выполнен на x86-64 и ARM64: hello,
+арифметика, списки, строки; ELF статический, есть LOAD-сегменты,
+section headers и entry point. DWARF/backtrace, envp/auxv, TLS и
+сигналы отложены в позднюю полировку; дальше — M2e и M5.
 **M4c:** ARM64, DWARF, оптимизации.
 
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
@@ -1236,7 +1239,8 @@ fn main() -> Result[(), Error] {
 - [x] **M4c.1:** section headers, `exit(code)`, native exit-код.
 - [x] **M4c.2a:** `pl build --release`, Cranelift opt_level=speed.
 - [x] **M4c.2b:** ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
-- [ ] **M4c.2c:** DWARF, backtrace.
+- [x] **M4:** acceptance достигнут на x86-64 и ARM64.
+- [ ] **M4-polish:** DWARF, backtrace, envp/auxv, TLS, сигналы.
 - [ ] **M4c:** ARM64, DWARF, оптимизации.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,

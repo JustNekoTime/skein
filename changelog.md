@@ -3,6 +3,20 @@
 Время указано локально (UTC+05). Записи добавляются по мере работы;
 в каждой — что изменено и зачем.
 
+## 2026-12-04 19:36 — M4 завершён
+
+- M4 acceptance выполнен на x86-64 и ARM64: нативные hello/arith,
+  строки, списки, записи, ADT/match, argv, panic/exit.
+- ELF статический, с RX/RW-сегментами, section headers и entry point;
+  `ldd` → `not a dynamic executable`.
+- 165 тестов; `clippy -D warnings` чист; все примеры проходят
+  `pl check`/`pl run`, native-примеры собираются для обеих архитектур.
+- DWARF/backtrace, envp/auxv, TLS и сигналы вынесены в позднюю полировку.
+
+**Зачем:** зафиксировать завершение M4 и не смешивать обязательный
+acceptance с необязательной отладочной инфраструктурой. Следующий
+крупный блок — M2e (stack effects) или M5 (логика).
+
 ## 2026-12-04 19:35 — M4c.2b: ARM64
 
 - `Target::Aarch64` в `pl_codegen::Options`, `pl build --target aarch64`.
