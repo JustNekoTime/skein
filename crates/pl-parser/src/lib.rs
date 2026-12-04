@@ -615,6 +615,12 @@ impl Parser {
         if self.eat(&TokenKind::Let).is_some() {
             let mutable = self.eat(&TokenKind::Mut).is_some();
             let name = self.expect_ident("имя в `let`")?;
+            let ty = if self.eat(&TokenKind::Colon).is_some() {
+                self.skip_newlines();
+                Some(self.parse_type()?)
+            } else {
+                None
+            };
             self.expect(&TokenKind::Assign, "`=` после имени в `let`")?;
             self.skip_newlines();
             let value = self.parse_expr()?;
@@ -622,6 +628,7 @@ impl Parser {
             return Ok(Stmt::Let {
                 mutable,
                 name,
+                ty,
                 value,
                 span,
             });
@@ -1981,11 +1988,13 @@ mod tests {
     fn parses_borrows_and_deref() {
         parse_src(
             "fn main() {\n\
-             \x20 let x = 1\n\
+             \x20 let mut x: Int = 1\n\
              \x20 let shared = &x\n\
-             \x20 let exclusive = &mut x\n\
+             \x20 {\n\
+             \x20   let exclusive = &mut x\n\
+             \x20   *exclusive := 2\n\
+             \x20 }\n\
              \x20 println(*shared)\n\
-             \x20 println(*exclusive)\n\
              }",
         );
     }

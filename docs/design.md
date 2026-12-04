@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.10 (черновик)
+**Версия:** 0.11 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -257,6 +257,7 @@ fn main() {
 ```
 
 - `let` — неизменяемая привязка, `let mut` — изменяемая.
+- `let x: Type = ...` — явная аннотация (нужна для linear-записей).
 - `:=` — присваивание; `==` — равенство; `=` — только в `let` и паттернах.
 - `if cond { ... } else { ... }` — выражение.
 - `while cond { ... }`, `for x in xs { ... }`.
@@ -463,7 +464,7 @@ block       = "{" stmt* "}"
 
 stmt        = let_stmt | assign_stmt | expr | if_expr
             | while_stmt | for_stmt | return_stmt
-let_stmt    = "let" "mut"? ident "=" expr
+let_stmt    = "let" "mut"? ident (":" type)? "=" expr
 assign_stmt = ident ":=" expr
 while_stmt  = "while" expr block
 for_stmt    = "for" ident "in" expr block
@@ -569,8 +570,11 @@ shared/mut-заимствования с лексическим освобожд
 конфликтующих заимствований, `&T`/`&mut T`/`*`, linear ADT с проверкой
 ровно одного потребления, запрет возврата ссылок.
 
-**M3b:** лайфтаймы, возврат ссылок, мерж move-состояния по веткам,
-borrow splitting, linear-записи/алиасы, запись через `&mut`.
+**M3b реализовано:** мерж move-состояния по `if`/`match`, запись через
+`&mut` и `*r := ...`, linear-записи/алиасы через аннотацию
+`let x: Ticket = ...`, консервативная проверка циклов.
+
+**M3c:** лайфтаймы, возврат ссылок, NLL, borrow splitting по полям.
 
 ### 5.4 Логика
 
@@ -812,7 +816,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.10 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a).
+- [x] Дизайн-док v0.11 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3b).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -887,13 +891,19 @@ pl repl
 - Запрет возврата ссылок и перемещения из-под ссылки.
 - 89 тестов; примеры `borrow.pl`, `linear.pl`.
 
-### M3b — Полный borrow checker
+### M3b — Branch merge + &mut + linear records (готово)
+
+- Мерж move-состояния по `if`/`match`; консервативная проверка циклов.
+- Запись через `&mut`: `*r := value`; runtime-ссылки на общие ячейки.
+- Linear-записи/алиасы через аннотацию `let x: Ticket = ...`.
+- 97 тестов; примеры `borrow_mut.pl`, `linear_record.pl`.
+
+### M3c — Полный borrow checker
 
 - Лайфтаймы и возврат ссылок.
-- Мерж move-состояния по `if`/`match`/циклам.
-- Borrow splitting по полям, linear-записи/алиасы.
-- Запись через `&mut`, drop elaboration, безопасный файловый API.
-- Acceptance: double-close/use-after-close/return-local-borrow отклоняются.
+- NLL, borrow splitting по полям, drop elaboration.
+- Безопасный файловый API, double-close/use-after-close проверки.
+- Acceptance: return-local-borrow отклоняется; файловый API проходит.
 
 ### M4 — Нативный код
 
@@ -1079,7 +1089,8 @@ fn main() -> Result[(), Error] {
 - [x] **M2d:** пользовательские `trait`/`impl`, trait-границы, диспетчеризация.
 - [ ] **M2e:** row-полиморфные стек-эффекты, generic `impl`, default-методы.
 - [x] **M3a:** move, `&`/`&mut`/`*`, linear ADT, базовый borrow checker.
-- [ ] **M3b:** лайфтаймы, возврат ссылок, мерж веток, linear-записи.
+- [x] **M3b:** мерж веток, запись через `&mut`, linear-записи.
+- [ ] **M3c:** лайфтаймы, возврат ссылок, NLL, borrow splitting.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация до реализации M6.

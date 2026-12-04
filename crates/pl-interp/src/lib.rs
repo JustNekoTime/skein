@@ -240,8 +240,16 @@ impl Interpreter {
                 Ok(Flow::Value(Value::Function(Rc::new(function))))
             }
             Expr::Ref { mutable, expr, .. } => {
+                if let Expr::Ident(ident) = expr.as_ref() {
+                    if let Some(cell) = env.get_ref(&ident.name) {
+                        return Ok(Flow::Value(Value::Ref(cell, *mutable)));
+                    }
+                }
                 let value = self.eval_value(expr, env)?;
-                Ok(Flow::Value(Value::Ref(Rc::new(value), *mutable)))
+                Ok(Flow::Value(Value::Ref(
+                    Rc::new(RefCell::new(value)),
+                    *mutable,
+                )))
             }
             Expr::Question { expr, .. } => self.eval_question(expr, env),
             Expr::If {
@@ -356,7 +364,7 @@ impl Interpreter {
                 .ok_or_else(|| RuntimeError::new("переполнение при отрицании")),
             (UnOp::Neg, Value::Float(value)) => Ok(Value::Float(-value)),
             (UnOp::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
-            (UnOp::Deref, Value::Ref(value, _)) => Ok((*value).clone()),
+            (UnOp::Deref, Value::Ref(value, _)) => Ok(value.borrow().clone()),
             (op, value) => Err(RuntimeError::new(format!(
                 "оператор `{}` не применим к {value}",
                 op.as_str()
@@ -671,22 +679,8 @@ impl Interpreter {
                     Flow::Value(value) => value,
                     other => return Ok(other),
                 };
-                match target {
-                    Expr::Ident(ident) => {
-                        if env.assign(&ident.name, value) {
-                            Ok(Flow::Value(Value::Unit))
-                        } else {
-                            Err(RuntimeError::new(format!(
-                                "неизвестная переменная `{}`",
-                                ident.name
-                            )))
-                        }
-                    }
-                    other => Err(RuntimeError::new(format!(
-                        "присваивание в {} пока не поддерживается",
-                        expr_kind(other)
-                    ))),
-                }
+                self.assign_target(target, value, env)?;
+                Ok(Flow::Value(Value::Unit))
             }
             Stmt::Expr(expr) => self.eval_expr(expr, env),
             Stmt::Return { value, .. } => {
@@ -753,6 +747,49 @@ impl Interpreter {
                 }
                 Ok(Flow::Value(Value::Unit))
             }
+        }
+    }
+
+    fn assign_target(
+        &mut self,
+        target: &Expr,
+        value: Value,
+        env: &Env,
+    ) -> Result<(), RuntimeError> {
+        match target {
+            Expr::Ident(ident) => {
+                if env.assign(&ident.name, value) {
+                    Ok(())
+                } else {
+                    Err(RuntimeError::new(format!(
+                        "неизвестная переменная `{}`",
+                        ident.name
+                    )))
+                }
+            }
+            Expr::Unary {
+                op: UnOp::Deref,
+                expr,
+                ..
+            } => {
+                let reference = self.eval_value(expr, env)?;
+                match reference {
+                    Value::Ref(cell, true) => {
+                        *cell.borrow_mut() = value;
+                        Ok(())
+                    }
+                    Value::Ref(_, false) => {
+                        Err(RuntimeError::new("нельзя писать через разделяемую ссылку"))
+                    }
+                    other => Err(RuntimeError::new(format!(
+                        "нельзя разыменовать {other} для присваивания"
+                    ))),
+                }
+            }
+            other => Err(RuntimeError::new(format!(
+                "присваивание в {} пока не поддерживается",
+                expr_kind(other)
+            ))),
         }
     }
 
@@ -1402,7 +1439,7 @@ impl Interpreter {
 struct Env(Rc<RefCell<Scope>>);
 
 struct Scope {
-    vars: HashMap<String, Value>,
+    vars: HashMap<String, Rc<RefCell<Value>>>,
     parent: Option<Env>,
 }
 
@@ -1422,22 +1459,32 @@ impl Env {
     }
 
     fn define(&self, name: impl Into<String>, value: Value) {
-        self.0.borrow_mut().vars.insert(name.into(), value);
+        self.0
+            .borrow_mut()
+            .vars
+            .insert(name.into(), Rc::new(RefCell::new(value)));
     }
 
     fn get(&self, name: &str) -> Option<Value> {
+        self.get_ref(name).map(|cell| cell.borrow().clone())
+    }
+
+    fn get_ref(&self, name: &str) -> Option<Rc<RefCell<Value>>> {
         let scope = self.0.borrow();
         if let Some(value) = scope.vars.get(name) {
             return Some(value.clone());
         }
-        scope.parent.as_ref().and_then(|parent| parent.get(name))
+        scope
+            .parent
+            .as_ref()
+            .and_then(|parent| parent.get_ref(name))
     }
 
     fn assign(&self, name: &str, value: Value) -> bool {
         let parent = {
-            let mut scope = self.0.borrow_mut();
-            if scope.vars.contains_key(name) {
-                scope.vars.insert(name.to_string(), value);
+            let scope = self.0.borrow_mut();
+            if let Some(cell) = scope.vars.get(name) {
+                *cell.borrow_mut() = value;
                 return true;
             }
             scope.parent.clone()
@@ -1467,7 +1514,7 @@ enum Value {
     Section(Rc<SectionValue>),
     Constructor(Rc<Constructor>),
     TraitDispatch(Rc<TraitDispatch>),
-    Ref(Rc<Value>, bool),
+    Ref(Rc<RefCell<Value>>, bool),
     Variant(String, Vec<Value>),
 }
 
@@ -1985,7 +2032,9 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::TraitDispatch(a), Value::TraitDispatch(b)) => {
             a.trait_name == b.trait_name && a.method == b.method
         }
-        (Value::Ref(a, a_mut), Value::Ref(b, b_mut)) => a_mut == b_mut && values_equal(a, b),
+        (Value::Ref(a, a_mut), Value::Ref(b, b_mut)) => {
+            a_mut == b_mut && values_equal(&a.borrow(), &b.borrow())
+        }
         (Value::Variant(name_a, args_a), Value::Variant(name_b, args_b)) => {
             name_a == name_b
                 && args_a.len() == args_b.len()
@@ -2349,6 +2398,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "42\n");
+    }
+
+    #[test]
+    fn runs_mutation_through_mut_ref() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 {\n\
+             \x20   let r = &mut x\n\
+             \x20   *r := 42\n\
+             \x20 }\n\
+             \x20 println(x)\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "42\n");
+    }
+
+    #[test]
+    fn runs_linear_record_example() {
+        let output = run_src(
+            "linear type Ticket = %{ id: u64 }\n\
+             fn consume(ticket: Ticket) -> u64 { match ticket { %{id} => id } }\n\
+             fn main() {\n\
+             \x20 let ticket: Ticket = %{id: 7u64}\n\
+             \x20 println(consume(ticket))\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "7\n");
     }
 
     #[test]

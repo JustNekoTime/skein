@@ -83,6 +83,10 @@ pub enum Type {
         mutable: bool,
         inner: Box<Type>,
     },
+    Linear {
+        name: String,
+        inner: Box<Type>,
+    },
     Function(Vec<Type>, Box<Type>),
     Adt(String, Vec<Type>),
 }
@@ -108,6 +112,7 @@ impl Type {
                 }
             }
             Type::Ref { inner, .. } => inner.free_vars(out),
+            Type::Linear { inner, .. } => inner.free_vars(out),
             Type::Function(args, result) => {
                 for arg in args {
                     arg.free_vars(out);
@@ -170,6 +175,7 @@ impl fmt::Display for Type {
                 }
                 write!(f, "{inner}")
             }
+            Type::Linear { inner, .. } => write!(f, "Linear<{inner}>"),
             Type::Function(args, result) => {
                 write!(f, "(")?;
                 for (index, arg) in args.iter().enumerate() {
@@ -333,6 +339,7 @@ struct BorrowRecord {
 #[derive(Default)]
 struct Coverage {
     wildcard: bool,
+    irrefutable: bool,
     bool_true: bool,
     bool_false: bool,
     variants: HashSet<String>,
@@ -508,6 +515,9 @@ impl Checker {
                 if *mutable { "mut " } else { "" },
                 self.display_type(inner, names)
             ),
+            Type::Linear { inner, .. } => {
+                format!("Linear<{}>", self.display_type(inner, names))
+            }
             Type::Function(args, result) => format!(
                 "({}) -> {}",
                 args.iter()
@@ -570,12 +580,6 @@ impl Checker {
             };
 
             if decl.is_linear {
-                if kind != TypeKind::Adt {
-                    return Err(TypeError::new(
-                        "linear type пока поддерживает только ADT (sum types)",
-                        decl.name.span,
-                    ));
-                }
                 self.linear_types.insert(name.clone());
             }
 
@@ -774,7 +778,14 @@ impl Checker {
                     let body = self.resolve_type_body(&name)?;
                     let map: HashMap<TypeVar, Type> =
                         def_params.into_iter().zip(resolved_args).collect();
-                    return Ok(subst_type(&body, &map));
+                    let substituted = subst_type(&body, &map);
+                    if self.linear_types.contains(&name) {
+                        return Ok(Type::Linear {
+                            name,
+                            inner: Box::new(substituted),
+                        });
+                    }
+                    return Ok(substituted);
                 }
 
                 if !args.is_empty() {
@@ -1616,8 +1627,69 @@ impl Checker {
         }
     }
 
+    fn snapshot_owners(&self) -> Vec<HashMap<String, OwnedVar>> {
+        self.owners.clone()
+    }
+
+    fn restore_owners(&mut self, snapshot: Vec<HashMap<String, OwnedVar>>) {
+        self.owners = snapshot;
+    }
+
+    fn merge_owner_snapshots(
+        &self,
+        base: &[HashMap<String, OwnedVar>],
+        a: &[HashMap<String, OwnedVar>],
+        b: &[HashMap<String, OwnedVar>],
+        span: Span,
+    ) -> Result<Vec<HashMap<String, OwnedVar>>, TypeError> {
+        let mut merged = base.to_vec();
+
+        for (scope_index, scope) in base.iter().enumerate() {
+            for (name, owner) in scope {
+                let state_a = a
+                    .get(scope_index)
+                    .and_then(|scope| scope.get(name))
+                    .map(|owner| owner.state)
+                    .unwrap_or(owner.state);
+                let state_b = b
+                    .get(scope_index)
+                    .and_then(|scope| scope.get(name))
+                    .map(|owner| owner.state)
+                    .unwrap_or(owner.state);
+
+                let state = if state_a == state_b {
+                    state_a
+                } else {
+                    let moved = state_a == OwnerState::Moved || state_b == OwnerState::Moved;
+                    if moved {
+                        if owner.linear {
+                            return Err(TypeError::new(
+                                format!("linear-значение `{name}` потребляется не во всех ветках"),
+                                span,
+                            ));
+                        }
+                        OwnerState::Moved
+                    } else {
+                        // Заимствования внутри ветки заканчиваются вместе с её блоком.
+                        OwnerState::Available
+                    }
+                };
+
+                if let Some(owner) = merged
+                    .get_mut(scope_index)
+                    .and_then(|scope| scope.get_mut(name))
+                {
+                    owner.state = state;
+                }
+            }
+        }
+
+        Ok(merged)
+    }
+
     fn is_linear_type(&self, ty: &Type) -> bool {
         match self.resolve(ty) {
+            Type::Linear { .. } => true,
             Type::Adt(name, _) => self.linear_types.contains(&name),
             _ => false,
         }
@@ -1756,6 +1828,20 @@ impl Checker {
                 let base_ty = self.infer_place_type(base)?;
                 self.index_type(&base_ty, index, *span)
             }
+            Expr::Unary {
+                op: UnOp::Deref,
+                expr,
+                span,
+            } => {
+                let reference = self.infer_expr(expr)?;
+                match self.resolve(&reference) {
+                    Type::Ref { inner, .. } => Ok(*inner),
+                    other => Err(TypeError::new(
+                        format!("нельзя разыменовать {other}"),
+                        *span,
+                    )),
+                }
+            }
             _ => self.infer_expr(expr),
         }
     }
@@ -1767,6 +1853,7 @@ impl Checker {
         span: Span,
     ) -> Result<Type, TypeError> {
         match self.resolve(base_ty) {
+            Type::Linear { inner, .. } => self.field_type(&inner, field, span),
             Type::Record { fields, .. } => fields
                 .into_iter()
                 .find(|(name, _)| name == &field.name)
@@ -1785,6 +1872,7 @@ impl Checker {
         self.unify_or(&index_ty, &Type::Int(IntWidth::I64), index.span())?;
         let resolved = self.resolve(base_ty);
         match resolved {
+            Type::Linear { inner, .. } => self.index_type(&inner, index, span),
             Type::List(inner) => Ok(*inner),
             Type::Bytes => Ok(Type::Int(IntWidth::I64)),
             Type::Str => Ok(Type::Char),
@@ -1898,6 +1986,10 @@ impl Checker {
                 mutable: *mutable,
                 inner: Box::new(self.resolve(inner)),
             },
+            Type::Linear { name, inner } => Type::Linear {
+                name: name.clone(),
+                inner: Box::new(self.resolve(inner)),
+            },
             Type::Function(args, result) => Type::Function(
                 args.iter().map(|arg| self.resolve(arg)).collect(),
                 Box::new(self.resolve(result)),
@@ -1919,6 +2011,7 @@ impl Checker {
                 tail == Some(var) || fields.iter().any(|(_, ty)| self.occurs(var, ty))
             }
             Type::Ref { inner, .. } => self.occurs(var, &inner),
+            Type::Linear { inner, .. } => self.occurs(var, &inner),
             Type::Function(args, result) => {
                 args.iter().any(|arg| self.occurs(var, arg)) || self.occurs(var, &result)
             }
@@ -2008,6 +2101,8 @@ impl Checker {
                     tail: b_tail,
                 },
             ) => self.unify_records(a_fields, *a_tail, b_fields, *b_tail),
+            (Type::Linear { inner, .. }, other) => self.unify(inner, other),
+            (other, Type::Linear { inner, .. }) => self.unify(other, inner),
             (
                 Type::Ref {
                     mutable: a_mutable,
@@ -2205,9 +2300,17 @@ impl Checker {
 
     fn infer_stmt(&mut self, stmt: &Stmt) -> Result<Type, TypeError> {
         match stmt {
-            Stmt::Let { name, value, .. } => {
-                let ty = self.infer_expr(value)?;
-                let scheme = self.generalize(&ty);
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let inferred = self.infer_expr(value)?;
+                let scheme = if let Some(annotation) = ty {
+                    let annotated = self.resolve_type_expr(annotation, &HashMap::new())?;
+                    self.unify_or(&annotated, &inferred, value.span())?;
+                    Scheme::mono(annotated)
+                } else {
+                    self.generalize(&inferred)
+                };
                 self.insert_local(name.name.clone(), scheme);
                 Ok(Type::Unit)
             }
@@ -2251,6 +2354,31 @@ impl Checker {
                             }
                         }
                     }
+                    Expr::Unary {
+                        op: UnOp::Deref,
+                        expr,
+                        span,
+                    } => {
+                        let target_ty = self.infer_place_type(target)?;
+                        let reference = self.infer_expr(expr)?;
+                        match self.resolve(&reference) {
+                            Type::Ref { mutable: true, .. } => {}
+                            Type::Ref { mutable: false, .. } => {
+                                return Err(TypeError::new(
+                                    "нельзя писать через `&T`; нужна `&mut T`",
+                                    *span,
+                                ));
+                            }
+                            other => {
+                                return Err(TypeError::new(
+                                    format!("нельзя разыменовать {other}"),
+                                    *span,
+                                ));
+                            }
+                        }
+                        self.unify_or(&target_ty, &value_ty, *span)?;
+                        Ok(Type::Unit)
+                    }
                     other => Err(TypeError::new(
                         "присваивание поддерживается только для переменных",
                         other.span(),
@@ -2278,10 +2406,16 @@ impl Checker {
                 Ok(Type::Never)
             }
             Stmt::Break { .. } | Stmt::Continue { .. } => Ok(Type::Never),
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, body, span } => {
                 let cond_ty = self.infer_expr(cond)?;
                 self.unify_or(&cond_ty, &Type::Bool, cond.span())?;
-                let _ = self.infer_block(body)?;
+
+                let before = self.snapshot_owners();
+                let body_result = self.infer_block(body);
+                let after = self.snapshot_owners();
+                let merged = self.merge_owner_snapshots(&before, &before, &after, *span)?;
+                self.restore_owners(merged);
+                body_result?;
                 Ok(Type::Unit)
             }
             Stmt::For {
@@ -2313,10 +2447,14 @@ impl Checker {
                     }
                 };
 
+                let before = self.snapshot_owners();
                 self.push_scope();
                 self.insert_local(name.name.clone(), Scheme::mono(element));
                 let body_result = self.infer_block(body);
                 let exit = self.pop_scope();
+                let after = self.snapshot_owners();
+                let merged = self.merge_owner_snapshots(&before, &before, &after, *span)?;
+                self.restore_owners(merged);
                 body_result?;
                 exit?;
                 Ok(Type::Unit)
@@ -2441,11 +2579,22 @@ impl Checker {
             } => {
                 let cond_ty = self.infer_expr(cond)?;
                 self.unify_or(&cond_ty, &Type::Bool, cond.span())?;
+
+                let before = self.snapshot_owners();
                 let then_ty = self.infer_block(then_block)?;
+                let after_then = self.snapshot_owners();
+
+                self.restore_owners(before.clone());
                 let else_ty = match else_branch {
                     Some(branch) => self.infer_expr(branch)?,
                     None => Type::Unit,
                 };
+                let after_else = self.snapshot_owners();
+
+                let merged =
+                    self.merge_owner_snapshots(&before, &after_then, &after_else, *span)?;
+                self.restore_owners(merged);
+
                 self.unify_or(&then_ty, &else_ty, *span)?;
                 let then_resolved = self.resolve(&then_ty);
                 if then_resolved == Type::Never {
@@ -2464,8 +2613,12 @@ impl Checker {
                     return Err(TypeError::new("`match` без веток", *span));
                 }
 
+                let before = self.snapshot_owners();
+                let mut merged = before.clone();
+
                 let mut result_ty = None;
                 for arm in arms {
+                    self.restore_owners(before.clone());
                     self.push_scope();
                     let pattern_result = self.infer_pattern(&arm.pattern, &subject_ty);
                     if let Err(error) = pattern_result {
@@ -2481,9 +2634,11 @@ impl Checker {
                         self.infer_expr(&arm.body)
                     })();
                     let exit = self.pop_scope();
+                    let after_arm = self.snapshot_owners();
 
                     let body_ty = body_result?;
                     exit?;
+                    merged = self.merge_owner_snapshots(&before, &merged, &after_arm, *span)?;
                     let resolved = self.resolve(&body_ty);
                     if resolved == Type::Never {
                         continue;
@@ -2496,6 +2651,7 @@ impl Checker {
                     }
                 }
 
+                self.restore_owners(merged);
                 self.check_match_exhaustive(&subject_ty, arms, *span)?;
                 Ok(result_ty.unwrap_or(Type::Never))
             }
@@ -2602,7 +2758,10 @@ impl Checker {
         arms: &[MatchArm],
         span: Span,
     ) -> Result<(), TypeError> {
-        let resolved = self.resolve(subject);
+        let mut resolved = self.resolve(subject);
+        while let Type::Linear { inner, .. } = resolved {
+            resolved = self.resolve(&inner);
+        }
         if matches!(resolved, Type::Var(_) | Type::Never) {
             return Ok(());
         }
@@ -2615,7 +2774,7 @@ impl Checker {
             self.collect_coverage(&arm.pattern, &mut coverage);
         }
 
-        if coverage.wildcard {
+        if coverage.wildcard || coverage.irrefutable {
             return Ok(());
         }
 
@@ -2736,7 +2895,20 @@ impl Checker {
                 self.collect_coverage(left, coverage);
                 self.collect_coverage(right, coverage);
             }
-            Pattern::Tuple { .. } | Pattern::Record { .. } => {}
+            Pattern::Tuple { items, .. } => {
+                if items.iter().all(|item| self.is_irrefutable(item)) {
+                    coverage.irrefutable = true;
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                if fields.iter().all(|(_, pattern)| {
+                    pattern
+                        .as_ref()
+                        .is_none_or(|pattern| self.is_irrefutable(pattern))
+                }) {
+                    coverage.irrefutable = true;
+                }
+            }
         }
     }
 
@@ -2856,7 +3028,10 @@ impl Checker {
                 Ok(())
             }
             Pattern::Record { fields, span } => {
-                let resolved = self.resolve(expected);
+                let mut resolved = self.resolve(expected);
+                while let Type::Linear { inner, .. } = resolved {
+                    resolved = self.resolve(&inner);
+                }
                 let field_types = match resolved {
                     Type::Record { fields, .. } => fields,
                     Type::Var(_) => {
@@ -3132,6 +3307,7 @@ fn collect_impl_decls<'a>(items: &'a [Item], out: &mut Vec<&'a pl_ast::ImplDecl>
 fn contains_ref(ty: &Type) -> bool {
     match ty {
         Type::Ref { .. } => true,
+        Type::Linear { inner, .. } => contains_ref(inner),
         Type::List(inner) => contains_ref(inner),
         Type::Tuple(items) => items.iter().any(contains_ref),
         Type::Record { fields, .. } => fields.iter().any(|(_, ty)| contains_ref(ty)),
@@ -3174,6 +3350,10 @@ fn subst_type(ty: &Type, map: &HashMap<TypeVar, Type>) -> Type {
             mutable: *mutable,
             inner: Box::new(subst_type(inner, map)),
         },
+        Type::Linear { name, inner } => Type::Linear {
+            name: name.clone(),
+            inner: Box::new(subst_type(inner, map)),
+        },
         Type::Function(args, result) => Type::Function(
             args.iter().map(|arg| subst_type(arg, map)).collect(),
             Box::new(subst_type(result, map)),
@@ -3194,6 +3374,9 @@ fn is_builtin_trait(name: &str) -> bool {
 }
 
 fn builtin_type_supports_trait(ty: &Type, trait_name: &str) -> bool {
+    if let Type::Linear { inner, .. } = ty {
+        return builtin_type_supports_trait(inner, trait_name);
+    }
     match trait_name {
         "Show" => !matches!(ty, Type::Function(_, _) | Type::Never),
         "Eq" => match ty {
@@ -3739,6 +3922,86 @@ mod tests {
              \x20 println(x + 2)\n\
              \x20 }",
         );
+    }
+
+    #[test]
+    fn checks_mutation_through_mut_ref() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 {\n\
+             \x20   let r = &mut x\n\
+             \x20   *r := 42\n\
+             \x20 }\n\
+             \x20 println(x)\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn checks_branch_linear_consumption() {
+        expect_ok(
+            "linear type Token = Token(u64)\n\
+             fn consume(token: Token) -> u64 { match token { Token(id) => id } }\n\
+             fn main() {\n\
+             \x20 let token = Token(1u64)\n\
+             \x20 if true { println(consume(token)) } else { println(consume(token)) }\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_linear_consumed_in_one_branch() {
+        let error = check_src(
+            "linear type Token = Token(u64)\n\
+             fn consume(token: Token) -> u64 { match token { Token(id) => id } }\n\
+             fn main() {\n\
+             \x20 let token = Token(1u64)\n\
+             \x20 if true { println(consume(token)) }\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не во всех ветках"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_linear_record() {
+        expect_ok(
+            "linear type Ticket = %{ id: u64 }\n\
+             fn consume(ticket: Ticket) -> u64 {\n\
+             \x20 match ticket { %{id} => id }\n\
+             }\n\
+             fn main() {\n\
+             \x20 let ticket: Ticket = %{id: 7u64}\n\
+             \x20 println(consume(ticket))\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_unconsumed_linear_record() {
+        let error = check_src(
+            "linear type Ticket = %{ id: u64 }\n\
+             fn main() {\n\
+             \x20 let ticket: Ticket = %{id: 7u64}\n\
+             \x20 println(1)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не потреблено"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_move_in_one_branch() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let text = \"hello\"\n\
+             \x20 if true { let moved = text }\n\
+             \x20 println(text)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("перемещено"), "{error:?}");
     }
 
     #[test]

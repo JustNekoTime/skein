@@ -183,6 +183,7 @@ pub enum Stmt {
     Let {
         mutable: bool,
         name: Ident,
+        ty: Option<TypeExpr>,
         value: Expr,
         span: Span,
     },
