@@ -18,6 +18,7 @@ pub enum ElemType {
     Int,
     Bool,
     Str,
+    Char,
 }
 
 impl ElemType {
@@ -26,6 +27,7 @@ impl ElemType {
             ElemType::Int => Type::Int,
             ElemType::Bool => Type::Bool,
             ElemType::Str => Type::Str,
+            ElemType::Char => Type::Char,
         }
     }
 
@@ -70,6 +72,7 @@ pub enum Type {
     Int,
     Bool,
     Str,
+    Char,
     Unit,
     List(ElemType),
     Record(RecordId),
@@ -82,6 +85,7 @@ impl Type {
             Type::Int => "Int".to_string(),
             Type::Bool => "Bool".to_string(),
             Type::Str => "Str".to_string(),
+            Type::Char => "Char".to_string(),
             Type::Unit => "()".to_string(),
             Type::List(elem) => format!("[{}]", elem.name()),
             Type::Record(id) => format!("record#{}", id.0),
@@ -231,6 +235,8 @@ pub enum Inst {
     PrintInt(Reg),
     /// Напечатать Str-значение и перевод строки.
     PrintStrValue(Reg),
+    /// Напечатать Char и перевод строки.
+    PrintChar(Reg),
     /// Паника: сообщение Str и завершение процесса.
     Panic(Reg),
     /// Немедленный exit с кодом Int.
@@ -449,6 +455,7 @@ fn lower_function(
                         dst: reg,
                         value: String::new(),
                     }),
+                    Type::Char => lowerer.emit(Inst::ConstInt { dst: reg, value: 0 }),
                     Type::List(elem) => lowerer.emit(Inst::ListMake {
                         dst: reg,
                         elem,
@@ -582,6 +589,8 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
                 Ok(Type::Bool)
             } else if lower == "str" {
                 Ok(Type::Str)
+            } else if lower == "char" {
+                Ok(Type::Char)
             } else if lower == "unit" {
                 Ok(Type::Unit)
             } else {
@@ -906,6 +915,14 @@ impl<'a> FunctionLowerer<'a> {
                 self.emit(Inst::ConstBool { dst, value: *value });
                 Ok(Value::scalar(Type::Bool, dst))
             }
+            Expr::Char { value, .. } => {
+                let dst = self.alloc_reg(Type::Char);
+                self.emit(Inst::ConstInt {
+                    dst,
+                    value: *value as i64,
+                });
+                Ok(Value::scalar(Type::Char, dst))
+            }
             Expr::Unit { .. } => Ok(Value::unit()),
             Expr::Str { value, span } => {
                 if value.contains('{') || value.contains('}') {
@@ -1164,6 +1181,9 @@ impl<'a> FunctionLowerer<'a> {
                     (Type::Str, Some(reg)) => {
                         self.emit(Inst::PrintStrValue(reg));
                     }
+                    (Type::Char, Some(reg)) => {
+                        self.emit(Inst::PrintChar(reg));
+                    }
                     (ty, _) => {
                         return Err(LowerError::new(
                             format!("println пока не умеет печатать {}", ty.name()),
@@ -1261,6 +1281,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Int => Ok(ElemType::Int),
             Type::Bool => Ok(ElemType::Bool),
             Type::Str => Ok(ElemType::Str),
+            Type::Char => Ok(ElemType::Char),
             other => Err(LowerError::new(
                 format!(
                     "значение типа {} пока не поддерживается здесь",
@@ -1343,6 +1364,7 @@ impl<'a> FunctionLowerer<'a> {
                 dst,
                 value: String::new(),
             }),
+            Type::Char => self.emit(Inst::ConstInt { dst, value: 0 }),
             Type::List(elem) => self.emit(Inst::ListMake {
                 dst,
                 elem,
@@ -1466,6 +1488,14 @@ impl<'a> FunctionLowerer<'a> {
                         self.emit(Inst::ConstStr {
                             dst: reg,
                             value: value.clone(),
+                        });
+                        reg
+                    }
+                    (Literal::Char(value), Type::Char) => {
+                        let reg = self.alloc_reg(Type::Char);
+                        self.emit(Inst::ConstInt {
+                            dst: reg,
+                            value: *value as i64,
                         });
                         reg
                     }
@@ -1915,6 +1945,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Int => ElemType::Int,
             Type::Bool => ElemType::Bool,
             Type::Str => ElemType::Str,
+            Type::Char => ElemType::Char,
             other => {
                 return Err(LowerError::new(
                     format!("список из {} пока не поддерживается", other.name()),

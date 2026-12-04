@@ -79,9 +79,24 @@ Rust-тест проверяет `None` до клиента, `Some` после �
 **Ограничение:** размечаются начала функций, а не каждая инструкция;
 нет variable location/DWARF expression.
 
-## 23:35 — Проверка
+## 23:50–23:54 — Native Char
 
-- 226 тестов, `clippy -D warnings` чист; пример `examples/modules.pl`
+**Что:** `Type::Char`/`ElemType::Char`, `Expr::Char`, Char-литералы в
+`match`, списки Char и `pl_println_char` с UTF-8-кодированием на
+x86-64/ARM64.
+
+**Зачем:** native subset поддерживал Int/Bool/Str, но не Char, хотя
+тип и литералы уже были в языке.
+
+**Что дало:** native-программы печатают ASCII и Unicode (`é`, `😀`),
+делают `match` по Char и обходят `[Char]`; добавлен
+`runs_native_char`, проверено на обеих архитектурах.
+
+**Ограничение:** нет Char↔Str в native и Char-интерполяции.
+
+## 23:35–23:54 — Проверка
+
+- 227 тестов, `clippy -D warnings` чист; пример `examples/modules.pl`
   проверяет видимость функций/типов/вариантов/типажей.
 - Все примеры `pl check`/`pl run`.
 - Native x86-64/ARM64 smoke, DWARF проверен вручную через

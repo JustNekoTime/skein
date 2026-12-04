@@ -494,3 +494,72 @@ pl_list_get_safe:
 .list_safe_zero:
     mov x0, #0
     ret
+
+
+# pl_println_char(codepoint): UTF-8 символ + '\n'.
+.global pl_println_char
+pl_println_char:
+    sub sp, sp, #32
+    mov x9, x0
+    add x10, sp, #0
+    cmp x9, #0x80
+    b.lo .char_ascii
+    cmp x9, #0x800
+    b.lo .char_two
+    cmp x9, #0x10000
+    b.lo .char_three
+    lsr x11, x9, #18
+    orr w11, w11, #0xF0
+    strb w11, [x10]
+    lsr x11, x9, #12
+    and w11, w11, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #1]
+    lsr x11, x9, #6
+    and w11, w11, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #2]
+    and w11, w9, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #3]
+    mov x2, #4
+    b .char_write
+.char_three:
+    lsr x11, x9, #12
+    orr w11, w11, #0xE0
+    strb w11, [x10]
+    lsr x11, x9, #6
+    and w11, w11, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #1]
+    and w11, w9, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #2]
+    mov x2, #3
+    b .char_write
+.char_two:
+    lsr x11, x9, #6
+    orr w11, w11, #0xC0
+    strb w11, [x10]
+    and w11, w9, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #1]
+    mov x2, #2
+    b .char_write
+.char_ascii:
+    strb w9, [x10]
+    mov x2, #1
+.char_write:
+    mov x1, x10
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    mov w11, #10
+    strb w11, [sp, #4]
+    add x1, sp, #4
+    mov x2, #1
+    mov x0, #1
+    mov x8, #64
+    svc #0
+    add sp, sp, #32
+    ret

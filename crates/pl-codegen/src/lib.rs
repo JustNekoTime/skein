@@ -100,7 +100,9 @@ pub fn compile_with(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>,
 
 fn cl_type(ty: Type) -> Option<cl::Type> {
     match ty {
-        Type::Int | Type::Str | Type::List(_) | Type::Record(_) | Type::Adt(_) => Some(cl::I64),
+        Type::Int | Type::Str | Type::Char | Type::List(_) | Type::Record(_) | Type::Adt(_) => {
+            Some(cl::I64)
+        }
         Type::Bool => Some(cl::I8),
         Type::Unit => None,
     }
@@ -130,6 +132,7 @@ struct CompiledModule {
     print_id: FuncId,
     print_int_id: FuncId,
     println_str_id: FuncId,
+    print_char_id: FuncId,
     str_concat_id: FuncId,
     str_eq_id: FuncId,
     str_len_id: FuncId,
@@ -188,6 +191,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let println_str_id = object_module
         .declare_function("pl_println_str", Linkage::Import, &println_str_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_println_str: {error}")))?;
+    let print_char_id = object_module
+        .declare_function("pl_println_char", Linkage::Import, &print_int_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_println_char: {error}")))?;
     let str_binary_sig = {
         let mut sig = Signature::new(CallConv::SystemV);
         sig.params.push(AbiParam::new(cl::I64));
@@ -326,6 +332,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         print_id,
         print_int_id,
         println_str_id,
+        print_char_id,
         str_concat_id,
         str_eq_id,
         str_len_id,
@@ -935,6 +942,13 @@ fn compile_function(
                     .declare_func_in_func(compiled.print_int_id, builder.func);
                 builder.ins().call(print, &[value]);
             }
+            Inst::PrintChar(reg) => {
+                let value = builder.use_var(variables[reg.0 as usize]);
+                let print = compiled
+                    .module
+                    .declare_func_in_func(compiled.print_char_id, builder.func);
+                builder.ins().call(print, &[value]);
+            }
             Inst::Label(_) => unreachable!("handled above"),
             Inst::Jump(label) => {
                 let block = *blocks
@@ -1003,6 +1017,18 @@ fn emit_binary(
         (BinaryOp::BitOr, Type::Int) => builder.ins().bor(left, right),
         (BinaryOp::Shl, Type::Int) => builder.ins().ishl(left, right),
         (BinaryOp::Shr, Type::Int) => builder.ins().sshr(left, right),
+        (BinaryOp::Eq, Type::Char) => builder.ins().icmp(IntCC::Equal, left, right),
+        (BinaryOp::NotEq, Type::Char) => builder.ins().icmp(IntCC::NotEqual, left, right),
+        (BinaryOp::Lt, Type::Char) => builder.ins().icmp(IntCC::SignedLessThan, left, right),
+        (BinaryOp::Gt, Type::Char) => builder.ins().icmp(IntCC::SignedGreaterThan, left, right),
+        (BinaryOp::Le, Type::Char) => builder
+            .ins()
+            .icmp(IntCC::SignedLessThanOrEqual, left, right),
+        (BinaryOp::Ge, Type::Char) => {
+            builder
+                .ins()
+                .icmp(IntCC::SignedGreaterThanOrEqual, left, right)
+        }
         (BinaryOp::And, Type::Bool) => builder.ins().band(left, right),
         (BinaryOp::Or, Type::Bool) => builder.ins().bor(left, right),
         (op, _) => {
@@ -1062,6 +1088,7 @@ struct StubLayout {
     trace_enter: usize,
     trace_leave: usize,
     list_slice: usize,
+    print_char: usize,
     list_get_safe: usize,
 }
 
@@ -1082,6 +1109,7 @@ const X86_STUBS: StubLayout = StubLayout {
     trace_enter: STUB_TRACE_ENTER_OFFSET,
     trace_leave: STUB_TRACE_LEAVE_OFFSET,
     list_slice: 0x461,
+    print_char: 0x4f6,
     list_get_safe: 0x4e5,
 };
 
@@ -1102,6 +1130,7 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     trace_enter: 0x4a0,
     trace_leave: 0x4c4,
     list_slice: 0x534,
+    print_char: 0x5f0,
     list_get_safe: 0x5d0,
 };
 
@@ -1274,6 +1303,7 @@ fn link_object(
         ("pl_list_concat", stubs.list_concat),
         ("pl_list_slice", Some(stubs.list_slice)),
         ("pl_list_get_safe", Some(stubs.list_get_safe)),
+        ("pl_println_char", Some(stubs.print_char)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -2365,6 +2395,27 @@ mod tests {
             "boom\ninner (demo.pl:1:1)\nmain (demo.pl:4:1)\n"
         );
         assert_eq!(output.status.code(), Some(101));
+    }
+
+    #[test]
+    fn runs_native_char() {
+        let elf = compile_src(
+            "fn classify(ch: Char) -> Str {\n\
+             \x20 match ch {\n\
+             \x20   'a' | 'b' => \"ab\"\n\
+             \x20   _ => \"other\"\n\
+             \x20 }\n\
+             }\n\
+             fn main() {\n\
+             \x20 println('A')\n\
+             \x20 println('é')\n\
+             \x20 println(classify('a'))\n\
+             \x20 for ch in ['x', 'y'] { println(ch) }\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "A\né\nab\nx\ny\n");
+        assert_eq!(output.status.code(), Some(0));
     }
 
     #[test]

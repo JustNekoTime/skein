@@ -62,7 +62,7 @@ M10 добавляет module visibility для функций, типов, ти
 кооперативную отмену задач (`cancel`), nonblocking TCP
 (`tcp_accept_opt`/`tcp_read_opt`) и DWARF v4 line info
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 226 тестов; native async/stdlib,
+проверяет типы; `--no-check` отключает это. 227 тестов; native async/stdlib,
 полный epoll и envp/TLS остаются в M10e.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
@@ -257,7 +257,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 ## Ограничения M4b
 
-- Нативно поддерживаются `Int`, `Bool`, `Str`, `[Int]`/`[Bool]`/`[Str]`,
+- Нативно поддерживаются `Int`, `Bool`, `Char`, `Str`, `[Int]`/`[Bool]`/`[Str]`/`[Char]`,
   закрытые записи из скалярных полей, мономорфные ADT, `match`,
   `()` и прямые функции; пайплайны и generic ADT остаются
   в интерпретаторе.

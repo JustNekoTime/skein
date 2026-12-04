@@ -428,3 +428,76 @@ pl_list_get_safe:
 .list_safe_zero:
     xor eax, eax
     ret
+
+
+# pl_println_char(codepoint): UTF-8 символ + '\n'.
+.global pl_println_char
+pl_println_char:
+    sub rsp, 16
+    mov rax, rdi
+    lea rsi, [rsp]
+    cmp rax, 0x80
+    jb .char_ascii
+    cmp rax, 0x800
+    jb .char_two
+    cmp rax, 0x10000
+    jb .char_three
+    mov rcx, rax
+    shr rcx, 18
+    or cl, 0xF0
+    mov [rsi], cl
+    mov rcx, rax
+    shr rcx, 12
+    and cl, 0x3F
+    or cl, 0x80
+    mov [rsi+1], cl
+    mov rcx, rax
+    shr rcx, 6
+    and cl, 0x3F
+    or cl, 0x80
+    mov [rsi+2], cl
+    and al, 0x3F
+    or al, 0x80
+    mov [rsi+3], al
+    mov edx, 4
+    jmp .char_write
+.char_three:
+    mov rcx, rax
+    shr rcx, 12
+    or cl, 0xE0
+    mov [rsi], cl
+    mov rcx, rax
+    shr rcx, 6
+    and cl, 0x3F
+    or cl, 0x80
+    mov [rsi+1], cl
+    and al, 0x3F
+    or al, 0x80
+    mov [rsi+2], al
+    mov edx, 3
+    jmp .char_write
+.char_two:
+    mov rcx, rax
+    shr rcx, 6
+    or cl, 0xC0
+    mov [rsi], cl
+    and al, 0x3F
+    or al, 0x80
+    mov [rsi+1], al
+    mov edx, 2
+    jmp .char_write
+.char_ascii:
+    mov [rsi], al
+    mov edx, 1
+.char_write:
+    mov edi, 1
+    mov eax, 1
+    syscall
+    mov byte ptr [rsp+4], 10
+    lea rsi, [rsp+4]
+    mov edx, 1
+    mov edi, 1
+    mov eax, 1
+    syscall
+    add rsp, 16
+    ret
