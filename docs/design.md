@@ -934,7 +934,7 @@ pl repl
   и bounds; default-методы типажей с проверкой тела.
 - `sum: [T] -> T` (`Sum`), `abs: T -> T` (`Num`),
   `int`/`float` через `ToInt`/`ToFloat`.
-- 173 теста; примеры `stack_effects.pl`, `generic_impl.pl`,
+- 174 теста; примеры `stack_effects.pl`, `generic_impl.pl`,
   `numeric_overload.pl`.
 - Acceptance выполнен: понятные ошибки стек-эффектов и типизация
   generic-кода. Модульная видимость `mod`/`use` — отдельная полировка.

@@ -17,7 +17,7 @@
 - Default-методы типажей: тело проверяется, impl может их не повторять,
   dispatch падает на default.
 - `sum`/`abs`/`int`/`float` перегружены через `Sum`/`Num`/`ToInt`/`ToFloat`.
-- 173 теста; примеры `stack_effects.pl`, `generic_impl.pl`,
+- 174 теста; примеры `stack_effects.pl`, `generic_impl.pl`,
   `numeric_overload.pl`.
 
 **Зачем:** закрыть M2e acceptance: понятные ошибки стек-эффектов и

@@ -2091,6 +2091,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_generic_impl_and_default_method() {
+        let program = parse_src(
+            "trait Describe[T] {\n\
+             \x20 fn describe(x: T) -> Str\n\
+             \x20 fn greet(x: T) -> Str { \"hi \" + describe(x) }\n\
+             }\n\
+             impl[T: Describe] Describe[[T]] {\n\
+             \x20 fn describe(xs: [T]) -> Str { \"list\" }\n\
+             }",
+        );
+        let Item::Trait(decl) = &program.items[0] else {
+            panic!("ожидался trait");
+        };
+        assert!(decl.methods[1].body.is_some());
+        let Item::Impl(decl) = &program.items[1] else {
+            panic!("ожидался impl");
+        };
+        assert_eq!(decl.type_params.len(), 1);
+        assert_eq!(decl.type_params[0].bounds[0].name, "Describe");
+    }
+
+    #[test]
     fn parses_open_record_types() {
         let program = parse_src("fn name_of[R](r: %{name: Str, ..R}) -> Str { r.name }");
         let Item::Fn(function) = &program.items[0] else {
