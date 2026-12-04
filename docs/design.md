@@ -1035,7 +1035,7 @@ heap-блоки с каноническим layout'ом (сортировка п
 
 **M4c.2b реализовано:** ARM64 ELF (Cranelift AArch64), отдельные
 AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
-`pl build --target aarch64`; тест под qemu-aarch64. 165 тестов.
+`pl build --target aarch64`; тест под qemu-aarch64. 164 теста.
 
 **M4 завершён.** Acceptance выполнен на x86-64 и ARM64: hello,
 арифметика, списки, строки; ELF статический, есть LOAD-сегменты,

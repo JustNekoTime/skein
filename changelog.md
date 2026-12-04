@@ -19,7 +19,7 @@
   строки, списки, записи, ADT/match, argv, panic/exit.
 - ELF статический, с RX/RW-сегментами, section headers и entry point;
   `ldd` → `not a dynamic executable`.
-- 165 тестов; `clippy -D warnings` чист; все примеры проходят
+- 164 теста; `clippy -D warnings` чист; все примеры проходят
   `pl check`/`pl run`, native-примеры собираются для обеих архитектур.
 - DWARF/backtrace, envp/auxv, TLS и сигналы вынесены в позднюю полировку.
 
@@ -36,7 +36,7 @@ acceptance с необязательной отладочной инфрастр
   bump-alloc, Str/List runtime, argv, panic.
 - Тест компилирует ARM64 ELF и запускает его через `qemu-aarch64-static`:
   строки, списки, ADT/match, аргументы.
-- 165 тестов.
+- 164 теста.
 
 **Зачем:** вторая целевая платформа из дизайна; заодно проверяется, что
 IR и линкер не привязаны к одной архитектуре.
