@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
+use std::fs;
 use std::rc::Rc;
 
 use pl_ast::{BinOp, Block, Expr, Item, Literal, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp};
@@ -1170,6 +1171,56 @@ impl Interpreter {
                 };
                 Ok(Value::List(text.chars().map(Value::Char).collect()))
             }
+            Builtin::Open => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let Value::Str(path) = value else {
+                    return Err(RuntimeError::new("`open` ожидает путь Str"));
+                };
+                let content = fs::read_to_string(&path).map_err(|error| {
+                    RuntimeError::new(format!("не удалось открыть `{path}`: {error}"))
+                })?;
+                Ok(Value::File(content))
+            }
+            Builtin::Read => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                let content = match value {
+                    Value::File(content) => content,
+                    Value::Ref(cell, _) => {
+                        let borrowed = cell.borrow();
+                        match &*borrowed {
+                            Value::File(content) => content.clone(),
+                            other => {
+                                return Err(RuntimeError::new(format!(
+                                    "`read` ожидает File, получено {other}"
+                                )));
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(RuntimeError::new(format!(
+                            "`read` ожидает File, получено {other}"
+                        )));
+                    }
+                };
+                Ok(Value::Str(content))
+            }
+            Builtin::Close => {
+                expect_arity(name, &args, 1)?;
+                let value = args.remove(0);
+                match value {
+                    Value::File(_) => Ok(Value::Unit),
+                    Value::Ref(cell, _) => {
+                        if matches!(&*cell.borrow(), Value::File(_)) {
+                            Ok(Value::Unit)
+                        } else {
+                            Err(RuntimeError::new("`close` ожидает File"))
+                        }
+                    }
+                    _ => Err(RuntimeError::new("`close` ожидает File")),
+                }
+            }
             Builtin::Assert => {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
@@ -1506,6 +1557,7 @@ enum Value {
     Str(String),
     Char(char),
     Bytes(Vec<u8>),
+    File(String),
     List(Vec<Value>),
     Tuple(Vec<Value>),
     Record(Vec<(String, Value)>),
@@ -1528,6 +1580,7 @@ impl Value {
             Value::Str(_) => "Str",
             Value::Char(_) => "Char",
             Value::Bytes(_) => "Bytes",
+            Value::File(_) => "File",
             Value::List(_) => "List",
             Value::Tuple(_) => "Tuple",
             Value::Record(_) => "Record",
@@ -1563,6 +1616,7 @@ impl fmt::Display for Value {
                 }
                 write!(f, "\"")
             }
+            Value::File(content) => write!(f, "<file:{} bytes>", content.len()),
             Value::List(items) => {
                 write!(f, "[")?;
                 for (index, item) in items.iter().enumerate() {
@@ -1684,6 +1738,9 @@ enum Builtin {
     Drop,
     Join,
     Chars,
+    Open,
+    Read,
+    Close,
     Assert,
     AssertEq,
     Eq,
@@ -1723,6 +1780,9 @@ impl Builtin {
             Builtin::Drop => "drop",
             Builtin::Join => "join",
             Builtin::Chars => "chars",
+            Builtin::Open => "open",
+            Builtin::Read => "read",
+            Builtin::Close => "close",
             Builtin::Assert => "assert",
             Builtin::AssertEq => "assert_eq",
             Builtin::Eq => "eq",
@@ -1763,6 +1823,9 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("drop", Builtin::Drop),
     ("join", Builtin::Join),
     ("chars", Builtin::Chars),
+    ("open", Builtin::Open),
+    ("read", Builtin::Read),
+    ("close", Builtin::Close),
     ("assert", Builtin::Assert),
     ("assert_eq", Builtin::AssertEq),
     ("eq", Builtin::Eq),
@@ -1905,6 +1968,7 @@ fn runtime_type_key(value: &Value, variant_to_adt: &HashMap<String, String>) -> 
         Value::Str(_) => "Str".into(),
         Value::Char(_) => "Char".into(),
         Value::Bytes(_) => "Bytes".into(),
+        Value::File(_) => "File".into(),
         Value::List(_) => "List".into(),
         Value::Tuple(_) => "Tuple".into(),
         Value::Record(_) => "Record".into(),
@@ -2010,6 +2074,7 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::Str(a), Value::Str(b)) => a == b,
         (Value::Char(a), Value::Char(b)) => a == b,
         (Value::Bytes(a), Value::Bytes(b)) => a == b,
+        (Value::File(a), Value::File(b)) => a == b,
         (Value::List(a), Value::List(b)) => {
             a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| values_equal(a, b))
         }
@@ -2398,6 +2463,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "42\n");
+    }
+
+    #[test]
+    fn runs_file_api() {
+        let path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.pl");
+        let source = format!(
+            "fn main() {{\n\
+             \x20 let file = open(\"{}\")\n\
+             \x20 let data = read(&file)\n\
+             \x20 println(len(data) > 0)\n\
+             \x20 close(file)\n\
+             }}",
+            path.display()
+        );
+        let output = run_src(&source).unwrap();
+        assert_eq!(output, "true\n");
     }
 
     #[test]

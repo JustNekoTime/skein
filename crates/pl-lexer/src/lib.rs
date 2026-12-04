@@ -88,6 +88,7 @@ impl FloatSuffix {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Ident(String),
+    Lifetime(String),
     Int(i64),
     IntSuffixed(i64, IntSuffix),
     Float(f64),
@@ -185,6 +186,7 @@ impl TokenKind {
     pub fn describe(&self) -> String {
         match self {
             TokenKind::Ident(_) => "идентификатор".into(),
+            TokenKind::Lifetime(_) => "лайфтайм".into(),
             TokenKind::Int(_) | TokenKind::IntSuffixed(_, _) => "целое число".into(),
             TokenKind::Float(_) | TokenKind::FloatSuffixed(_, _) => "вещественное число".into(),
             TokenKind::Str(_) => "строка".into(),
@@ -365,8 +367,12 @@ impl<'a> Lexer<'a> {
                 TokenKind::Str(self.lex_string(start)?)
             }
             '\'' => {
-                self.bump();
-                TokenKind::Char(self.lex_char(start)?)
+                if let Some(name) = self.try_lifetime() {
+                    TokenKind::Lifetime(name)
+                } else {
+                    self.bump();
+                    TokenKind::Char(self.lex_char(start)?)
+                }
             }
             'b' if self.starts_with("b\"") => {
                 self.bump();
@@ -659,6 +665,34 @@ impl<'a> Lexer<'a> {
             self.src[end..].chars().next(),
             Some(ch) if ch.is_ascii_alphanumeric() || ch == '_'
         )
+    }
+
+    fn try_lifetime(&mut self) -> Option<String> {
+        let start = self.pos;
+        let mut chars = self.src[start..].chars();
+        if chars.next() != Some('\'') {
+            return None;
+        }
+
+        let mut name = String::new();
+        match chars.next() {
+            Some(ch) if ch.is_ascii_alphabetic() || ch == '_' => name.push(ch),
+            _ => return None,
+        }
+
+        loop {
+            match chars.next() {
+                Some(ch) if ch.is_ascii_alphanumeric() || ch == '_' => name.push(ch),
+                Some('\'') => return None,
+                _ => break,
+            }
+        }
+
+        self.bump(); // `'`
+        for _ in 0..name.chars().count() {
+            self.bump();
+        }
+        Some(name)
     }
 
     fn lex_string(&mut self, start: usize) -> Result<String, LexError> {
@@ -1061,6 +1095,19 @@ mod tests {
                 TokenKind::IntSuffixed(42, IntSuffix::U8),
                 TokenKind::IntSuffixed(255, IntSuffix::U16),
                 TokenKind::FloatSuffixed(1.5, FloatSuffix::F64),
+                TokenKind::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn lifetimes_and_chars() {
+        assert_eq!(
+            kinds("'a 'a' 'static"),
+            vec![
+                TokenKind::Lifetime("a".into()),
+                TokenKind::Char('a'),
+                TokenKind::Lifetime("static".into()),
                 TokenKind::Eof
             ]
         );

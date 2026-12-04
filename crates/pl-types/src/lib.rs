@@ -81,6 +81,7 @@ pub enum Type {
     },
     Ref {
         mutable: bool,
+        lifetime: Option<String>,
         inner: Box<Type>,
     },
     Linear {
@@ -168,8 +169,15 @@ impl fmt::Display for Type {
                 }
                 write!(f, "}}")
             }
-            Type::Ref { mutable, inner } => {
+            Type::Ref {
+                mutable,
+                lifetime,
+                inner,
+            } => {
                 write!(f, "&")?;
+                if let Some(lifetime) = lifetime {
+                    write!(f, "'{lifetime} ")?;
+                }
                 if *mutable {
                     write!(f, "mut ")?;
                 }
@@ -334,6 +342,13 @@ struct OwnedVar {
 struct BorrowRecord {
     target: String,
     mutable: bool,
+    persistent: bool,
+}
+
+#[derive(Clone)]
+struct RefParam {
+    name: String,
+    lifetime: Option<String>,
 }
 
 #[derive(Default)]
@@ -379,7 +394,7 @@ struct Checker {
     linear_types: HashSet<String>,
     owners: Vec<HashMap<String, OwnedVar>>,
     borrows: Vec<Vec<BorrowRecord>>,
-    current_ref_params: Vec<Vec<String>>,
+    current_ref_params: Vec<Vec<RefParam>>,
 }
 
 impl Checker {
@@ -401,7 +416,7 @@ impl Checker {
             traits: HashMap::new(),
             trait_method_names: HashSet::new(),
             impls: Vec::new(),
-            linear_types: HashSet::new(),
+            linear_types: ["File".to_string()].into_iter().collect(),
             owners: Vec::new(),
             borrows: Vec::new(),
             current_ref_params: Vec::new(),
@@ -439,32 +454,32 @@ impl Checker {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let ret = self.display_type(&self.resolve(&function.ret), &names);
-                let generics = if function.decl.type_params.is_empty() {
+                let mut generic_parts = function
+                    .decl
+                    .lifetimes
+                    .iter()
+                    .map(|lifetime| format!("'{lifetime}"))
+                    .collect::<Vec<_>>();
+                generic_parts.extend(function.decl.type_params.iter().map(|param| {
+                    if param.bounds.is_empty() {
+                        param.name.name.clone()
+                    } else {
+                        format!(
+                            "{}: {}",
+                            param.name.name,
+                            param
+                                .bounds
+                                .iter()
+                                .map(|bound| bound.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        )
+                    }
+                }));
+                let generics = if generic_parts.is_empty() {
                     String::new()
                 } else {
-                    let parts = function
-                        .decl
-                        .type_params
-                        .iter()
-                        .map(|param| {
-                            if param.bounds.is_empty() {
-                                param.name.name.clone()
-                            } else {
-                                format!(
-                                    "{}: {}",
-                                    param.name.name,
-                                    param
-                                        .bounds
-                                        .iter()
-                                        .map(|bound| bound.name.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join(" + ")
-                                )
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("[{parts}]")
+                    format!("[{}]", generic_parts.join(", "))
                 };
                 (
                     function.name.clone(),
@@ -512,8 +527,16 @@ impl Checker {
                 }
                 format!("%{{{}}}", parts.join(", "))
             }
-            Type::Ref { mutable, inner } => format!(
-                "&{}{}",
+            Type::Ref {
+                mutable,
+                lifetime,
+                inner,
+            } => format!(
+                "&{}{}{}",
+                lifetime
+                    .as_ref()
+                    .map(|lifetime| format!("'{lifetime} "))
+                    .unwrap_or_default(),
                 if *mutable { "mut " } else { "" },
                 self.display_type(inner, names)
             ),
@@ -827,6 +850,7 @@ impl Checker {
                     "Bytes" => Ok(Type::Bytes),
                     "Unit" => Ok(Type::Unit),
                     "Error" => Ok(Type::Adt("Error".into(), Vec::new())),
+                    "File" => Ok(Type::Adt("File".into(), Vec::new())),
                     "Option" => Ok(Type::Adt("Option".into(), Vec::new())),
                     "Result" => Ok(Type::Adt("Result".into(), Vec::new())),
                     _ => Err(TypeError::new(format!("неизвестный тип `{name}`"), *span)),
@@ -872,8 +896,14 @@ impl Checker {
                 "сумма типов допустима только в объявлении `type`",
                 *span,
             )),
-            TypeExpr::Ref { mutable, inner, .. } => Ok(Type::Ref {
+            TypeExpr::Ref {
+                mutable,
+                lifetime,
+                inner,
+                ..
+            } => Ok(Type::Ref {
                 mutable: *mutable,
+                lifetime: lifetime.clone(),
                 inner: Box::new(self.resolve_type_expr(inner, params)?),
             }),
         }
@@ -1109,6 +1139,29 @@ impl Checker {
         });
         self.install_poly("type_of", 1, |_, vars| {
             Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Str))
+        });
+
+        self.install_poly("open", 0, |_, _| {
+            Type::Function(
+                vec![Type::Str],
+                Box::new(Type::Adt("File".into(), Vec::new())),
+            )
+        });
+        self.install_poly("read", 0, |_, _| {
+            Type::Function(
+                vec![Type::Ref {
+                    mutable: false,
+                    lifetime: None,
+                    inner: Box::new(Type::Adt("File".into(), Vec::new())),
+                }],
+                Box::new(Type::Str),
+            )
+        });
+        self.install_poly("close", 0, |_, _| {
+            Type::Function(
+                vec![Type::Adt("File".into(), Vec::new())],
+                Box::new(Type::Unit),
+            )
         });
 
         // Встроенные типажи: методы и границы.
@@ -1363,12 +1416,20 @@ impl Checker {
                 };
                 self.unify_or(&actual_ret, &expected_ret, function.span)?;
 
-                let ref_params: Vec<String> = function
+                let ref_params: Vec<RefParam> = function
                     .params
                     .iter()
                     .zip(actual_params.iter())
-                    .filter(|(_, ty)| matches!(self.resolve(ty), Type::Ref { .. }))
-                    .map(|(param, _)| param.name.name.clone())
+                    .filter_map(|(param, ty)| {
+                        if let Type::Ref { lifetime, .. } = self.resolve(ty) {
+                            Some(RefParam {
+                                name: param.name.name.clone(),
+                                lifetime,
+                            })
+                        } else {
+                            None
+                        }
+                    })
                     .collect();
 
                 self.push_scope();
@@ -1534,13 +1595,21 @@ impl Checker {
                 }
             }
 
-            let ref_params: Vec<String> = function
+            let ref_params: Vec<RefParam> = function
                 .decl
                 .params
                 .iter()
                 .zip(function.params.iter())
-                .filter(|(_, ty)| matches!(self.resolve(ty), Type::Ref { .. }))
-                .map(|(param, _)| param.name.name.clone())
+                .filter_map(|(param, ty)| {
+                    if let Type::Ref { lifetime, .. } = self.resolve(ty) {
+                        Some(RefParam {
+                            name: param.name.name.clone(),
+                            lifetime,
+                        })
+                    } else {
+                        None
+                    }
+                })
                 .collect();
 
             self.push_scope();
@@ -1607,6 +1676,29 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    fn release_temporary_borrows(&mut self) {
+        let release = {
+            let Some(borrows) = self.borrows.last_mut() else {
+                return;
+            };
+            let mut keep = Vec::new();
+            let mut release = Vec::new();
+            for borrow in borrows.drain(..) {
+                if borrow.persistent {
+                    keep.push(borrow);
+                } else {
+                    release.push(borrow);
+                }
+            }
+            *borrows = keep;
+            release
+        };
+
+        for borrow in release {
+            self.release_borrow(&borrow);
+        }
     }
 
     fn release_borrow(&mut self, borrow: &BorrowRecord) {
@@ -1752,17 +1844,36 @@ impl Checker {
     }
 
     fn ensure_ref_return(&self, expr: &Expr, span: Span) -> Result<(), TypeError> {
+        let return_lifetime = match self.current_return.last().map(|ty| self.resolve(ty)) {
+            Some(Type::Ref { lifetime, .. }) => lifetime,
+            _ => None,
+        };
+
         if let Expr::Ident(ident) = expr {
-            if self
+            if let Some(param) = self
                 .current_ref_params
                 .last()
-                .is_some_and(|params| params.iter().any(|param| param == &ident.name))
+                .and_then(|params| params.iter().find(|param| param.name == ident.name))
             {
-                return Ok(());
+                return match (&return_lifetime, &param.lifetime) {
+                    (Some(ret), Some(param_life)) if ret == param_life => Ok(()),
+                    (Some(ret), Some(param_life)) => Err(TypeError::new(
+                        format!(
+                            "несовпадение лайфтаймов: возвращается '{ret}, параметр '{param_life}"
+                        ),
+                        span,
+                    )),
+                    (Some(ret), None) => Err(TypeError::new(
+                        format!("для возврата &'{ret} у параметра нужен явный лайфтайм"),
+                        span,
+                    )),
+                    (None, _) => Ok(()),
+                };
             }
         }
+
         Err(TypeError::new(
-            "возврат ссылки разрешён только напрямую из ref-параметра (M3c)",
+            "возврат ссылки разрешён только напрямую из ref-параметра (M3d)",
             span,
         ))
     }
@@ -1839,10 +1950,12 @@ impl Checker {
             borrows.push(BorrowRecord {
                 target: ident.name.clone(),
                 mutable,
+                persistent: false,
             });
         }
         Ok(Type::Ref {
             mutable,
+            lifetime: None,
             inner: Box::new(inner),
         })
     }
@@ -2028,8 +2141,13 @@ impl Checker {
                     tail,
                 }
             }
-            Type::Ref { mutable, inner } => Type::Ref {
+            Type::Ref {
+                mutable,
+                lifetime,
+                inner,
+            } => Type::Ref {
                 mutable: *mutable,
+                lifetime: lifetime.clone(),
                 inner: Box::new(self.resolve(inner)),
             },
             Type::Linear { name, inner } => Type::Linear {
@@ -2152,15 +2270,22 @@ impl Checker {
             (
                 Type::Ref {
                     mutable: a_mutable,
+                    lifetime: a_lifetime,
                     inner: a_inner,
                 },
                 Type::Ref {
                     mutable: b_mutable,
+                    lifetime: b_lifetime,
                     inner: b_inner,
                 },
             ) => {
                 if a_mutable != b_mutable {
                     return Err(format!("разные виды ссылок: {left} и {right}"));
+                }
+                if let (Some(a), Some(b)) = (a_lifetime, b_lifetime) {
+                    if a != b {
+                        return Err(format!("разные лайфтаймы: '{a} и '{b}"));
+                    }
                 }
                 self.unify(a_inner, b_inner)
             }
@@ -2327,7 +2452,9 @@ impl Checker {
         let mut error = None;
 
         for stmt in &block.stmts {
-            match self.infer_stmt(stmt) {
+            let result = self.infer_stmt(stmt);
+            self.release_temporary_borrows();
+            match result {
                 Ok(ty) => last = ty,
                 Err(err) => {
                     error = Some(err);
@@ -2349,7 +2476,19 @@ impl Checker {
             Stmt::Let {
                 name, ty, value, ..
             } => {
+                let borrow_start = self
+                    .borrows
+                    .last()
+                    .map(|borrows| borrows.len())
+                    .unwrap_or(0);
                 let inferred = self.infer_expr(value)?;
+                if contains_ref(&self.resolve(&inferred)) {
+                    if let Some(borrows) = self.borrows.last_mut() {
+                        for borrow in borrows.iter_mut().skip(borrow_start) {
+                            borrow.persistent = true;
+                        }
+                    }
+                }
                 let scheme = if let Some(annotation) = ty {
                     let annotated = self.resolve_type_expr(annotation, &HashMap::new())?;
                     self.unify_or(&annotated, &inferred, value.span())?;
@@ -3392,8 +3531,13 @@ fn subst_type(ty: &Type, map: &HashMap<TypeVar, Type>) -> Type {
                 _ => var,
             }),
         },
-        Type::Ref { mutable, inner } => Type::Ref {
+        Type::Ref {
+            mutable,
+            lifetime,
+            inner,
+        } => Type::Ref {
             mutable: *mutable,
+            lifetime: lifetime.clone(),
             inner: Box::new(subst_type(inner, map)),
         },
         Type::Linear { name, inner } => Type::Linear {
@@ -3923,6 +4067,90 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("&mut"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_explicit_lifetimes() {
+        let output = expect_ok(
+            "fn identity['a](x: &'a Int) -> &'a Int { x }\n\
+             fn main() {\n\
+             \x20 let x = 41\n\
+             \x20 let r = identity(&x)\n\
+             \x20 println(*r)\n\
+             \x20 }",
+        );
+        assert_eq!(output.functions[0].1, "['a](&'a Int) -> &'a Int");
+    }
+
+    #[test]
+    fn rejects_lifetime_mismatch() {
+        let error = check_src("fn bad['a, 'b](x: &'a Int) -> &'b Int { x }").unwrap_err();
+        assert!(error.message.contains("лайфтайм"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_file_api() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let file = open(\"x\")\n\
+             \x20 let data = read(&file)\n\
+             \x20 println(len(data))\n\
+             \x20 close(file)\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_unclosed_file() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let file = open(\"x\")\n\
+             \x20 println(1)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не потреблено"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_read_after_close() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let file = open(\"x\")\n\
+             \x20 close(file)\n\
+             \x20 let data = read(&file)\n\
+             \x20 println(data)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("перемещено"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_nll_temporary_borrow() {
+        expect_ok(
+            "fn add_one(x: &Int) -> Int { *x + 1 }\n\
+             fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 println(add_one(&x))\n\
+             \x20 x := 2\n\
+             \x20 println(x)\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_stored_borrow_blocking_mutation() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let r = &x\n\
+             \x20 x := 2\n\
+             \x20 println(*r)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("заимствовано"), "{error:?}");
     }
 
     #[test]

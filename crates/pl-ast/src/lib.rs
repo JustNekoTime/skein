@@ -84,6 +84,7 @@ pub struct FnDecl {
     pub is_pub: bool,
     pub is_async: bool,
     pub name: Ident,
+    pub lifetimes: Vec<String>,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
@@ -132,6 +133,7 @@ pub enum TypeExpr {
     },
     Ref {
         mutable: bool,
+        lifetime: Option<String>,
         inner: Box<TypeExpr>,
         span: Span,
     },

@@ -244,35 +244,41 @@ impl Parser {
         self.expect(&TokenKind::Fn, "`fn`")?;
         let name = self.expect_ident("имя функции")?;
 
+        let mut lifetimes = Vec::new();
         let mut type_params = Vec::new();
         self.skip_newlines();
         if self.eat(&TokenKind::LBracket).is_some() {
             self.skip_newlines();
             if !self.check(&TokenKind::RBracket) {
                 loop {
-                    let param_name = self.expect_ident("параметр типа")?;
-                    let mut bounds = Vec::new();
-                    if self.eat(&TokenKind::Colon).is_some() {
-                        loop {
-                            self.skip_newlines();
-                            bounds.push(self.expect_ident("trait в границе типа")?);
-                            self.skip_newlines();
-                            if self.eat(&TokenKind::Plus).is_none() {
-                                break;
+                    if let TokenKind::Lifetime(name) = self.peek().clone() {
+                        self.bump();
+                        lifetimes.push(name);
+                    } else {
+                        let param_name = self.expect_ident("параметр типа")?;
+                        let mut bounds = Vec::new();
+                        if self.eat(&TokenKind::Colon).is_some() {
+                            loop {
+                                self.skip_newlines();
+                                bounds.push(self.expect_ident("trait в границе типа")?);
+                                self.skip_newlines();
+                                if self.eat(&TokenKind::Plus).is_none() {
+                                    break;
+                                }
                             }
                         }
+                        let span = param_name.span.join(
+                            bounds
+                                .last()
+                                .map(|bound| bound.span)
+                                .unwrap_or(param_name.span),
+                        );
+                        type_params.push(TypeParam {
+                            name: param_name,
+                            bounds,
+                            span,
+                        });
                     }
-                    let span = param_name.span.join(
-                        bounds
-                            .last()
-                            .map(|bound| bound.span)
-                            .unwrap_or(param_name.span),
-                    );
-                    type_params.push(TypeParam {
-                        name: param_name,
-                        bounds,
-                        span,
-                    });
 
                     self.skip_newlines();
                     if self.eat(&TokenKind::Comma).is_none() {
@@ -306,6 +312,7 @@ impl Parser {
             is_pub,
             is_async,
             name,
+            lifetimes,
             type_params,
             params,
             ret,
@@ -1730,12 +1737,19 @@ impl Parser {
     fn parse_type_ref(&mut self) -> Result<TypeExpr, ParseError> {
         let start = self.peek_span().start;
         if self.eat(&TokenKind::Amp).is_some() {
+            let lifetime = if let TokenKind::Lifetime(name) = self.peek().clone() {
+                self.bump();
+                Some(name)
+            } else {
+                None
+            };
             let mutable = self.eat(&TokenKind::Mut).is_some();
             self.skip_newlines();
             let inner = self.parse_type_ref()?;
             let end = inner.span().end;
             return Ok(TypeExpr::Ref {
                 mutable,
+                lifetime,
                 inner: Box::new(inner),
                 span: Span::new(start, end),
             });
@@ -2029,6 +2043,19 @@ mod tests {
         };
         assert!(*open);
         assert_eq!(tail.as_ref().unwrap().name, "R");
+    }
+
+    #[test]
+    fn parses_explicit_lifetimes() {
+        let program = parse_src("fn identity['a](x: &'a Int) -> &'a Int { x }");
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("ожидалась функция");
+        };
+        assert_eq!(function.lifetimes, vec!["a".to_string()]);
+        let TypeExpr::Ref { lifetime, .. } = &function.params[0].ty else {
+            panic!("ожидалась ссылка");
+        };
+        assert_eq!(lifetime.as_deref(), Some("a"));
     }
 
     #[test]

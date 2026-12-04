@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.12 (черновик)
+**Версия:** 0.13 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -267,6 +267,8 @@ fn main() {
   `A | B`, guard `pattern if cond`.
 - `expr?` — распространение `Result`/`Option`.
 - `&expr` / `&mut expr` — заимствование; `*expr` — разыменование.
+- Ссылки в типах: `&T`, `&mut T`, `&'a T`, `&'a mut T`.
+- Лайфтаймы объявляются в сигнатуре: `fn id['a](x: &'a Int) -> &'a Int`.
 - `linear type` — значение обязано быть потреблено ровно один раз.
 
 ```text
@@ -456,7 +458,9 @@ impl_decl   = "impl" ident "[" type_args "]" "{" fn_decl* "}"
 
 fn_decl     = "pub"? "async"? "fn" ident type_params? "(" params? ")"
               ("->" type)? block
-type_params = "[" type_param ("," type_param)* "]"
+type_params = "[" type_or_lifetime ("," type_or_lifetime)* "]"
+type_or_lifetime = type_param | lifetime
+lifetime    = "'" ident
 type_param  = ident (":" ident ("+" ident)*)?
 params      = param ("," param)*
 param       = ident ":" type
@@ -482,7 +486,7 @@ primary     = literal | ident | "\\" ident | "(" expr ")"
 
 type_decl   = "linear"? "type" ident ("[" type_params "]")? "=" type
 type        = ident ("[" type_args "]")?
-            | "&" "mut"? type
+            | "&" lifetime? "mut"? type
             | "[" type "]" | "%{" fields ("," ".." ident?)? "}"
             | type "|" type
 ```
@@ -577,7 +581,10 @@ shared/mut-заимствования с лексическим освобожд
 **M3c реализовано:** возврат ссылок из ref-параметров с неявным
 lifetime-elision; возврат ссылки на локальное значение запрещён.
 
-**M3d:** явные лайфтаймы, NLL, borrow splitting по полям, file API.
+**M3d реализовано:** явные `'a` для проверки возврата ссылок, NLL-lite
+для временных заимствований, linear `File` API (`open`/`read`/`close`).
+
+**M3e:** полный NLL, borrow splitting по полям, file write/streaming.
 
 ### 5.4 Логика
 
@@ -819,7 +826,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.12 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3c).
+- [x] Дизайн-док v0.13 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3d).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -908,11 +915,19 @@ pl repl
 - Лексические заимствования удерживают источник до конца блока.
 - 99 тестов; пример `return_ref.pl`.
 
-### M3d — Полный borrow checker
+### M3d — Explicit lifetimes + NLL-lite + File API (готово)
 
-- Явные лайфтаймы `'a`, NLL, borrow splitting по полям.
-- Drop elaboration, безопасный файловый API.
-- Проверки double-close/use-after-close.
+- Явные `'a` в сигнатурах; проверка соответствия lifetime возврата
+  и ref-параметра.
+- NLL-lite: временные заимствования заканчиваются после statement,
+  сохранённые — живут до конца блока.
+- Linear `File`: `open(path)`, `read(&file)`, `close(file)`.
+- 109 тестов; примеры `return_ref.pl`, `file_api.pl`.
+
+### M3e — Полный borrow checker
+
+- Полный NLL, borrow splitting по полям, drop elaboration.
+- File write/streaming, double-close/use-after-close проверки.
 - Acceptance: return-local-borrow отклоняется; файловый API проходит.
 
 ### M4 — Нативный код
@@ -1101,7 +1116,8 @@ fn main() -> Result[(), Error] {
 - [x] **M3a:** move, `&`/`&mut`/`*`, linear ADT, базовый borrow checker.
 - [x] **M3b:** мерж веток, запись через `&mut`, linear-записи.
 - [x] **M3c:** возврат ссылок из ref-параметров, elided lifetimes.
-- [ ] **M3d:** явные `'a`, NLL, borrow splitting, file API.
+- [x] **M3d:** явные `'a`, NLL-lite, linear File API.
+- [ ] **M3e:** полный NLL, borrow splitting, file write/streaming.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация до реализации M6.
