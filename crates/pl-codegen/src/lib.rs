@@ -490,19 +490,40 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
     let print_int_stub = print_int_stub();
     output.extend_from_slice(&print_int_stub);
 
-    for section in sections.iter_mut().filter(|section| {
-        matches!(
-            section.kind,
-            SectionKind::Text | SectionKind::Data | SectionKind::ReadOnlyData
-        )
-    }) {
+    for section in sections
+        .iter_mut()
+        .filter(|section| section.kind == SectionKind::Text)
+    {
         align_output(&mut output, section.align);
         section.file_offset = output.len();
         section.address = ELF_BASE + output.len() as u64;
         output.extend_from_slice(&section.data);
     }
+    let text_end = output.len();
 
-    let mut bss_end = output.len() as u64 + ELF_BASE;
+    let has_data_sections = sections.iter().any(|section| {
+        matches!(section.kind, SectionKind::Data | SectionKind::ReadOnlyData)
+            && !section.data.is_empty()
+    });
+    let has_bss = sections
+        .iter()
+        .any(|section| section.kind == SectionKind::UninitializedData && section.size > 0);
+    let has_rw = has_data_sections || has_bss;
+    let mut data_start = text_end;
+    if has_rw {
+        data_start = align_output(&mut output, 0x1000);
+        for section in sections
+            .iter_mut()
+            .filter(|section| matches!(section.kind, SectionKind::Data | SectionKind::ReadOnlyData))
+        {
+            align_output(&mut output, section.align);
+            section.file_offset = output.len();
+            section.address = ELF_BASE + output.len() as u64;
+            output.extend_from_slice(&section.data);
+        }
+    }
+
+    let mut bss_end = (output.len() as u64 + ELF_BASE).max(ELF_BASE + data_start as u64);
     for section in sections
         .iter_mut()
         .filter(|section| section.kind == SectionKind::UninitializedData && section.size > 0)
@@ -598,9 +619,37 @@ fn link_object(object_bytes: &[u8]) -> Result<Vec<u8>, CodegenError> {
     }
 
     let file_size = output.len() as u64;
-    let mem_size = bss_end.saturating_sub(ELF_BASE).max(file_size);
-    write_elf_header(&mut output, start_address, file_size, mem_size);
+    let mut segments = vec![ProgramSegment {
+        offset: 0,
+        vaddr: ELF_BASE,
+        file_size: text_end as u64,
+        mem_size: text_end as u64,
+        flags: 5, // R | X
+    }];
+    if has_rw {
+        let rw_file_size = file_size.saturating_sub(data_start as u64);
+        let rw_mem_size = bss_end
+            .saturating_sub(ELF_BASE + data_start as u64)
+            .max(rw_file_size);
+        segments.push(ProgramSegment {
+            offset: data_start as u64,
+            vaddr: ELF_BASE + data_start as u64,
+            file_size: rw_file_size,
+            mem_size: rw_mem_size,
+            flags: 6, // R | W
+        });
+    }
+    write_elf_header(&mut output, start_address, &segments);
     Ok(output)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProgramSegment {
+    offset: u64,
+    vaddr: u64,
+    file_size: u64,
+    mem_size: u64,
+    flags: u32,
 }
 
 fn resolve_symbol(
@@ -702,7 +751,7 @@ fn align_output(output: &mut Vec<u8>, align: u64) -> usize {
     output.len()
 }
 
-fn write_elf_header(output: &mut [u8], entry: u64, file_size: u64, mem_size: u64) {
+fn write_elf_header(output: &mut [u8], entry: u64, segments: &[ProgramSegment]) {
     output[0..4].copy_from_slice(b"\x7fELF");
     output[4] = 2; // ELFCLASS64
     output[5] = 1; // ELFDATA2LSB
@@ -725,25 +774,27 @@ fn write_elf_header(output: &mut [u8], entry: u64, file_size: u64, mem_size: u64
     // e_phentsize
     output[54..56].copy_from_slice(&56u16.to_le_bytes());
     // e_phnum
-    output[56..58].copy_from_slice(&1u16.to_le_bytes());
+    output[56..58].copy_from_slice(&(segments.len() as u16).to_le_bytes());
 
-    let ph = 64;
-    // p_type = PT_LOAD
-    output[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes());
-    // p_flags = R | W | X
-    output[ph + 4..ph + 8].copy_from_slice(&7u32.to_le_bytes());
-    // p_offset
-    output[ph + 8..ph + 16].copy_from_slice(&0u64.to_le_bytes());
-    // p_vaddr
-    output[ph + 16..ph + 24].copy_from_slice(&ELF_BASE.to_le_bytes());
-    // p_paddr
-    output[ph + 24..ph + 32].copy_from_slice(&ELF_BASE.to_le_bytes());
-    // p_filesz
-    output[ph + 32..ph + 40].copy_from_slice(&file_size.to_le_bytes());
-    // p_memsz
-    output[ph + 40..ph + 48].copy_from_slice(&mem_size.to_le_bytes());
-    // p_align
-    output[ph + 48..ph + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+    for (index, segment) in segments.iter().enumerate() {
+        let ph = 64 + index * 56;
+        // p_type = PT_LOAD
+        output[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes());
+        // p_flags
+        output[ph + 4..ph + 8].copy_from_slice(&segment.flags.to_le_bytes());
+        // p_offset
+        output[ph + 8..ph + 16].copy_from_slice(&segment.offset.to_le_bytes());
+        // p_vaddr
+        output[ph + 16..ph + 24].copy_from_slice(&segment.vaddr.to_le_bytes());
+        // p_paddr
+        output[ph + 24..ph + 32].copy_from_slice(&segment.vaddr.to_le_bytes());
+        // p_filesz
+        output[ph + 32..ph + 40].copy_from_slice(&segment.file_size.to_le_bytes());
+        // p_memsz
+        output[ph + 40..ph + 48].copy_from_slice(&segment.mem_size.to_le_bytes());
+        // p_align
+        output[ph + 48..ph + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+    }
 }
 
 fn start_stub() -> Vec<u8> {
@@ -827,6 +878,20 @@ mod tests {
         compile(&module).expect("compile")
     }
 
+    fn program_headers(elf: &[u8]) -> Vec<(u32, u64, u64)> {
+        let phoff = u64::from_le_bytes(elf[32..40].try_into().unwrap()) as usize;
+        let phnum = u16::from_le_bytes(elf[56..58].try_into().unwrap()) as usize;
+        (0..phnum)
+            .map(|index| {
+                let ph = phoff + index * 56;
+                let flags = u32::from_le_bytes(elf[ph + 4..ph + 8].try_into().unwrap());
+                let offset = u64::from_le_bytes(elf[ph + 8..ph + 16].try_into().unwrap());
+                let file_size = u64::from_le_bytes(elf[ph + 32..ph + 40].try_into().unwrap());
+                (flags, offset, file_size)
+            })
+            .collect()
+    }
+
     fn run_elf(bytes: &[u8]) -> std::process::Output {
         let path = std::env::temp_dir().join(format!(
             "pl_native_{}_{}.elf",
@@ -849,6 +914,12 @@ mod tests {
         let elf = compile_src("fn main() {\n  println(\"hello, native pl\")\n}");
         let file = object::File::parse(&*elf).expect("valid ELF");
         assert_eq!(file.entry(), 0x401000);
+        let headers = program_headers(&elf);
+        assert_eq!(headers.len(), 2);
+        assert_eq!(headers[0].0, 5, "text: R|X");
+        assert_eq!(headers[1].0, 6, "data: R|W");
+        assert!(headers[1].2 > 0);
+        assert!(headers.iter().all(|(flags, _, _)| flags & 7 != 7));
         let output = run_elf(&elf);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
@@ -885,6 +956,24 @@ mod tests {
         );
         let output = run_elf(&elf);
         assert_eq!(String::from_utf8_lossy(&output.stdout), "120\n-42\n");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_bool_print() {
+        let elf = compile_src(
+            "fn main() -> Int {\n\
+             \x20 println(true)\n\
+             \x20 println(3 < 4)\n\
+             \x20 println(false)\n\
+             \x20 0\n\
+             \x20 }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "true\ntrue\nfalse\n"
+        );
         assert_eq!(output.status.code(), Some(0));
     }
 

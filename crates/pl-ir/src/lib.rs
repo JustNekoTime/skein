@@ -601,6 +601,7 @@ impl<'a> FunctionLowerer<'a> {
                     (Type::Int, Some(reg)) => {
                         self.emit(Inst::PrintInt(reg));
                     }
+                    (Type::Bool, Some(reg)) => self.lower_print_bool(reg),
                     (ty, _) => {
                         return Err(LowerError::new(
                             format!("println пока не умеет печатать {}", ty.name()),
@@ -691,6 +692,24 @@ impl<'a> FunctionLowerer<'a> {
             let _ = else_value;
             Ok(Value::scalar(then_value.ty, reg))
         }
+    }
+
+    fn lower_print_bool(&mut self, reg: Reg) {
+        let true_label = self.fresh_label();
+        let false_label = self.fresh_label();
+        let end_label = self.fresh_label();
+        self.emit(Inst::BrIf {
+            cond: reg,
+            then_label: true_label,
+            else_label: false_label,
+        });
+        self.emit(Inst::Label(true_label));
+        self.emit(Inst::PrintStr("true\n".to_string()));
+        self.emit(Inst::Jump(end_label));
+        self.emit(Inst::Label(false_label));
+        self.emit(Inst::PrintStr("false\n".to_string()));
+        self.emit(Inst::Jump(end_label));
+        self.emit(Inst::Label(end_label));
     }
 
     fn lower_short_circuit(
