@@ -11,7 +11,8 @@ use cranelift_codegen::entity::EntityRef;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types as cl;
 use cranelift_codegen::ir::{
-    AbiParam, Function as ClFunction, InstBuilder, MemFlags, Signature, UserFuncName, Value,
+    AbiParam, Function as ClFunction, InstBuilder, MemFlags, Signature, TrapCode, UserFuncName,
+    Value,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
@@ -122,7 +123,9 @@ struct CompiledModule {
     str_len_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
+    list_get_safe_id: FuncId,
     list_concat_id: FuncId,
+    list_slice_id: FuncId,
     args_list_id: FuncId,
     panic_id: FuncId,
     exit_id: FuncId,
@@ -208,9 +211,15 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let list_get_id = object_module
         .declare_function("pl_list_get", Linkage::Import, &str_binary_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_list_get: {error}")))?;
+    let list_get_safe_id = object_module
+        .declare_function("pl_list_get_safe", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_get_safe: {error}")))?;
     let list_concat_id = object_module
         .declare_function("pl_list_concat", Linkage::Import, &str_binary_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_list_concat: {error}")))?;
+    let list_slice_id = object_module
+        .declare_function("pl_list_slice", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_slice: {error}")))?;
     let args_list_id = object_module
         .declare_function("pl_args_list", Linkage::Import, &str_binary_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_args_list: {error}")))?;
@@ -261,6 +270,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     }
 
     let mut strings = BTreeSet::new();
+    strings.insert("division by zero or overflow".to_string());
+    strings.insert("integer overflow".to_string());
+    strings.insert("shift out of range".to_string());
     let mut trace_names = HashMap::new();
     for function in &module.functions {
         let display = options
@@ -307,7 +319,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         str_len_id,
         alloc_id,
         list_get_id,
+        list_get_safe_id,
         list_concat_id,
+        list_slice_id,
         args_list_id,
         panic_id,
         exit_id,
@@ -517,8 +531,105 @@ fn compile_function(
                 let ty = function
                     .reg_type(*dst)
                     .ok_or_else(|| CodegenError::new("тип регистра неизвестен"))?;
-                let value = emit_binary(&mut builder, *op, ty, left, right);
-                builder.def_var(variables[dst.0 as usize], value);
+                if ty == Type::Int
+                    && matches!(
+                        op,
+                        BinaryOp::Add
+                            | BinaryOp::Sub
+                            | BinaryOp::Mul
+                            | BinaryOp::Div
+                            | BinaryOp::Mod
+                            | BinaryOp::Shl
+                            | BinaryOp::Shr
+                    )
+                {
+                    let ok = builder.create_block();
+                    let panic = builder.create_block();
+                    let end = builder.create_block();
+                    let (condition, precomputed, message, trap) = match op {
+                        BinaryOp::Add => {
+                            let (value, overflow) = builder.ins().sadd_overflow(left, right);
+                            (
+                                overflow,
+                                Some(value),
+                                "integer overflow",
+                                TrapCode::INTEGER_OVERFLOW,
+                            )
+                        }
+                        BinaryOp::Sub => {
+                            let (value, overflow) = builder.ins().ssub_overflow(left, right);
+                            (
+                                overflow,
+                                Some(value),
+                                "integer overflow",
+                                TrapCode::INTEGER_OVERFLOW,
+                            )
+                        }
+                        BinaryOp::Mul => {
+                            let (value, overflow) = builder.ins().smul_overflow(left, right);
+                            (
+                                overflow,
+                                Some(value),
+                                "integer overflow",
+                                TrapCode::INTEGER_OVERFLOW,
+                            )
+                        }
+                        BinaryOp::Div | BinaryOp::Mod => {
+                            let zero = builder.ins().iconst(cl::I64, 0);
+                            let min = builder.ins().iconst(cl::I64, i64::MIN);
+                            let neg_one = builder.ins().iconst(cl::I64, -1);
+                            let is_zero = builder.ins().icmp(IntCC::Equal, right, zero);
+                            let is_min = builder.ins().icmp(IntCC::Equal, left, min);
+                            let is_neg_one = builder.ins().icmp(IntCC::Equal, right, neg_one);
+                            let is_overflow = builder.ins().band(is_min, is_neg_one);
+                            let bad = builder.ins().bor(is_zero, is_overflow);
+                            (
+                                bad,
+                                None,
+                                "division by zero or overflow",
+                                TrapCode::INTEGER_DIVISION_BY_ZERO,
+                            )
+                        }
+                        BinaryOp::Shl | BinaryOp::Shr => {
+                            let limit = builder.ins().iconst(cl::I64, 64);
+                            let out_of_range =
+                                builder
+                                    .ins()
+                                    .icmp(IntCC::UnsignedGreaterThanOrEqual, right, limit);
+                            (
+                                out_of_range,
+                                None,
+                                "shift out of range",
+                                TrapCode::INTEGER_OVERFLOW,
+                            )
+                        }
+                        _ => unreachable!(),
+                    };
+                    builder.ins().brif(condition, panic, &[], ok, &[]);
+                    builder.switch_to_block(panic);
+                    let data_id = *compiled
+                        .data_ids
+                        .get(message)
+                        .ok_or_else(|| CodegenError::new(format!("нет строки {message}")))?;
+                    let global = compiled.module.declare_data_in_func(data_id, builder.func);
+                    let message_value = builder.ins().global_value(cl::I64, global);
+                    let panic_fn = compiled
+                        .module
+                        .declare_func_in_func(compiled.panic_id, builder.func);
+                    builder.ins().call(panic_fn, &[message_value]);
+                    builder.ins().trap(trap);
+                    builder.switch_to_block(ok);
+                    let value = match precomputed {
+                        Some(value) => value,
+                        None => emit_binary(&mut builder, *op, ty, left, right),
+                    };
+                    builder.def_var(variables[dst.0 as usize], value);
+                    builder.ins().jump(end, &[]);
+                    builder.switch_to_block(end);
+                } else {
+                    let value = emit_binary(&mut builder, *op, ty, left, right);
+                    builder.def_var(variables[dst.0 as usize], value);
+                }
             }
             Inst::Unary { dst, op, src } => {
                 let value = builder.use_var(variables[src.0 as usize]);
@@ -603,6 +714,24 @@ fn compile_function(
                 }
                 builder.def_var(variables[dst.0 as usize], value);
             }
+            Inst::ListIndexSafe {
+                dst,
+                list,
+                index,
+                elem,
+            } => {
+                let list = builder.use_var(variables[list.0 as usize]);
+                let index = builder.use_var(variables[index.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.list_get_safe_id, builder.func);
+                let call = builder.ins().call(callee, &[list, index]);
+                let mut value = builder.inst_results(call)[0];
+                if *elem == ElemType::Bool {
+                    value = builder.ins().ireduce(cl::I8, value);
+                }
+                builder.def_var(variables[dst.0 as usize], value);
+            }
             Inst::ListConcat {
                 dst,
                 lhs,
@@ -615,6 +744,21 @@ fn compile_function(
                     .module
                     .declare_func_in_func(compiled.list_concat_id, builder.func);
                 let call = builder.ins().call(callee, &[lhs, rhs]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ListSlice {
+                dst,
+                src,
+                start,
+                elem: _,
+            } => {
+                let list = builder.use_var(variables[src.0 as usize]);
+                let start = builder.use_var(variables[start.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.list_slice_id, builder.func);
+                let call = builder.ins().call(callee, &[list, start]);
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
@@ -871,7 +1015,7 @@ fn emit_binary(
 const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
 const RUNTIME_BASE: u64 = 0x0100_0000;
-const RUNTIME_GLOBALS_SIZE: u64 = 24 + 512 * 8;
+const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8;
 const HEAP_SIZE: u64 = 16 * 1024 * 1024;
 
 const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
@@ -905,6 +1049,8 @@ struct StubLayout {
     exit: usize,
     trace_enter: usize,
     trace_leave: usize,
+    list_slice: usize,
+    list_get_safe: usize,
 }
 
 const X86_STUBS: StubLayout = StubLayout {
@@ -923,6 +1069,8 @@ const X86_STUBS: StubLayout = StubLayout {
     exit: STUB_EXIT_OFFSET,
     trace_enter: STUB_TRACE_ENTER_OFFSET,
     trace_leave: STUB_TRACE_LEAVE_OFFSET,
+    list_slice: 0x461,
+    list_get_safe: 0x4e5,
 };
 
 const AARCH64_STUBS: StubLayout = StubLayout {
@@ -941,6 +1089,8 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     exit: 0xc4,
     trace_enter: 0x4a0,
     trace_leave: 0x4c4,
+    list_slice: 0x534,
+    list_get_safe: 0x5d0,
 };
 
 impl Target {
@@ -1106,6 +1256,8 @@ fn link_object(object_bytes: &[u8], target: Target) -> Result<Vec<u8>, CodegenEr
         ("pl_alloc", stubs.alloc),
         ("pl_list_get", stubs.list_get),
         ("pl_list_concat", stubs.list_concat),
+        ("pl_list_slice", Some(stubs.list_slice)),
+        ("pl_list_get_safe", Some(stubs.list_get_safe)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -2076,6 +2228,95 @@ mod tests {
             "boom\ninner (demo.pl:1:1)\nmain (demo.pl:4:1)\n"
         );
         assert_eq!(output.status.code(), Some(101));
+    }
+
+    #[test]
+    fn runs_native_list_and_or_patterns() {
+        let elf = compile_src(
+            "fn sum(xs: [Int]) -> Int {\n\
+             \x20 match xs {\n\
+             \x20   [] => 0\n\
+             \x20   [x, ..rest] => x + sum(rest)\n\
+             \x20 }\n\
+             }\n\
+             fn small(n: Int) -> Bool {\n\
+             \x20 match n {\n\
+             \x20   0 | 1 => true\n\
+             \x20   _ => false\n\
+             \x20 }\n\
+             }\n\
+             fn pair_sum(xs: [Int]) -> Int {\n\
+             \x20 match xs {\n\
+             \x20   [a, b] => a + b\n\
+             \x20   _ => -1\n\
+             \x20 }\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(sum([1, 2, 3]))\n\
+             \x20 println(small(1))\n\
+             \x20 println(small(2))\n\
+             \x20 println(pair_sum([1]))\n\
+             \x20 println(pair_sum([1, 2]))\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "6\ntrue\nfalse\n-1\n3\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_empty_list_annotations() {
+        let elf = compile_src(
+            "fn sum(xs: [Int]) -> Int {\n\
+             \x20 match xs {\n\
+             \x20   [] => 0\n\
+             \x20   [x, ..rest] => x + sum(rest)\n\
+             \x20 }\n\
+             }\n\
+             fn empty() -> [Int] { [] }\n\
+             fn main() {\n\
+             \x20 let empty: [Int] = []\n\
+             \x20 println(sum(empty))\n\
+             \x20 println(sum([]))\n\
+             \x20 println(len(empty()))\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n0\n0\n");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_checked_arithmetic() {
+        for (source, expected) in [
+            (
+                "fn main() { println(9223372036854775807 + 1) }",
+                "integer overflow",
+            ),
+            ("fn main() { println(10 / 0) }", "division by zero"),
+            ("fn main() { println(1 << 64) }", "shift out of range"),
+        ] {
+            let elf = compile_src(source);
+            let output = run_elf(&elf);
+            assert_eq!(output.status.code(), Some(101), "{source}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(expected),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_native_interpolation() {
+        let program =
+            pl_parser::parse_source("fn main() {\n  let x = 1\n  println(\"x = {x}\")\n}")
+                .expect("parse");
+        let error = pl_ir::lower(&program).unwrap_err();
+        assert!(error.message.contains("интерполяция"), "{error:?}");
     }
 
     #[test]

@@ -39,9 +39,10 @@ pub struct TraceFrame {
 #[derive(Clone)]
 pub struct RuntimeError {
     pub message: String,
-    early_return: Option<Value>,
+    early_return: Option<Box<Value>>,
     exit_code: Option<i32>,
     trace: Vec<TraceFrame>,
+    output: String,
 }
 
 impl fmt::Debug for RuntimeError {
@@ -57,15 +58,17 @@ impl RuntimeError {
             early_return: None,
             exit_code: None,
             trace: Vec::new(),
+            output: String::new(),
         }
     }
 
     fn early_return(value: Value) -> Self {
         Self {
             message: "ранний возврат из функции".into(),
-            early_return: Some(value),
+            early_return: Some(Box::new(value)),
             exit_code: None,
             trace: Vec::new(),
+            output: String::new(),
         }
     }
 
@@ -75,6 +78,7 @@ impl RuntimeError {
             early_return: None,
             exit_code: Some(code),
             trace: Vec::new(),
+            output: String::new(),
         }
     }
 
@@ -84,6 +88,10 @@ impl RuntimeError {
 
     pub fn trace(&self) -> &[TraceFrame] {
         &self.trace
+    }
+
+    pub fn output(&self) -> &str {
+        &self.output
     }
 }
 
@@ -98,8 +106,13 @@ impl std::error::Error for RuntimeError {}
 /// Удобная точка входа: выполнить программу и вернуть накопленный stdout.
 pub fn run(program: &Program, args: &[String]) -> Result<String, RuntimeError> {
     let mut interpreter = Interpreter::new();
-    interpreter.run_program(program, args)?;
-    Ok(interpreter.output)
+    match interpreter.run_program(program, args) {
+        Ok(()) => Ok(interpreter.output),
+        Err(mut error) => {
+            error.output = std::mem::take(&mut interpreter.output);
+            Err(error)
+        }
+    }
 }
 
 pub fn run_with_threads(
@@ -108,8 +121,13 @@ pub fn run_with_threads(
     threads: usize,
 ) -> Result<String, RuntimeError> {
     let mut interpreter = Interpreter::with_threads(threads);
-    interpreter.run_program(program, args)?;
-    Ok(interpreter.output)
+    match interpreter.run_program(program, args) {
+        Ok(()) => Ok(interpreter.output),
+        Err(mut error) => {
+            error.output = std::mem::take(&mut interpreter.output);
+            Err(error)
+        }
+    }
 }
 
 pub struct Interpreter {
@@ -1176,7 +1194,7 @@ impl Interpreter {
         match result {
             Ok(value) => Ok(value),
             Err(mut error) => match error.early_return.take() {
-                Some(value) => Ok(value),
+                Some(value) => Ok(*value),
                 None => {
                     error.trace.push(TraceFrame {
                         function: function.name.clone(),
@@ -4224,6 +4242,29 @@ mod tests {
     fn runs_hello() {
         let output = run_src("fn main() {\n  println(\"hello, pl\")\n}").unwrap();
         assert_eq!(output, "hello, pl\n");
+    }
+
+    #[test]
+    fn keeps_output_before_exit_and_runtime_errors() {
+        let error = run_src(
+            "fn main() {\n\
+             \x20 println(\"before\")\n\
+             \x20 exit(7)\n\
+             }",
+        )
+        .unwrap_err();
+        assert_eq!(error.output(), "before\n");
+        assert_eq!(error.exit_code(), Some(7));
+
+        let error = run_src(
+            "fn main() {\n\
+             \x20 println(\"before\")\n\
+             \x20 panic(\"boom\")\n\
+             }",
+        )
+        .unwrap_err();
+        assert_eq!(error.output(), "before\n");
+        assert!(error.message.contains("boom"), "{error:?}");
     }
 
     #[test]

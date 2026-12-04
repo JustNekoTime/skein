@@ -103,3 +103,38 @@ fn diagnostics_show_span_and_suggestion() {
         "{stderr}"
     );
 }
+
+#[test]
+fn run_check_reports_type_errors() {
+    let path = std::env::temp_dir().join(format!("pl_cli_run_check_{}.pl", std::process::id()));
+    fs::write(&path, "fn main() {\n  let x: Innt = 1\n  println(x)\n}\n").expect("write program");
+    let output = Command::new(pl_binary())
+        .args([
+            "run",
+            path.to_str().expect("path"),
+            "--threads",
+            "2",
+            "--check",
+        ])
+        .output()
+        .expect("run pl --check");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("неизвестный тип `Innt`"), "{stderr}");
+}
+
+#[test]
+fn interpreter_prints_output_before_exit() {
+    let path = std::env::temp_dir().join(format!("pl_cli_exit_{}.pl", std::process::id()));
+    fs::write(&path, "fn main() {\n  println(\"before\")\n  exit(7)\n}\n").expect("write program");
+    let output = Command::new(pl_binary())
+        .args(["run", path.to_str().expect("path")])
+        .output()
+        .expect("run pl");
+    let _ = fs::remove_file(&path);
+
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
+}

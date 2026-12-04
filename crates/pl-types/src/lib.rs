@@ -3149,6 +3149,62 @@ impl Checker {
         }
     }
 
+    fn check_interpolation(&mut self, text: &str, span: Span) -> Result<(), TypeError> {
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '{' if chars.peek() == Some(&'{') => {
+                    chars.next();
+                }
+                '{' => {
+                    let mut inner = String::new();
+                    let mut closed = false;
+                    for ch in chars.by_ref() {
+                        if ch == '}' {
+                            closed = true;
+                            break;
+                        }
+                        inner.push(ch);
+                    }
+                    if !closed {
+                        return Err(TypeError::new("незавершённая интерполяция в строке", span));
+                    }
+                    let name = inner.split(':').next().unwrap_or("").trim();
+                    if name.is_empty()
+                        || !name.chars().enumerate().all(|(index, ch)| {
+                            ch == '_' || ch.is_alphanumeric() && (index > 0 || !ch.is_ascii_digit())
+                        })
+                    {
+                        return Err(TypeError::new(
+                            format!("в интерполяции ожидалось имя переменной, получено `{name}`"),
+                            span,
+                        ));
+                    }
+                    let scheme = self.lookup(name).ok_or_else(|| {
+                        let mut message = format!("неизвестная переменная `{name}` в строке");
+                        if let Some(suggestion) = self.suggest_name(name) {
+                            message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                        }
+                        TypeError::new(message, span)
+                    })?;
+                    let ty = self.instantiate(&scheme);
+                    let resolved = self.resolve(&ty);
+                    if !builtin_type_supports_trait(&resolved, "Show") {
+                        return Err(TypeError::new(
+                            format!("значение `{name}` нельзя интерполировать: нет Show"),
+                            span,
+                        ));
+                    }
+                }
+                '}' if chars.peek() == Some(&'}') => {
+                    chars.next();
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn suggest_name(&self, name: &str) -> Option<String> {
         let mut candidates: Vec<&str> = self.globals.keys().map(String::as_str).collect();
         for scope in &self.locals {
@@ -3860,7 +3916,10 @@ impl Checker {
             )),
             Expr::Float { .. } => Ok(Type::Float),
             Expr::Bool { .. } => Ok(Type::Bool),
-            Expr::Str { .. } => Ok(Type::Str),
+            Expr::Str { value, span } => {
+                self.check_interpolation(value, *span)?;
+                Ok(Type::Str)
+            }
             Expr::Char { .. } => Ok(Type::Char),
             Expr::Bytes { .. } => Ok(Type::Bytes),
             Expr::Unit { .. } => Ok(Type::Unit),
@@ -4639,9 +4698,49 @@ impl Checker {
                 Ok(())
             }
             Pattern::Or { left, right, span } => {
+                let before_names: HashSet<String> = self
+                    .locals
+                    .last()
+                    .map(|scope| scope.keys().cloned().collect())
+                    .unwrap_or_default();
+                let locals_before = self.locals.last().cloned();
+                let owners_before = self.owners.last().cloned();
+                let borrows_before = self.borrows.last().cloned();
+
                 self.infer_pattern(left, expected)?;
+                let left_names: HashSet<String> = self
+                    .locals
+                    .last()
+                    .map(|scope| scope.keys().cloned().collect())
+                    .unwrap_or_default();
+                let left_bindings: HashSet<String> =
+                    left_names.difference(&before_names).cloned().collect();
+
+                if let (Some(scope), Some(before)) = (self.locals.last_mut(), locals_before) {
+                    *scope = before;
+                }
+                if let (Some(scope), Some(before)) = (self.owners.last_mut(), owners_before) {
+                    *scope = before;
+                }
+                if let (Some(scope), Some(before)) = (self.borrows.last_mut(), borrows_before) {
+                    *scope = before;
+                }
+
                 self.infer_pattern(right, expected)?;
-                let _ = span;
+                let right_names: HashSet<String> = self
+                    .locals
+                    .last()
+                    .map(|scope| scope.keys().cloned().collect())
+                    .unwrap_or_default();
+                let right_bindings: HashSet<String> =
+                    right_names.difference(&before_names).cloned().collect();
+
+                if left_bindings != right_bindings {
+                    return Err(TypeError::new(
+                        "ветви or-паттерна должны связывать одинаковые имена",
+                        *span,
+                    ));
+                }
                 Ok(())
             }
         }
@@ -5625,9 +5724,48 @@ mod tests {
     }
 
     #[test]
+    fn checks_or_pattern_bindings() {
+        expect_ok(
+            r#"fn main() {
+  match 1 {
+    0 | 1 => println("small")
+    _ => println("big")
+  }
+}"#,
+        );
+
+        let error = check_src(
+            r#"fn main() {
+  match Some(1) {
+    Some(x) | None => println(x)
+  }
+}"#,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("or-паттерна"), "{error:?}");
+    }
+
+    #[test]
     fn rejects_unknown_name() {
         let error = check_src("fn main() { println(nope) }").unwrap_err();
         assert!(error.message.contains("неизвестное имя"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_interpolation_names() {
+        expect_ok(
+            r#"fn main() {
+  let x = 1
+  println("x = {x}")
+  println("literal {{braces}}")
+}"#,
+        );
+        let error = check_src(r#"fn main() { println("x = {pritnln}") }"#).unwrap_err();
+        assert!(
+            error.message.contains("неизвестная переменная"),
+            "{error:?}"
+        );
+        assert!(error.message.contains("возможно"), "{error:?}");
     }
 
     #[test]

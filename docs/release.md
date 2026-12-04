@@ -15,7 +15,11 @@
 - Нативный бэкенд: Cranelift, собственный ELF-линкер, x86-64 и ARM64,
   `.text/.data/.bss/.runtime/.heap/.symtab/.strtab`.
 - ELF-символы функций (`nm`, `readelf -s`).
+- Native backtrace через shadow stack (4096 кадров) с file:line:column.
 - Call stack интерпретатора при runtime-ошибке.
+- Native list/or-паттерны, пустые списки с типом, checked add/sub/mul/
+  div/mod/shift.
+- `pl run --check` для type-check перед запуском.
 - Демо: калькулятор, ELF-патчер, async, TCP echo, логика.
 
 ## Проверка перед релизом
@@ -48,7 +52,8 @@ cargo build --release -p pl-cli
 ## Известные ограничения 0.1
 
 - Native-бэкенд поддерживает не весь язык: нет async, логики,
-  stdlib fs/bytes/ELF/text и модулей.
+  stdlib fs/bytes/ELF/text, модулей, Float/Char/Bytes и интерполяции
+  строк.
 - Нативный backtrace есть: shadow stack имён функций, panic печатает
   кадры с `file:line:column`. DWARF/line tables ещё не реализованы;
   есть `.symtab`/`.strtab`.

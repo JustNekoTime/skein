@@ -21,6 +21,6 @@ rel no_zeds() {
 
 fn main() {
   solve first_child(?who) | each (sol -> println(sol.who))
-  solve doubled(?x, ?y) | each (sol -> println(sol.x + sol.y))
+  query doubled(?x, ?y) | each (sol -> println(sol.x + sol.y))
   solve no_zeds() | each (sol -> println("no zeds"))
 }

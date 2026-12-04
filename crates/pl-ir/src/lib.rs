@@ -4,7 +4,7 @@
 //! и явные метки. Кодогенератор может хранить регистры в стековых слотах
 //! и не заботиться о SSA-построении.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use pl_ast::{
@@ -181,10 +181,22 @@ pub enum Inst {
         index: Reg,
         elem: ElemType,
     },
+    ListIndexSafe {
+        dst: Reg,
+        list: Reg,
+        index: Reg,
+        elem: ElemType,
+    },
     ListConcat {
         dst: Reg,
         lhs: Reg,
         rhs: Reg,
+        elem: ElemType,
+    },
+    ListSlice {
+        dst: Reg,
+        src: Reg,
+        start: Reg,
         elem: ElemType,
     },
     RecordMake {
@@ -416,7 +428,11 @@ fn lower_function(
         lowerer.locals[0].insert(param.name.name.clone(), Value::scalar(*ty, reg));
     }
 
-    let value = lowerer.lower_block(&decl.body)?;
+    let value = if lowerer.function.ret == Type::Unit {
+        lowerer.lower_block(&decl.body)?
+    } else {
+        lowerer.lower_block_expected(&decl.body, Some(lowerer.function.ret))?
+    };
     let returns = match lowerer.function.ret {
         Type::Unit => None,
         ty => match value.reg {
@@ -652,6 +668,45 @@ fn is_integer_type(name: &str) -> bool {
     )
 }
 
+fn expr_diverges(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { callee, .. } => match callee.as_ref() {
+            Expr::Ident(ident) => ident.name == "panic" || ident.name == "exit",
+            Expr::Path { segments, .. } => segments
+                .last()
+                .is_some_and(|segment| segment.name == "panic" || segment.name == "exit"),
+            _ => false,
+        },
+        Expr::If {
+            then_block,
+            else_branch,
+            ..
+        } => block_diverges(then_block) && else_branch.as_deref().is_some_and(expr_diverges),
+        Expr::Block(block) => block_diverges(block),
+        _ => false,
+    }
+}
+
+fn block_diverges(block: &Block) -> bool {
+    block.stmts.last().is_some_and(|stmt| match stmt {
+        Stmt::Expr(expr) => expr_diverges(expr),
+        Stmt::Return {
+            value: Some(expr), ..
+        } => expr_diverges(expr),
+        _ => false,
+    })
+}
+
+fn flatten_or_pattern(pattern: &Pattern, out: &mut Vec<Pattern>) {
+    match pattern {
+        Pattern::Or { left, right, .. } => {
+            flatten_or_pattern(left, out);
+            flatten_or_pattern(right, out);
+        }
+        other => out.push(other.clone()),
+    }
+}
+
 struct FunctionLowerer<'a> {
     signatures: &'a HashMap<String, Signature>,
     layouts: &'a mut Layouts,
@@ -701,9 +756,24 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_block(&mut self, block: &Block) -> Result<Value, LowerError> {
+        self.lower_block_expected(block, None)
+    }
+
+    fn lower_block_expected(
+        &mut self,
+        block: &Block,
+        expected_tail: Option<Type>,
+    ) -> Result<Value, LowerError> {
         self.locals.push(HashMap::new());
         let mut result = Value::unit();
-        for stmt in &block.stmts {
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            let is_last = index + 1 == block.stmts.len();
+            if is_last {
+                if let (Some(expected), Stmt::Expr(expr)) = (expected_tail, stmt) {
+                    result = self.lower_expr_expected(expr, expected)?;
+                    continue;
+                }
+            }
             result = self.lower_stmt(stmt)?;
         }
         self.locals.pop();
@@ -713,9 +783,20 @@ impl<'a> FunctionLowerer<'a> {
     fn lower_stmt(&mut self, stmt: &Stmt) -> Result<Value, LowerError> {
         match stmt {
             Stmt::Let {
-                name, value, span, ..
+                name,
+                ty,
+                value,
+                span,
+                ..
             } => {
-                let value = self.lower_expr(value)?;
+                let expected = match ty {
+                    Some(ty) => Some(type_from_expr(ty, self.layouts)?),
+                    None => None,
+                };
+                let value = match expected {
+                    Some(expected) => self.lower_expr_expected(value, expected)?,
+                    None => self.lower_expr(value)?,
+                };
                 if value.ty == Type::Unit {
                     self.define(name.name.clone(), Value::unit());
                 } else {
@@ -757,18 +838,26 @@ impl<'a> FunctionLowerer<'a> {
             }
             Stmt::Expr(expr) => self.lower_expr(expr),
             Stmt::Return { value, span } => {
-                let value = match value {
-                    Some(expr) => self.lower_expr(expr)?,
+                let diverges = value.as_ref().is_some_and(expr_diverges);
+                let lowered = match value {
+                    Some(expr) => self.lower_expr_expected(expr, self.function.ret)?,
                     None => Value::unit(),
                 };
-                match (self.function.ret, value.reg) {
+                if lowered.ty == Type::Unit && diverges {
+                    return Ok(Value::unit());
+                }
+                match (self.function.ret, lowered.reg) {
                     (Type::Unit, _) => self.emit(Inst::Return(None)),
-                    (ty, Some(reg)) if ty == value.ty => {
+                    (ty, Some(reg)) if ty == lowered.ty => {
                         self.emit(Inst::Return(Some(reg)));
                     }
                     (ty, _) => {
                         return Err(LowerError::new(
-                            format!("return ожидает {}, получено {}", ty.name(), value.ty.name()),
+                            format!(
+                                "return ожидает {}, получено {}",
+                                ty.name(),
+                                lowered.ty.name()
+                            ),
                             *span,
                         ));
                     }
@@ -818,7 +907,13 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(Value::scalar(Type::Bool, dst))
             }
             Expr::Unit { .. } => Ok(Value::unit()),
-            Expr::Str { value, .. } => {
+            Expr::Str { value, span } => {
+                if value.contains('{') || value.contains('}') {
+                    return Err(LowerError::new(
+                        "интерполяция и фигурные скобки в native пока не поддерживаются",
+                        *span,
+                    ));
+                }
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::ConstStr {
                     dst,
@@ -997,7 +1092,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let mut lowered = Vec::new();
                 for (arg, expected) in args.iter().zip(signature.params.iter()) {
-                    let value = self.lower_expr(arg)?;
+                    let value = self.lower_expr_expected(arg, *expected)?;
                     if value.ty != *expected {
                         return Err(LowerError::new(
                             format!(
@@ -1047,7 +1142,13 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(Value::unit())
             }
             [arg] => {
-                if let Expr::Str { value, .. } = arg {
+                if let Expr::Str { value, span } = arg {
+                    if value.contains('{') || value.contains('}') {
+                        return Err(LowerError::new(
+                            "интерполяция и фигурные скобки в native пока не поддерживаются",
+                            *span,
+                        ));
+                    }
                     self.emit(Inst::PrintStr(format!("{value}\n")));
                     return Ok(Value::unit());
                 }
@@ -1444,14 +1545,151 @@ impl<'a> FunctionLowerer<'a> {
                 "or-паттерны в native пока не поддерживаются",
                 *span,
             )),
-            Pattern::List { span, .. } => Err(LowerError::new(
-                "list-паттерны в native пока не поддерживаются",
-                *span,
-            )),
+            Pattern::List { items, rest, span } => {
+                let Type::List(elem) = source_ty else {
+                    return Err(LowerError::new("list-паттерн ожидает список", *span));
+                };
+                let len = self.alloc_reg(Type::Int);
+                self.emit(Inst::ListLen {
+                    dst: len,
+                    src: source,
+                });
+                let expected = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: expected,
+                    value: items.len() as i64,
+                });
+                let check = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: check,
+                    op: if rest.is_some() {
+                        BinaryOp::Ge
+                    } else {
+                        BinaryOp::Eq
+                    },
+                    lhs: len,
+                    rhs: expected,
+                });
+                self.combine_cond(cond, check);
+                for (index, pattern) in items.iter().enumerate() {
+                    let index_reg = self.alloc_reg(Type::Int);
+                    self.emit(Inst::ConstInt {
+                        dst: index_reg,
+                        value: index as i64,
+                    });
+                    let item = self.alloc_reg(elem.ty());
+                    self.emit(Inst::ListIndexSafe {
+                        dst: item,
+                        list: source,
+                        index: index_reg,
+                        elem,
+                    });
+                    self.lower_pattern(pattern, item, elem.ty(), cond)?;
+                }
+                if let Some(rest) = rest {
+                    match rest.as_ref() {
+                        Pattern::Wildcard { .. } => {}
+                        Pattern::Ident(ident) => {
+                            let start = self.alloc_reg(Type::Int);
+                            self.emit(Inst::ConstInt {
+                                dst: start,
+                                value: items.len() as i64,
+                            });
+                            let dst = self.alloc_reg(Type::List(elem));
+                            self.emit(Inst::ListSlice {
+                                dst,
+                                src: source,
+                                start,
+                                elem,
+                            });
+                            self.define(ident.name.clone(), Value::scalar(Type::List(elem), dst));
+                        }
+                        other => {
+                            return Err(LowerError::new(
+                                "rest-паттерн в native должен быть именем или `_`",
+                                other.span(),
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            }
             Pattern::Tuple { span, .. } => Err(LowerError::new(
                 "tuple-паттерны в native пока не поддерживаются",
                 *span,
             )),
+        }
+    }
+
+    fn expand_or_arms(&self, arms: &[MatchArm], span: Span) -> Result<Vec<MatchArm>, LowerError> {
+        let mut expanded = Vec::new();
+        for arm in arms {
+            let mut alternatives = Vec::new();
+            flatten_or_pattern(&arm.pattern, &mut alternatives);
+            let mut expected_bindings: Option<BTreeSet<String>> = None;
+            for alternative in &alternatives {
+                let mut bindings = BTreeSet::new();
+                self.collect_pattern_bindings(alternative, &mut bindings);
+                match &expected_bindings {
+                    None => expected_bindings = Some(bindings),
+                    Some(expected) if *expected == bindings => {}
+                    Some(_) => {
+                        return Err(LowerError::new(
+                            "or-паттерны в native требуют одинаковых привязок",
+                            span,
+                        ));
+                    }
+                }
+                expanded.push(MatchArm {
+                    pattern: alternative.clone(),
+                    guard: arm.guard.clone(),
+                    body: arm.body.clone(),
+                    span: arm.span,
+                });
+            }
+        }
+        Ok(expanded)
+    }
+
+    fn collect_pattern_bindings(&self, pattern: &Pattern, out: &mut BTreeSet<String>) {
+        match pattern {
+            Pattern::Wildcard { .. } | Pattern::Literal { .. } => {}
+            Pattern::Ident(ident) => {
+                if !self.layouts.constructors.contains_key(&ident.name) {
+                    out.insert(ident.name.clone());
+                }
+            }
+            Pattern::List { items, rest, .. } => {
+                for item in items {
+                    self.collect_pattern_bindings(item, out);
+                }
+                if let Some(rest) = rest {
+                    self.collect_pattern_bindings(rest, out);
+                }
+            }
+            Pattern::Tuple { items, .. } => {
+                for item in items {
+                    self.collect_pattern_bindings(item, out);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                for (name, pattern) in fields {
+                    if let Some(pattern) = pattern {
+                        self.collect_pattern_bindings(pattern, out);
+                    } else {
+                        out.insert(name.name.clone());
+                    }
+                }
+            }
+            Pattern::Constructor { args, .. } => {
+                for arg in args {
+                    self.collect_pattern_bindings(arg, out);
+                }
+            }
+            Pattern::Or { left, right, .. } => {
+                self.collect_pattern_bindings(left, out);
+                self.collect_pattern_bindings(right, out);
+            }
         }
     }
 
@@ -1461,6 +1699,8 @@ impl<'a> FunctionLowerer<'a> {
         arms: &[MatchArm],
         span: Span,
     ) -> Result<Value, LowerError> {
+        let expanded = self.expand_or_arms(arms, span)?;
+        let arms = expanded.as_slice();
         let value = self.lower_expr(scrutinee)?;
         let Some(source) = value.reg else {
             return Err(LowerError::new("match по значению без регистра", span));
@@ -1632,6 +1872,35 @@ impl<'a> FunctionLowerer<'a> {
             ty: field_layout.ty,
         });
         Ok(Value::scalar(ty, dst))
+    }
+
+    fn lower_expr_expected(&mut self, expr: &Expr, expected: Type) -> Result<Value, LowerError> {
+        if let Expr::List { items, span } = expr {
+            if items.is_empty() {
+                let Type::List(elem) = expected else {
+                    return Err(LowerError::new("пустой список требует тип [T]", *span));
+                };
+                let dst = self.alloc_reg(Type::List(elem));
+                self.emit(Inst::ListMake {
+                    dst,
+                    elem,
+                    elems: Vec::new(),
+                });
+                return Ok(Value::scalar(Type::List(elem), dst));
+            }
+        }
+        let value = self.lower_expr(expr)?;
+        if value.ty != expected && !(value.ty == Type::Unit && expr_diverges(expr)) {
+            return Err(LowerError::new(
+                format!(
+                    "ожидался тип {}, получено {}",
+                    expected.name(),
+                    value.ty.name()
+                ),
+                expr.span(),
+            ));
+        }
+        Ok(value)
     }
 
     fn lower_list(&mut self, items: &[Expr], span: Span) -> Result<Value, LowerError> {

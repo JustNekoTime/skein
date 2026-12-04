@@ -1375,6 +1375,8 @@ impl Parser {
             let op = match self.peek() {
                 TokenKind::Plus => BinOp::Add,
                 TokenKind::Minus => BinOp::Sub,
+                TokenKind::Shl => BinOp::Shl,
+                TokenKind::Shr => BinOp::Shr,
                 _ => break,
             };
             if self.peek_at_is(1, &TokenKind::RParen) {
@@ -1698,7 +1700,7 @@ impl Parser {
                     span: token.span,
                 })
             }
-            TokenKind::Solve => {
+            TokenKind::Solve | TokenKind::Query => {
                 self.bump();
                 let goal = self.parse_logic_goal()?;
                 let span = token.span.join(goal.span());
@@ -2605,6 +2607,15 @@ mod tests {
     }
 
     #[test]
+    fn parses_shifts() {
+        let program = parse_src("fn main() { println(1 << 2 >> 1) }");
+        let Item::Fn(main) = &program.items[0] else {
+            panic!("ожидалась main");
+        };
+        assert!(matches!(main.body.stmts[0], Stmt::Expr(Expr::Call { .. })));
+    }
+
+    #[test]
     fn parses_logic_relations_and_solve() {
         let program = parse_src(
             "rel parent(Str, Str)\n\
@@ -2626,6 +2637,23 @@ mod tests {
             main.body.stmts[0],
             Stmt::Expr(Expr::Pipeline { .. })
         ));
+    }
+
+    #[test]
+    fn parses_query_as_solve_alias() {
+        let program = parse_src(
+            "rel parent(Str, Str)\n\
+             fact parent(\"Alice\", \"Bob\")\n\
+             fn main() { query parent(\"Alice\", ?who) | each (sol -> println(sol.who)) }",
+        );
+        let function = match &program.items[2] {
+            Item::Fn(function) => function,
+            _ => panic!("ожидалась функция"),
+        };
+        let Stmt::Expr(Expr::Pipeline { stages, .. }) = &function.body.stmts[0] else {
+            panic!("ожидался пайплайн");
+        };
+        assert!(matches!(stages[0], Expr::Solve { .. }));
     }
 
     #[test]

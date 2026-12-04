@@ -1,0 +1,61 @@
+# Аудит ограничений PL
+
+**Дата:** 2026-12-04, 22:43–23:00 (локальное время).
+**Метод:** README/design/release/changelog, `rg` по `TODO`/`пока не`/`не поддерж`,
+ручные проверки интерпретатора и native на x86-64/ARM64, полный `cargo test`,
+`cargo clippy -D warnings`, все примеры `pl check`/`pl run`.
+
+## Исправлено
+
+| Время | Находка | Фикс и объяснение |
+|---|---|---|
+| 22:44 | Интерпретатор терял накопленный stdout при `exit`/`panic`. | `RuntimeError` получил `output`; `run`/`run_with_threads` сохраняют вывод до ошибки, CLI печатает его перед диагностикой. |
+| 22:46 | `query` лексился, но парсер принимал только `solve`. | `TokenKind::Query` разобран как алиас `Expr::Solve`; добавлен parser-тест и использование в `logic_features.pl`. |
+| 22:47 | Native shadow stack был на 512 кадров и молча обрезал стек. | Увеличен до 4096 кадров; runtime-глобалы и heap-start пересчитаны, x86-64/ARM64 проверены. |
+| 22:48 | Калькулятор не поддерживал унарный минус. | В `Expr` добавлен `Neg`, `parse_factor` разбирает `-factor`, `eval` считает `0 - value`. |
+| 22:50 | Native `div`/`mod` по нулю давали SIGFPE вместо PL-паники. | Codegen вставляет проверку нуля, вызывает `pl_panic("division by zero")` и trap; проверено на x86-64/ARM64. |
+| 22:52 | Native не поддерживал list-паттерны и `..rest`. | Добавлены `Inst::ListSlice`, runtime `pl_list_slice`, lowering list-паттернов; рекурсивный `sum` работает. |
+| 22:53 | Native не поддерживал or-паттерны; type checker не проверял одинаковость привязок. | Or-паттерны разворачиваются в отдельные ветви; type checker сравнивает наборы привязок и отвергает несовпадение. |
+| 22:55 | Native не принимал пустые списки даже с аннотацией/типом параметра. | `lower_expr_expected` использует ожидаемый `Type::List`; работают `let xs: [Int] = []` и `f([])`. |
+| 22:56 | Native add/sub/mul переполнялись молча; сдвиги не парсились и не проверялись. | Добавлены `sadd/ssub/smul_overflow`, проверка `div/mod` и диапазона сдвига; в парсер добавлены `<<`/`>>`. |
+| 22:58 | Native interpolation молча печатала `{x}` как литерал. | Lowering теперь явно диагностирует `{`/`}` в native-строках вместо неверного вывода. |
+| 22:58 | `pl run` не мог прогнать type checker. | Добавлен `pl run --check`; ошибки печатаются с span/suggestion до запуска. |
+| 23:03 | Native list-паттерн с несколькими элементами делал `ListIndex` до проверки длины и мог аварийно выйти на коротком списке. | Добавлен `Inst::ListIndexSafe` + stub `pl_list_get_safe`, list-паттерны используют safe-индекс; `[a,b]` на `[1]` уходит в fallback. |
+| 23:05 | `fn empty() -> [Int] { [] }` не lowering'ился, хотя тип известен из сигнатуры. | `lower_block_expected` использует return-тип для tail-выражения; пустой список в возврате работает на x86-64/ARM64. |
+| 23:06 | Type checker не проверял имена в `"{x}"`: ошибка всплывала только в runtime. | `check_interpolation` проверяет имя/Show/suggestion; `pritnln` даёт подсказку `println`. |
+| 23:08 | После проверки tail-типа сломался `fn f() -> Int { panic(...) }`: Unit от diverging-вызова считался ошибкой. | `expr_diverges`/`block_diverges` разрешают `panic`/`exit` в non-Unit return; CLI native panic-backtrace снова собирается. |
+| 23:09 | `pl run --threads 2 --check` не распознавал `--check` после `--threads`. | Флаги разбираются циклом в любом порядке до аргументов программы. |
+| 22:59 | После добавления `RuntimeError.output` clippy ругался на большой Err. | `early_return` упакован в `Box<Value>`; размер ошибки уменьшен, clippy снова чист. |
+
+## Проверено и оставлено как осознанное ограничение
+
+Это не дефекты, а границы текущего дизайна; они зафиксированы в README/design:
+
+- **UTF-8:** строки индексируются по байтам, `Char` — по code point;
+  графемные кластеры и `&mut` на индекс строки запрещены намеренно.
+- **Линейность:** аффинные типы, `Task` линеен, generic `T` считается Copy.
+- **Native subset:** нет Float/Char/Bytes/вложенных ADT/list-of-list,
+  generic ADT, tuple-паттернов и интерполяции.
+- **TCP:** блокирующий API, без epoll/cancellation.
+- **Allocator:** bump-only 16 MiB, без free.
+- **ELF:** ELF64 little-endian, таблица секций; нет program headers/reлокаций
+  в API stdlib.
+- **M5:** наивная таблизация, без полной SLG suspension.
+- **Диагностика:** один span/ошибка за запуск; multi-error не собирается.
+
+## Крупные roadmap-пункты (M10)
+
+Они требуют отдельных слоёв и не являются локальными фиксами:
+
+- Модульная видимость `mod`/`use`/`pub` и namespaces.
+- Native async/stdlib/логика.
+- DWARF line tables и debug info.
+- epoll/nonblocking, отмена задач, blocking pool.
+- TLS, envp/auxv, сигналы, native unwind.
+- Полная SLG suspension и `query`-оптимизации.
+
+## Итог
+
+На момент аудита: **217 тестов**, clippy чист, все примеры `check`/`run`,
+native x86-64 и ARM64 проходят smoke-тесты, panic-backtrace и новые
+проверки арифметики проверены на обеих архитектурах.

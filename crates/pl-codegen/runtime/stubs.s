@@ -9,7 +9,7 @@
 .set HEAP_END, 0x01000008
 .set TRACE_DEPTH, 0x01000010
 .set TRACE_STACK, 0x01000018
-.set TRACE_MAX, 512
+.set TRACE_MAX, 4096
 
 # _start: передаёт argc/argv в __pl_entry; rel32 патчится линкером.
 .global _start
@@ -375,4 +375,56 @@ pl_trace_dump:
     syscall
     jmp .trace_dump_loop
 .trace_dump_done:
+    ret
+
+
+# pl_list_slice(list, start) -> новый list* с элементами [start..].
+.global pl_list_slice
+pl_list_slice:
+    sub rsp, 32
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    mov rax, [rdi]
+    cmp rsi, rax
+    ja .slice_bad
+    sub rax, rsi
+    mov [rsp+16], rax
+    lea rdi, [rax*8+8]
+    add rdi, 15
+    and rdi, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, rdi
+    cmp rcx, qword ptr [HEAP_END]
+    ja .slice_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov r8, rax
+    mov rdx, [rsp+16]
+    mov [r8], rdx
+    mov rsi, [rsp]
+    mov rcx, [rsp+8]
+    lea rsi, [rsi+rcx*8+8]
+    lea rdi, [r8+8]
+    mov rcx, rdx
+    rep movsq
+    mov rax, r8
+    add rsp, 32
+    ret
+.slice_bad:
+.slice_oom:
+    mov edi, 1
+    mov eax, 60          # exit
+    syscall
+
+
+# pl_list_get_safe(list, index) -> i64; 0 при выходе за границы.
+.global pl_list_get_safe
+pl_list_get_safe:
+    mov rax, [rdi]
+    cmp rsi, rax
+    jae .list_safe_zero
+    mov rax, [rdi+rsi*8+8]
+    ret
+.list_safe_zero:
+    xor eax, eax
     ret

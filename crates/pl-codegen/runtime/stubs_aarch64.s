@@ -387,7 +387,7 @@ pl_args_list:
 pl_trace_enter:
     movz x9, #0x0100, lsl #16
     ldr x10, [x9, #0x10]
-    cmp x10, #512
+    cmp x10, #4096
     b.hs .trace_enter_done
     add x11, x9, #0x18
     str x0, [x11, x10, lsl #3]
@@ -431,4 +431,66 @@ pl_trace_dump:
     add sp, sp, #16
     b .trace_dump_loop
 .trace_dump_done:
+    ret
+
+
+# pl_list_slice(list, start) -> новый list* с элементами [start..].
+.global pl_list_slice
+pl_list_slice:
+    sub sp, sp, #32
+    str x0, [sp]
+    str x1, [sp, #8]
+    ldr x2, [x0]
+    cmp x1, x2
+    b.hi .slice_bad
+    sub x2, x2, x1
+    str x2, [sp, #16]
+    add x0, x2, #1
+    lsl x0, x0, #3
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .slice_oom
+    str x11, [x9]
+    mov x8, x10
+    ldr x2, [sp, #16]
+    str x2, [x8]
+    ldr x9, [sp]
+    ldr x10, [sp, #8]
+    add x9, x9, x10, lsl #3
+    add x9, x9, #8
+    add x10, x8, #8
+    mov x11, x2
+    cbz x11, .slice_done
+.slice_copy:
+    ldr x12, [x9], #8
+    str x12, [x10], #8
+    subs x11, x11, #1
+    b.ne .slice_copy
+.slice_done:
+    mov x0, x8
+    add sp, sp, #32
+    ret
+.slice_bad:
+.slice_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+
+# pl_list_get_safe(list, index) -> i64; 0 при выходе за границы.
+.global pl_list_get_safe
+pl_list_get_safe:
+    ldr x2, [x0]
+    cmp x1, x2
+    b.hs .list_safe_zero
+    add x0, x0, x1, lsl #3
+    ldr x0, [x0, #8]
+    ret
+.list_safe_zero:
+    mov x0, #0
     ret

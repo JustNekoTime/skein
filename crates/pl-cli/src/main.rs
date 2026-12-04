@@ -146,20 +146,38 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
     let mut threads = std::thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(1);
-    let mut program_args = args;
-    if program_args.first().map(String::as_str) == Some("--threads") {
-        let Some(value) = program_args.get(1) else {
-            eprintln!("error: после --threads нужно число");
-            return ExitCode::FAILURE;
-        };
-        threads = match value.parse::<usize>() {
-            Ok(threads) if threads > 0 => threads,
-            _ => {
-                eprintln!("error: --threads ожидает положительное число");
-                return ExitCode::FAILURE;
+    let mut check = false;
+    let mut index = 0;
+    while let Some(argument) = args.get(index).map(String::as_str) {
+        match argument {
+            "--check" => {
+                check = true;
+                index += 1;
             }
-        };
-        program_args = &program_args[2..];
+            "--threads" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("error: после --threads нужно число");
+                    return ExitCode::FAILURE;
+                };
+                threads = match value.parse::<usize>() {
+                    Ok(threads) if threads > 0 => threads,
+                    _ => {
+                        eprintln!("error: --threads ожидает положительное число");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                index += 2;
+            }
+            _ => break,
+        }
+    }
+    let program_args = &args[index..];
+
+    if check {
+        if let Err(error) = pl_types::check(&program) {
+            print_diagnostic(path, &src, &error.message, error.span);
+            return ExitCode::FAILURE;
+        }
     }
 
     let program_args = program_args.to_vec();
@@ -170,7 +188,8 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
             pl_interp::run_with_threads(&program, &program_args, threads).map_err(|error| {
                 let exit_code = error.exit_code();
                 let trace = error.trace().to_vec();
-                (error.message, exit_code, trace)
+                let output = error.output().to_string();
+                (error.message, exit_code, trace, output)
             })
         })
         .expect("spawn interpreter thread")
@@ -181,7 +200,8 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
             print!("{output}");
             ExitCode::SUCCESS
         }
-        Err((message, exit_code, trace)) => {
+        Err((message, exit_code, trace, output)) => {
+            print!("{output}");
             if let Some(code) = exit_code {
                 return ExitCode::from(code as u8);
             }
@@ -334,7 +354,7 @@ fn print_usage() {
     eprintln!("  pl lex <file.pl>                 показать токены");
     eprintln!("  pl parse <file.pl>               показать AST");
     eprintln!("  pl check <file.pl> [--effects]   проверить типы и стек-эффекты");
-    eprintln!("  pl run <file.pl> [--threads N] [args...]  выполнить в интерпретаторе");
+    eprintln!("  pl run <file.pl> [--check] [--threads N] [args...]  выполнить в интерпретаторе");
     eprintln!("  pl build <file.pl> [-o path] [--release] [--target x86_64|aarch64]");
     eprintln!("  pl --version                     показать версию");
 }

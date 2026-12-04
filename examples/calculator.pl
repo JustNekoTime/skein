@@ -2,7 +2,7 @@
 # Запуск: pl run examples/calculator.pl "2 + 3 * (4 - 1)"
 type Token = Num(Int) | Plus | Minus | Star | Slash | LParen | RParen
 
-type Expr = Lit(Int) | Add(Expr, Expr) | Sub(Expr, Expr) | Mul(Expr, Expr) | Div(Expr, Expr)
+type Expr = Lit(Int) | Neg(Expr) | Add(Expr, Expr) | Sub(Expr, Expr) | Mul(Expr, Expr) | Div(Expr, Expr)
 
 fn digit_value(ch: Char) -> Int {
   match ch {
@@ -55,6 +55,9 @@ fn tokenize(chars: [Char]) -> [Token] {
 fn parse_factor(tokens: [Token]) -> (Expr, [Token]) {
   match tokens {
     [Num(value), ..rest] => (Lit(value), rest)
+    [Minus, ..rest] => match parse_factor(rest) {
+      (expr, after) => (Neg(expr), after)
+    }
     [LParen, ..rest] => match parse_expr(rest) {
       (expr, after) => match after {
         [RParen, ..tail] => (expr, tail)
@@ -120,6 +123,7 @@ fn parse_expr(tokens: [Token]) -> (Expr, [Token]) {
 fn eval(expr: Expr) -> Int {
   match expr {
     Lit(value) => value
+    Neg(value) => 0 - eval(value)
     Add(left, right) => eval(left) + eval(right)
     Sub(left, right) => eval(left) - eval(right)
     Mul(left, right) => eval(left) * eval(right)
