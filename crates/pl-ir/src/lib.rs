@@ -170,6 +170,18 @@ pub enum Inst {
         dst: Reg,
         src: Reg,
     },
+    IntToStr {
+        dst: Reg,
+        src: Reg,
+    },
+    BoolToStr {
+        dst: Reg,
+        src: Reg,
+    },
+    CharToStr {
+        dst: Reg,
+        src: Reg,
+    },
     ListMake {
         dst: Reg,
         elem: ElemType,
@@ -1002,16 +1014,51 @@ impl<'a> FunctionLowerer<'a> {
                                     *span,
                                 )
                             })?;
-                            if value.ty != Type::Str {
-                                return Err(LowerError::new(
-                                    format!(
-                                        "native-интерполяция поддерживает только Str, `{name}` имеет {}",
-                                        value.ty.name()
-                                    ),
-                                    *span,
-                                ));
+                            match value.ty {
+                                Type::Str => value,
+                                Type::Int => {
+                                    let Some(src) = value.reg else {
+                                        return Err(LowerError::new(
+                                            "Int-интерполяция без регистра",
+                                            *span,
+                                        ));
+                                    };
+                                    let dst = self.alloc_reg(Type::Str);
+                                    self.emit(Inst::IntToStr { dst, src });
+                                    Value::scalar(Type::Str, dst)
+                                }
+                                Type::Bool => {
+                                    let Some(src) = value.reg else {
+                                        return Err(LowerError::new(
+                                            "Bool-интерполяция без регистра",
+                                            *span,
+                                        ));
+                                    };
+                                    let dst = self.alloc_reg(Type::Str);
+                                    self.emit(Inst::BoolToStr { dst, src });
+                                    Value::scalar(Type::Str, dst)
+                                }
+                                Type::Char => {
+                                    let Some(src) = value.reg else {
+                                        return Err(LowerError::new(
+                                            "Char-интерполяция без регистра",
+                                            *span,
+                                        ));
+                                    };
+                                    let dst = self.alloc_reg(Type::Str);
+                                    self.emit(Inst::CharToStr { dst, src });
+                                    Value::scalar(Type::Str, dst)
+                                }
+                                other => {
+                                    return Err(LowerError::new(
+                                        format!(
+                                            "native-интерполяция поддерживает Str/Int/Bool/Char, `{name}` имеет {}",
+                                            other.name()
+                                        ),
+                                        *span,
+                                    ));
+                                }
                             }
-                            value
                         }
                     };
                     result = Some(match result {

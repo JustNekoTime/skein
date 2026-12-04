@@ -1178,15 +1178,15 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 
 **M10e (готово): native Char и Str-интерполяция.**
 - `Type::Char`/`ElemType::Char`, Char в match/list, UTF-8 `println`.
-- Str-интерполяция `{name}`/`{{`/`}}`; Int/Float/format spec пока нет.
+- Str/Int/Bool/Char-интерполяция `{name}`/`{{`/`}}`; Float/format spec пока нет.
 
 **M10f (открыто):**
 - native lowering async/logic/stdlib;
 - epoll-реактор, cancellation blocking I/O, blocking pool;
 - envp/auxv, TLS, сигналы;
 - полная SLG suspension;
-- native Float/Bytes, вложенные ADT, Int/Float-интерполяция и format specs.
-- 228 тестов после M10a–e (modules, Char, Str-интерполяция).
+- native Float/Bytes, вложенные ADT, Float-интерполяция и format specs.
+- 229 тестов после M10a–f.2 (modules, Char, Str/Int/Bool/Char-интерполяция).
 
 ---
 
@@ -1386,7 +1386,9 @@ fn main() {
 - [x] **M10c:** DWARF v4 line info для native.
 - [x] **M10d:** полная видимость модулей: функции, типы, варианты, типажи.
 - [x] **M10e:** native Char/UTF-8 и Str-интерполяция.
-- [ ] **M10f:** native async/stdlib, epoll, envp/TLS, SLG.
+- [x] **M10f.1:** native Int-интерполяция.
+- [x] **M10f.2:** native Bool/Char-интерполяция.
+- [ ] **M10f:** native async/stdlib, epoll, envp/TLS, SLG, Float-интерполяция.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.

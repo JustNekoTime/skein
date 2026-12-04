@@ -106,12 +106,34 @@ Str-переменные через `StrConcat`; format specs и не-Str зна
 
 **Что дало:** native-программы печатают `hello, {name}!` и
 `literal {braces}`; проверено x86-64/ARM64, покрыто
-`runs_native_str_interpolation`. Int/Float и format specs пока
+`runs_native_str_interpolation`.
+
+## 00:02–00:04 — Native Int-интерполяция
+
+**Что:** `pl_int_to_str` (x86-64/ARM64), `Inst::IntToStr` и поддержка
+`{n}` для Int в native-интерполяции. Float/format specs пока
 отвергаются.
+
+**Зачем:** Int — самый частый случай после Str; без него
+`"n = {n}"` не работал в native.
+
+**Что дало:** `n = 42, neg = -7` на обеих архитектурах; покрыто
+`runs_native_int_interpolation`.
+
+## 00:05–00:06 — Native Bool/Char-интерполяция
+
+**Что:** `pl_bool_to_str`, `pl_char_to_str`, `Inst::BoolToStr`/
+`CharToStr`; `{flag}` и `{ch}` работают, Char кодируется в UTF-8.
+
+**Зачем:** после Int оставались базовые типы; Bool/Char часто нужны
+в логах.
+
+**Что дало:** `flag = true/false`, `char = é` в native на x86-64 и
+ARM64. Float и format specs пока отвергаются.
 
 ## 23:35–23:56 — Проверка
 
-- 228 тестов, `clippy -D warnings` чист; пример `examples/modules.pl`
+- 229 тестов, `clippy -D warnings` чист; пример `examples/modules.pl`
   проверяет видимость функций/типов/вариантов/типажей.
 - Все примеры `pl check`/`pl run`.
 - Native x86-64/ARM64 smoke, DWARF проверен вручную через

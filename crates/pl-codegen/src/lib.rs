@@ -136,6 +136,9 @@ struct CompiledModule {
     str_concat_id: FuncId,
     str_eq_id: FuncId,
     str_len_id: FuncId,
+    int_to_str_id: FuncId,
+    bool_to_str_id: FuncId,
+    char_to_str_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -223,6 +226,15 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let str_len_id = object_module
         .declare_function("pl_str_len", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_str_len: {error}")))?;
+    let int_to_str_id = object_module
+        .declare_function("pl_int_to_str", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_int_to_str: {error}")))?;
+    let bool_to_str_id = object_module
+        .declare_function("pl_bool_to_str", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_bool_to_str: {error}")))?;
+    let char_to_str_id = object_module
+        .declare_function("pl_char_to_str", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_char_to_str: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -336,6 +348,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         str_concat_id,
         str_eq_id,
         str_len_id,
+        int_to_str_id,
+        bool_to_str_id,
+        char_to_str_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -686,6 +701,34 @@ fn compile_function(
                 let callee = compiled
                     .module
                     .declare_func_in_func(compiled.str_len_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::IntToStr { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.int_to_str_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BoolToStr { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let value = builder.ins().uextend(cl::I64, value);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.bool_to_str_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::CharToStr { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.char_to_str_id, builder.func);
                 let call = builder.ins().call(callee, &[value]);
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
@@ -1089,6 +1132,9 @@ struct StubLayout {
     trace_leave: usize,
     list_slice: usize,
     print_char: usize,
+    int_to_str: usize,
+    bool_to_str: usize,
+    char_to_str: usize,
     list_get_safe: usize,
 }
 
@@ -1110,6 +1156,9 @@ const X86_STUBS: StubLayout = StubLayout {
     trace_leave: STUB_TRACE_LEAVE_OFFSET,
     list_slice: 0x461,
     print_char: 0x4f6,
+    int_to_str: 0x5ce,
+    bool_to_str: 0x66e,
+    char_to_str: 0x6e3,
     list_get_safe: 0x4e5,
 };
 
@@ -1131,6 +1180,9 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     trace_leave: 0x4c4,
     list_slice: 0x534,
     print_char: 0x5f0,
+    int_to_str: 0x6e0,
+    bool_to_str: 0x7ac,
+    char_to_str: 0x838,
     list_get_safe: 0x5d0,
 };
 
@@ -1304,6 +1356,9 @@ fn link_object(
         ("pl_list_slice", Some(stubs.list_slice)),
         ("pl_list_get_safe", Some(stubs.list_get_safe)),
         ("pl_println_char", Some(stubs.print_char)),
+        ("pl_int_to_str", Some(stubs.int_to_str)),
+        ("pl_bool_to_str", Some(stubs.bool_to_str)),
+        ("pl_char_to_str", Some(stubs.char_to_str)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -2519,12 +2574,29 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_int_interpolation() {
+        let elf = compile_src(
+            "fn main() {\n\
+             \x20 let n = 42\n\
+             \x20 let neg = -7\n\
+             \x20 println(\"n = {n}, neg = {neg}\")\n\
+             }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "n = 42, neg = -7\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
     fn rejects_native_interpolation() {
         let program =
-            pl_parser::parse_source("fn main() {\n  let x = 1\n  println(\"x = {x}\")\n}")
+            pl_parser::parse_source("fn main() {\n  let x = [1, 2]\n  println(\"x = {x}\")\n}")
                 .expect("parse");
         let error = pl_ir::lower(&program).unwrap_err();
-        assert!(error.message.contains("интерполяция"), "{error:?}");
+        assert!(error.message.contains("Str/Int/Bool/Char"), "{error:?}");
     }
 
     #[test]

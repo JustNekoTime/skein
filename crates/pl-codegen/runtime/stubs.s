@@ -501,3 +501,181 @@ pl_println_char:
     syscall
     add rsp, 16
     ret
+
+
+# pl_int_to_str(i64) -> Str*.
+.global pl_int_to_str
+pl_int_to_str:
+    sub rsp, 64
+    mov rax, rdi
+    xor r8d, r8d
+    test rax, rax
+    jns .int_str_pos
+    mov r8d, 1
+    neg rax
+.int_str_pos:
+    lea r9, [rsp+40]
+    mov rsi, r9
+    mov r10, 10
+.int_str_convert:
+    xor edx, edx
+    div r10
+    add dl, '0'
+    dec rsi
+    mov [rsi], dl
+    test rax, rax
+    jnz .int_str_convert
+    test r8d, r8d
+    jz .int_str_len
+    dec rsi
+    mov byte ptr [rsi], '-'
+.int_str_len:
+    mov rcx, r9
+    sub rcx, rsi
+    mov [rsp+48], rcx
+    lea rdi, [rcx+8]
+    add rdi, 15
+    and rdi, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rdi
+    cmp rdx, qword ptr [HEAP_END]
+    ja .int_str_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov r8, rax
+    mov rcx, [rsp+48]
+    mov [r8], rcx
+    lea rdi, [r8+8]
+    rep movsb
+    mov rax, r8
+    add rsp, 64
+    ret
+.int_str_oom:
+    mov edi, 1
+    mov eax, 60          # exit
+    syscall
+
+
+# pl_bool_to_str(bool) -> Str*.
+.global pl_bool_to_str
+pl_bool_to_str:
+    sub rsp, 16
+    lea rsi, [rip + .bool_false_data]
+    mov ecx, 5
+    test rdi, rdi
+    jz .bool_alloc
+    lea rsi, [rip + .bool_true_data]
+    mov ecx, 4
+.bool_alloc:
+    mov [rsp], rcx
+    lea rdi, [rcx+8]
+    add rdi, 15
+    and rdi, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rdi
+    cmp rdx, qword ptr [HEAP_END]
+    ja .bool_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov r8, rax
+    mov rcx, [rsp]
+    mov [r8], rcx
+    lea rdi, [r8+8]
+    rep movsb
+    mov rax, r8
+    add rsp, 16
+    ret
+.bool_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+# pl_char_to_str(codepoint) -> Str*.
+.global pl_char_to_str
+pl_char_to_str:
+    sub rsp, 48
+    mov rax, rdi
+    lea rsi, [rsp]
+    cmp rax, 0x80
+    jb .charstr_ascii
+    cmp rax, 0x800
+    jb .charstr_two
+    cmp rax, 0x10000
+    jb .charstr_three
+    mov rcx, rax
+    shr rcx, 18
+    or cl, 0xF0
+    mov [rsi], cl
+    mov rcx, rax
+    shr rcx, 12
+    and cl, 0x3F
+    or cl, 0x80
+    mov [rsi+1], cl
+    mov rcx, rax
+    shr rcx, 6
+    and cl, 0x3F
+    or cl, 0x80
+    mov [rsi+2], cl
+    and al, 0x3F
+    or al, 0x80
+    mov [rsi+3], al
+    mov ecx, 4
+    jmp .charstr_alloc
+.charstr_three:
+    mov rcx, rax
+    shr rcx, 12
+    or cl, 0xE0
+    mov [rsi], cl
+    mov rcx, rax
+    shr rcx, 6
+    and cl, 0x3F
+    or cl, 0x80
+    mov [rsi+1], cl
+    and al, 0x3F
+    or al, 0x80
+    mov [rsi+2], al
+    mov ecx, 3
+    jmp .charstr_alloc
+.charstr_two:
+    mov rcx, rax
+    shr rcx, 6
+    or cl, 0xC0
+    mov [rsi], cl
+    and al, 0x3F
+    or al, 0x80
+    mov [rsi+1], al
+    mov ecx, 2
+    jmp .charstr_alloc
+.charstr_ascii:
+    mov [rsi], al
+    mov ecx, 1
+.charstr_alloc:
+    mov [rsp+32], rcx
+    lea rdi, [rcx+8+15]
+    and rdi, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rdi
+    cmp rdx, qword ptr [HEAP_END]
+    ja .charstr_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov r8, rax
+    mov rcx, [rsp+32]
+    mov [r8], rcx
+    lea rdi, [r8+8]
+    lea rsi, [rsp]
+    rep movsb
+    mov rax, r8
+    add rsp, 48
+    ret
+.charstr_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+.local .bool_true_data
+.bool_true_data:
+    .ascii "true"
+.local .bool_false_data
+.bool_false_data:
+    .ascii "false"

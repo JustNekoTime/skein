@@ -33,11 +33,18 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **00:05–00:06 — native Bool/Char-интерполяция.** `pl_bool_to_str`,
+  `pl_char_to_str`, `BoolToStr`/`CharToStr`; `{flag}`/`{ch}` (UTF-8).
+  Зачем: базовые типы в логах. Дало: `true/false` и `é` на x86-64/ARM64.
+- **00:02–00:04 — native Int-интерполяция.** `pl_int_to_str`,
+  `IntToStr`; `{n}` для Int на x86-64/ARM64. Зачем: Int — частый
+  случай. Дало: `n = 42, neg = -7`; `runs_native_int_interpolation`.
+  Float/format specs пока отвергаются.
 - **23:55–23:56 — native Str-интерполяция.** `{{`/`}}`, `{name}` для
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–23:56 — проверка.** 228 тестов, clippy чист, все примеры,
+- **23:35–00:06 — проверка.** 229 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

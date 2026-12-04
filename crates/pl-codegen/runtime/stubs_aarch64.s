@@ -563,3 +563,202 @@ pl_println_char:
     svc #0
     add sp, sp, #32
     ret
+
+
+# pl_int_to_str(i64) -> Str*.
+.global pl_int_to_str
+pl_int_to_str:
+    sub sp, sp, #96
+    mov x9, x0
+    mov x8, #0
+    cmp x9, #0
+    b.ge .int_str_pos
+    neg x9, x9
+    mov x8, #1
+.int_str_pos:
+    add x10, sp, #72
+    mov x11, x10
+    mov x12, #10
+.int_str_convert:
+    udiv x13, x9, x12
+    msub x14, x13, x12, x9
+    add w14, w14, #48
+    sub x11, x11, #1
+    strb w14, [x11]
+    mov x9, x13
+    cbnz x9, .int_str_convert
+    cbz x8, .int_str_len
+    sub x11, x11, #1
+    mov w14, #45
+    strb w14, [x11]
+.int_str_len:
+    sub x2, x10, x11
+    str x11, [sp, #80]
+    str x2, [sp, #88]
+    add x0, x2, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .int_str_oom
+    str x11, [x9]
+    mov x8, x10
+    ldr x2, [sp, #88]
+    str x2, [x8]
+    ldr x9, [sp, #80]
+    add x10, x8, #8
+    mov x11, x2
+    cbz x11, .int_str_done
+.int_str_copy:
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    subs x11, x11, #1
+    b.ne .int_str_copy
+.int_str_done:
+    mov x0, x8
+    add sp, sp, #96
+    ret
+.int_str_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+
+# pl_bool_to_str(bool) -> Str*.
+.global pl_bool_to_str
+pl_bool_to_str:
+    sub sp, sp, #32
+    adr x9, .bool_false_data
+    mov x2, #5
+    cbz x0, .bool_alloc
+    adr x9, .bool_true_data
+    mov x2, #4
+.bool_alloc:
+    str x9, [sp]
+    str x2, [sp, #8]
+    add x0, x2, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .bool_oom
+    str x11, [x9]
+    mov x8, x10
+    ldr x2, [sp, #8]
+    str x2, [x8]
+    ldr x9, [sp]
+    add x10, x8, #8
+    mov x11, x2
+.bool_copy:
+    cbz x11, .bool_done
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    subs x11, x11, #1
+    b.ne .bool_copy
+.bool_done:
+    mov x0, x8
+    add sp, sp, #32
+    ret
+.bool_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_char_to_str(codepoint) -> Str*.
+.global pl_char_to_str
+pl_char_to_str:
+    sub sp, sp, #48
+    mov x9, x0
+    add x10, sp, #0
+    cmp x9, #0x80
+    b.lo .charstr_ascii
+    cmp x9, #0x800
+    b.lo .charstr_two
+    cmp x9, #0x10000
+    b.lo .charstr_three
+    lsr x11, x9, #18
+    orr w11, w11, #0xF0
+    strb w11, [x10]
+    lsr x11, x9, #12
+    and w11, w11, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #1]
+    lsr x11, x9, #6
+    and w11, w11, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #2]
+    and w11, w9, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #3]
+    mov x2, #4
+    b .charstr_alloc
+.charstr_three:
+    lsr x11, x9, #12
+    orr w11, w11, #0xE0
+    strb w11, [x10]
+    lsr x11, x9, #6
+    and w11, w11, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #1]
+    and w11, w9, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #2]
+    mov x2, #3
+    b .charstr_alloc
+.charstr_two:
+    lsr x11, x9, #6
+    orr w11, w11, #0xC0
+    strb w11, [x10]
+    and w11, w9, #0x3F
+    orr w11, w11, #0x80
+    strb w11, [x10, #1]
+    mov x2, #2
+    b .charstr_alloc
+.charstr_ascii:
+    strb w9, [x10]
+    mov x2, #1
+.charstr_alloc:
+    str x2, [sp, #32]
+    add x0, x2, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .charstr_oom
+    str x11, [x9]
+    mov x8, x10
+    ldr x2, [sp, #32]
+    str x2, [x8]
+    add x10, x8, #8
+    add x9, sp, #0
+    mov x11, x2
+.charstr_copy:
+    cbz x11, .charstr_done
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    subs x11, x11, #1
+    b.ne .charstr_copy
+.charstr_done:
+    mov x0, x8
+    add sp, sp, #48
+    ret
+.charstr_oom:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+.local .bool_true_data
+.bool_true_data:
+    .ascii "true"
+.local .bool_false_data
+.bool_false_data:
+    .ascii "false"
