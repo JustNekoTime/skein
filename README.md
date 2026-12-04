@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M4c (в процессе). Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M4c (в процессе, opt-level). Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -29,8 +29,8 @@ Bool, записям и guard'ам. `main(args: [Str])` получает argv, `
 печатает сообщение в stderr и завершает процесс с кодом 101; `exit(code)`
 завершает процесс с заданным кодом. ELF получил таблицу секций
 `.text/.data/.bss/.runtime/.heap/.shstrtab`. 164 теста;
-`clippy -D warnings` чист. Логика, M2e, ARM64 и DWARF — в следующих
-milestone'ах.
+`clippy -D warnings` чист. `pl build --release` включает Cranelift
+opt_level=speed. Логика, M2e, ARM64 и DWARF — в следующих milestone'ах.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -115,6 +115,8 @@ pl check examples/file_write_modes.pl
 
 pl build examples/native_hello.pl -o /tmp/pl-native-hello
 # build ok: /tmp/pl-native-hello
+pl build examples/native_arith.pl --release -o /tmp/pl-native-arith
+# build ok: /tmp/pl-native-arith
 
 /tmp/pl-native-hello
 # hello, native pl
@@ -254,7 +256,8 @@ crates/pl-parser/tests/
 - [x] M4b.2d: мономорфные ADT, конструкторы, `match`, guards.
 - [x] M4b.2e: аргументы `main`, `panic`, нативные ADT/string примеры.
 - [x] M4c.1: section headers, `exit(code)`, native exit-код.
-- [ ] M4c.2: ARM64, DWARF, оптимизации.
+- [x] M4c.2a: `pl build --release`, Cranelift opt_level=speed.
+- [ ] M4c.2b: ARM64, DWARF.
 - [ ] M4c: ARM64, нормальные section headers, отладочная информация.
 - [ ] M5: логика с cut и табилизацией.
 - [ ] M6: async + multicore work-stealing.

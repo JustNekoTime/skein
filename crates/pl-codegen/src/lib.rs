@@ -43,9 +43,19 @@ impl fmt::Display for CodegenError {
 
 impl std::error::Error for CodegenError {}
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Включить Cranelift opt_level=speed.
+    pub optimize: bool,
+}
+
 /// Скомпилировать IR в статический ELF x86-64.
 pub fn compile(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
-    let object = emit_object(module)?;
+    compile_with(module, Options::default())
+}
+
+pub fn compile_with(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, CodegenError> {
+    let object = emit_object(module, options)?;
     link_object(&object)
 }
 
@@ -95,13 +105,13 @@ struct CompiledModule {
     adts: Vec<AdtLayout>,
 }
 
-fn emit_object(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
+fn emit_object(module: &pl_ir::Module, options: Options) -> Result<Vec<u8>, CodegenError> {
     let mut flag_builder = settings::builder();
     flag_builder
         .set("is_pic", "false")
         .map_err(|error| CodegenError::new(format!("cranelift flags: {error}")))?;
     flag_builder
-        .set("opt_level", "none")
+        .set("opt_level", if options.optimize { "speed" } else { "none" })
         .map_err(|error| CodegenError::new(format!("cranelift flags: {error}")))?;
     let isa_builder = cranelift_codegen::isa::lookup_by_name("x86_64-unknown-linux-gnu")
         .map_err(|error| CodegenError::new(format!("x86_64 target: {error}")))?;

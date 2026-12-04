@@ -177,7 +177,17 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
         }
     };
 
-    let elf = match pl_codegen::compile(&module) {
+    let build = match parse_build_args(args) {
+        Ok(build) => build,
+        Err(message) => return usage(&message),
+    };
+
+    let elf = match pl_codegen::compile_with(
+        &module,
+        pl_codegen::Options {
+            optimize: build.release,
+        },
+    ) {
         Ok(elf) => elf,
         Err(error) => {
             eprintln!("error: нативная кодогенерация: {error}");
@@ -185,10 +195,7 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
         }
     };
 
-    let output = match build_output_path(path, args) {
-        Ok(output) => output,
-        Err(message) => return usage(&message),
-    };
+    let output = build.output;
     if let Err(error) = fs::write(&output, elf) {
         eprintln!("error: не удалось записать `{output}`: {error}");
         return ExitCode::FAILURE;
@@ -206,8 +213,14 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn build_output_path(_path: &str, args: &[String]) -> Result<String, String> {
+struct BuildArgs {
+    output: String,
+    release: bool,
+}
+
+fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
     let mut output = None;
+    let mut release = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -218,13 +231,17 @@ fn build_output_path(_path: &str, args: &[String]) -> Result<String, String> {
                 output = Some(value.clone());
                 index += 2;
             }
+            "--release" => {
+                release = true;
+                index += 1;
+            }
             other => return Err(format!("неизвестный аргумент build: `{other}`")),
         }
     }
-    if let Some(output) = output {
-        return Ok(output);
-    }
-    Ok("a.out".to_string())
+    Ok(BuildArgs {
+        output: output.unwrap_or_else(|| "a.out".to_string()),
+        release,
+    })
 }
 
 fn usage(message: &str) -> ExitCode {
@@ -242,7 +259,7 @@ fn print_usage() {
     eprintln!("  pl parse <file.pl>               показать AST");
     eprintln!("  pl check <file.pl>               проверить типы");
     eprintln!("  pl run <file.pl> [args...]       выполнить в M1-интерпретаторе");
-    eprintln!("  pl build <file.pl> [-o path]     собрать статический ELF x86-64 (a.out)");
+    eprintln!("  pl build <file.pl> [-o path] [--release]  статический ELF x86-64 (a.out)");
 }
 
 fn print_diagnostic(path: &str, src: &str, message: &str, span: Span) {

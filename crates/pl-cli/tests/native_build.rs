@@ -15,6 +15,7 @@ fn builds_and_runs_native_hello_via_cli() {
         .arg(&source)
         .arg("-o")
         .arg(&output)
+        .arg("--release")
         .output()
         .expect("run pl build");
     assert!(

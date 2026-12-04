@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.25 (черновик)
+**Версия:** 0.26 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -858,7 +858,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.25 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3h, M4a–M4c.1).
+- [x] Дизайн-док v0.26 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3h, M4a–M4c.2a).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1029,9 +1029,12 @@ heap-блоки с каноническим layout'ом (сортировка п
 `panic` (stderr + exit 101), нативные примеры ADT/string. M4b завершён.
 
 **M4c.1 реализовано:** таблица секций (`.text/.data/.bss/.runtime/.heap/
-.shstrtab`), `exit(code)`, native exit-код; 164 теста.
+.shstrtab`), `exit(code)`, native exit-код.
 
-**M4c.2:** ARM64, DWARF, оптимизации.
+**M4c.2a реализовано:** `pl build --release` → Cranelift `opt_level=speed`;
+164 теста.
+
+**M4c.2b:** ARM64, DWARF.
 **M4c:** ARM64, DWARF, оптимизации.
 
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
@@ -1228,7 +1231,8 @@ fn main() -> Result[(), Error] {
 - [x] **M4b.2d:** мономорфные ADT, конструкторы, `match`, guards.
 - [x] **M4b.2e:** аргументы `main`, `panic`, нативные ADT/string примеры.
 - [x] **M4c.1:** section headers, `exit(code)`, native exit-код.
-- [ ] **M4c.2:** ARM64, DWARF, оптимизации.
+- [x] **M4c.2a:** `pl build --release`, Cranelift opt_level=speed.
+- [ ] **M4c.2b:** ARM64, DWARF.
 - [ ] **M4c:** ARM64, DWARF, оптимизации.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,

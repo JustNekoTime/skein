@@ -3,6 +3,17 @@
 Время указано локально (UTC+05). Записи добавляются по мере работы;
 в каждой — что изменено и зачем.
 
+## 2026-12-04 19:26 — M4c.2a: release-оптимизация
+
+- `pl_codegen::Options { optimize }`; `compile_with`.
+- `pl build --release` включает Cranelift `opt_level=speed`, dev-сборка
+  остаётся `none`.
+- CLI-тест собирает hello с `--release` и запускает его.
+- 164 теста.
+
+**Зачем:** дать управляемый выбор между быстрой сборкой и оптимизированным
+кодом до добавления ARM64/DWARF.
+
 ## 2026-12-04 19:24 — M4c.1: section headers и exit
 
 - ELF-линкер строит `.text/.data/.bss/.runtime/.heap/.shstrtab`,
