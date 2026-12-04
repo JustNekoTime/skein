@@ -241,16 +241,19 @@ impl Interpreter {
                 Ok(Flow::Value(Value::Function(Rc::new(function))))
             }
             Expr::Ref { mutable, expr, .. } => {
-                if let Expr::Ident(ident) = expr.as_ref() {
-                    if let Some(cell) = env.get_ref(&ident.name) {
-                        return Ok(Flow::Value(Value::Ref(cell, *mutable)));
-                    }
+                if let Some((cell, path)) = ref_target(expr, env) {
+                    return Ok(Flow::Value(Value::Ref {
+                        cell,
+                        path,
+                        mutable: *mutable,
+                    }));
                 }
                 let value = self.eval_value(expr, env)?;
-                Ok(Flow::Value(Value::Ref(
-                    Rc::new(RefCell::new(value)),
-                    *mutable,
-                )))
+                Ok(Flow::Value(Value::Ref {
+                    cell: Rc::new(RefCell::new(value)),
+                    path: Vec::new(),
+                    mutable: *mutable,
+                }))
             }
             Expr::Question { expr, .. } => self.eval_question(expr, env),
             Expr::If {
@@ -365,7 +368,12 @@ impl Interpreter {
                 .ok_or_else(|| RuntimeError::new("переполнение при отрицании")),
             (UnOp::Neg, Value::Float(value)) => Ok(Value::Float(-value)),
             (UnOp::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
-            (UnOp::Deref, Value::Ref(value, _)) => Ok(value.borrow().clone()),
+            (UnOp::Deref, Value::Ref { cell, path, .. }) => {
+                let borrowed = cell.borrow();
+                read_path(&borrowed, &path)
+                    .cloned()
+                    .map_err(RuntimeError::new)
+            }
             (op, value) => Err(RuntimeError::new(format!(
                 "оператор `{}` не применим к {value}",
                 op.as_str()
@@ -775,11 +783,15 @@ impl Interpreter {
             } => {
                 let reference = self.eval_value(expr, env)?;
                 match reference {
-                    Value::Ref(cell, true) => {
-                        *cell.borrow_mut() = value;
-                        Ok(())
+                    Value::Ref {
+                        cell,
+                        path,
+                        mutable: true,
+                    } => {
+                        let mut borrowed = cell.borrow_mut();
+                        write_path(&mut borrowed, &path, value).map_err(RuntimeError::new)
                     }
-                    Value::Ref(_, false) => {
+                    Value::Ref { mutable: false, .. } => {
                         Err(RuntimeError::new("нельзя писать через разделяемую ссылку"))
                     }
                     other => Err(RuntimeError::new(format!(
@@ -1183,6 +1195,7 @@ impl Interpreter {
                 Ok(Value::File {
                     path,
                     content,
+                    cursor: 0,
                     dirty: false,
                 })
             }
@@ -1195,6 +1208,7 @@ impl Interpreter {
                 Ok(Value::File {
                     path,
                     content: String::new(),
+                    cursor: 0,
                     dirty: false,
                 })
             }
@@ -1203,7 +1217,7 @@ impl Interpreter {
                 let value = args.remove(0);
                 let content = match value {
                     Value::File { content, .. } => content,
-                    Value::Ref(cell, _) => {
+                    Value::Ref { cell, .. } => {
                         let borrowed = cell.borrow();
                         match &*borrowed {
                             Value::File { content, .. } => content.clone(),
@@ -1229,13 +1243,24 @@ impl Interpreter {
                 let Value::Str(data) = data else {
                     return Err(RuntimeError::new("`write` ожидает Str"));
                 };
-                let Value::Ref(cell, true) = file else {
+                let Value::Ref {
+                    cell,
+                    mutable: true,
+                    ..
+                } = file
+                else {
                     return Err(RuntimeError::new("`write` ожидает `&mut File`"));
                 };
                 let mut borrowed = cell.borrow_mut();
                 match &mut *borrowed {
-                    Value::File { content, dirty, .. } => {
+                    Value::File {
+                        content,
+                        cursor,
+                        dirty,
+                        ..
+                    } => {
                         content.push_str(&data);
+                        *cursor = content.len();
                         *dirty = true;
                         Ok(Value::Unit)
                     }
@@ -1244,12 +1269,124 @@ impl Interpreter {
                     ))),
                 }
             }
+            Builtin::ReadLine => {
+                expect_arity(name, &args, 1)?;
+                let file = args.remove(0);
+                let Value::Ref {
+                    cell,
+                    mutable: true,
+                    ..
+                } = file
+                else {
+                    return Err(RuntimeError::new("`read_line` ожидает `&mut File`"));
+                };
+                let mut borrowed = cell.borrow_mut();
+                match &mut *borrowed {
+                    Value::File {
+                        content, cursor, ..
+                    } => {
+                        let start = *cursor;
+                        if start >= content.len() {
+                            return Ok(Value::Str(String::new()));
+                        }
+                        let rest = &content[start..];
+                        if let Some(position) = rest.find('\n') {
+                            let line = rest[..position].to_string();
+                            *cursor = start + position + 1;
+                            Ok(Value::Str(line))
+                        } else {
+                            let line = rest.to_string();
+                            *cursor = content.len();
+                            Ok(Value::Str(line))
+                        }
+                    }
+                    other => Err(RuntimeError::new(format!(
+                        "`read_line` ожидает File, получено {other}"
+                    ))),
+                }
+            }
+            Builtin::ReadBytes => {
+                expect_arity(name, &args, 2)?;
+                let file = args.remove(0);
+                let count = args.remove(0);
+                let Value::Int(count) = count else {
+                    return Err(RuntimeError::new("`read_bytes` ожидает Int"));
+                };
+                if count < 0 {
+                    return Err(RuntimeError::new("`read_bytes`: отрицательное число"));
+                }
+                let Value::Ref {
+                    cell,
+                    mutable: true,
+                    ..
+                } = file
+                else {
+                    return Err(RuntimeError::new("`read_bytes` ожидает `&mut File`"));
+                };
+                let mut borrowed = cell.borrow_mut();
+                match &mut *borrowed {
+                    Value::File {
+                        content, cursor, ..
+                    } => {
+                        let start = *cursor;
+                        let end = (start + count as usize).min(content.len());
+                        if !content.is_char_boundary(start) || !content.is_char_boundary(end) {
+                            return Err(RuntimeError::new(
+                                "`read_bytes` попал в середину UTF-8 символа",
+                            ));
+                        }
+                        *cursor = end;
+                        Ok(Value::Str(content[start..end].to_string()))
+                    }
+                    other => Err(RuntimeError::new(format!(
+                        "`read_bytes` ожидает File, получено {other}"
+                    ))),
+                }
+            }
+            Builtin::Seek => {
+                expect_arity(name, &args, 2)?;
+                let file = args.remove(0);
+                let position = args.remove(0);
+                let Value::Int(position) = position else {
+                    return Err(RuntimeError::new("`seek` ожидает Int"));
+                };
+                if position < 0 {
+                    return Err(RuntimeError::new("`seek`: отрицательная позиция"));
+                }
+                let Value::Ref {
+                    cell,
+                    mutable: true,
+                    ..
+                } = file
+                else {
+                    return Err(RuntimeError::new("`seek` ожидает `&mut File`"));
+                };
+                let mut borrowed = cell.borrow_mut();
+                match &mut *borrowed {
+                    Value::File {
+                        content, cursor, ..
+                    } => {
+                        let position = position as usize;
+                        if position > content.len() {
+                            return Err(RuntimeError::new("`seek` за концом файла"));
+                        }
+                        if !content.is_char_boundary(position) {
+                            return Err(RuntimeError::new("`seek` попал в середину UTF-8 символа"));
+                        }
+                        *cursor = position;
+                        Ok(Value::Unit)
+                    }
+                    other => Err(RuntimeError::new(format!(
+                        "`seek` ожидает File, получено {other}"
+                    ))),
+                }
+            }
             Builtin::Close => {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let file = match value {
                     file @ Value::File { .. } => file,
-                    Value::Ref(cell, _) => cell.borrow().clone(),
+                    Value::Ref { cell, .. } => cell.borrow().clone(),
                     other => {
                         return Err(RuntimeError::new(format!(
                             "`close` ожидает File, получено {other}"
@@ -1261,6 +1398,7 @@ impl Interpreter {
                         path,
                         content,
                         dirty,
+                        ..
                     } => {
                         if dirty {
                             fs::write(&path, content).map_err(|error| {
@@ -1611,6 +1749,7 @@ enum Value {
     File {
         path: String,
         content: String,
+        cursor: usize,
         dirty: bool,
     },
     List(Vec<Value>),
@@ -1621,7 +1760,11 @@ enum Value {
     Section(Rc<SectionValue>),
     Constructor(Rc<Constructor>),
     TraitDispatch(Rc<TraitDispatch>),
-    Ref(Rc<RefCell<Value>>, bool),
+    Ref {
+        cell: Rc<RefCell<Value>>,
+        path: Vec<String>,
+        mutable: bool,
+    },
     Variant(String, Vec<Value>),
 }
 
@@ -1644,7 +1787,7 @@ impl Value {
             Value::Section(_) => "Section",
             Value::Constructor(_) => "Constructor",
             Value::TraitDispatch(_) => "TraitMethod",
-            Value::Ref(_, _) => "Ref",
+            Value::Ref { .. } => "Ref",
             Value::Variant(_, _) => "Variant",
         }
     }
@@ -1721,7 +1864,7 @@ impl fmt::Display for Value {
                     dispatch.trait_name, dispatch.method
                 )
             }
-            Value::Ref(_, mutable) => {
+            Value::Ref { mutable, .. } => {
                 write!(f, "<{}ref>", if *mutable { "mut " } else { "" })
             }
             Value::Variant(name, values) => {
@@ -1799,6 +1942,9 @@ enum Builtin {
     Create,
     Read,
     Write,
+    ReadLine,
+    ReadBytes,
+    Seek,
     Close,
     Assert,
     AssertEq,
@@ -1843,6 +1989,9 @@ impl Builtin {
             Builtin::Create => "create",
             Builtin::Read => "read",
             Builtin::Write => "write",
+            Builtin::ReadLine => "read_line",
+            Builtin::ReadBytes => "read_bytes",
+            Builtin::Seek => "seek",
             Builtin::Close => "close",
             Builtin::Assert => "assert",
             Builtin::AssertEq => "assert_eq",
@@ -1888,6 +2037,9 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("create", Builtin::Create),
     ("read", Builtin::Read),
     ("write", Builtin::Write),
+    ("read_line", Builtin::ReadLine),
+    ("read_bytes", Builtin::ReadBytes),
+    ("seek", Builtin::Seek),
     ("close", Builtin::Close),
     ("assert", Builtin::Assert),
     ("assert_eq", Builtin::AssertEq),
@@ -2022,6 +2174,50 @@ fn type_expr_key(expr: &TypeExpr) -> String {
     }
 }
 
+fn ref_target(expr: &Expr, env: &Env) -> Option<(Rc<RefCell<Value>>, Vec<String>)> {
+    match expr {
+        Expr::Ident(ident) => env.get_ref(&ident.name).map(|cell| (cell, Vec::new())),
+        Expr::Field { base, field, .. } => {
+            let (cell, mut path) = ref_target(base, env)?;
+            path.push(field.name.clone());
+            Some((cell, path))
+        }
+        _ => None,
+    }
+}
+
+fn read_path<'a>(mut value: &'a Value, path: &[String]) -> Result<&'a Value, String> {
+    for field in path {
+        match value {
+            Value::Record(fields) => {
+                let Some((_, next)) = fields.iter().find(|(name, _)| name == field) else {
+                    return Err(format!("в записи нет поля `{field}`"));
+                };
+                value = next;
+            }
+            other => return Err(format!("нельзя взять поле `{field}` у {other}")),
+        }
+    }
+    Ok(value)
+}
+
+fn write_path(value: &mut Value, path: &[String], new_value: Value) -> Result<(), String> {
+    if path.is_empty() {
+        *value = new_value;
+        return Ok(());
+    }
+    let field = &path[0];
+    match value {
+        Value::Record(fields) => {
+            let Some((_, next)) = fields.iter_mut().find(|(name, _)| name == field) else {
+                return Err(format!("в записи нет поля `{field}`"));
+            };
+            write_path(next, &path[1..], new_value)
+        }
+        other => Err(format!("нельзя записать поле `{field}` в {other}")),
+    }
+}
+
 fn runtime_type_key(value: &Value, variant_to_adt: &HashMap<String, String>) -> String {
     match value {
         Value::Unit => "Unit".into(),
@@ -2040,7 +2236,7 @@ fn runtime_type_key(value: &Value, variant_to_adt: &HashMap<String, String>) -> 
         Value::Section(_) => "Section".into(),
         Value::Constructor(_) => "Constructor".into(),
         Value::TraitDispatch(_) => "TraitMethod".into(),
-        Value::Ref(_, _) => "Ref".into(),
+        Value::Ref { .. } => "Ref".into(),
         Value::Variant(name, _) => variant_to_adt
             .get(name)
             .cloned()
@@ -2171,9 +2367,18 @@ fn values_equal(left: &Value, right: &Value) -> bool {
         (Value::TraitDispatch(a), Value::TraitDispatch(b)) => {
             a.trait_name == b.trait_name && a.method == b.method
         }
-        (Value::Ref(a, a_mut), Value::Ref(b, b_mut)) => {
-            a_mut == b_mut && values_equal(&a.borrow(), &b.borrow())
-        }
+        (
+            Value::Ref {
+                cell: a,
+                path: a_path,
+                mutable: a_mut,
+            },
+            Value::Ref {
+                cell: b,
+                path: b_path,
+                mutable: b_mut,
+            },
+        ) => a_mut == b_mut && a_path == b_path && values_equal(&a.borrow(), &b.borrow()),
         (Value::Variant(name_a, args_a), Value::Variant(name_b, args_b)) => {
             name_a == name_b
                 && args_a.len() == args_b.len()
@@ -2537,6 +2742,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output, "42\n");
+    }
+
+    #[test]
+    fn runs_borrow_splitting() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let mut point = %{x: 1, y: 2}\n\
+             \x20 let x_ref = &mut point.x\n\
+             \x20 let y_ref = &mut point.y\n\
+             \x20 *x_ref := 10\n\
+             \x20 *y_ref := 20\n\
+             \x20 println(point.x)\n\
+             \x20 println(point.y)\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "10\n20\n");
     }
 
     #[test]

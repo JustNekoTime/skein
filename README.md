@@ -4,15 +4,15 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M3e. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M3f. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
 открытые записи и проверка исчерпывающности. Move-семантика,
 `&T`/`&mut T`/`*`, запись через `&mut`, linear ADT/записи, мерж веток,
-возврат ссылок, явные `'a`, NLL для временных и сохранённых ссылок,
-linear File API с чтением и записью. 114 тестов; `clippy -D warnings`
-чист. Логика, кодогенерация и линкер — в следующих milestone'ах.
+возврат ссылок, явные `'a`, NLL для сохранённых ссылок, borrow splitting
+по полям и file streaming. 119 тестов; `clippy -D warnings` чист.
+Логика, кодогенерация и линкер — в следующих milestone'ах.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -74,24 +74,30 @@ pl check examples/file_api.pl
 
 pl check examples/file_write.pl
 # main: () -> ()
+
+pl check examples/borrow_split.pl
+# main: () -> ()
+
+pl check examples/file_stream.pl
+# main: () -> ()
 ```
 
 `pl check` проверяет типы и печатает сигнатуры функций.
 `pl run` выполняет программу в интерпретаторе; аргументы после пути
 попадают в `main(args: [Str])`.
 
-## Ограничения M3e
+## Ограничения M3f
 
 - Пайплайны типизируются value-threaded, полные row-полиморфные
-  стек-эффекты — M3f.
-- NLL работает для временных и сохранённых прямых ссылок, но не является
-  полным: циклы, лямбды и копирование ссылок консервативны.
-- Нет borrow splitting по полям.
+  стек-эффекты — M3g.
+- NLL не полный: циклы, лямбды и копирование ссылок консервативны.
+- Borrow splitting работает для полей верхнего уровня; вложенные поля,
+  списки и кортежи пока нет.
 - Move-состояние мержится по `if`/`match`; в циклах линейное потребление
   отклоняется.
 - Generic-параметры `T` считаются Copy.
 - Linear-запись должна быть аннотирована: `let t: Ticket = %{...}`.
-- File API читает/пишет файл целиком; нет seek и streaming.
+- File streaming: `read_line`/`read_bytes`/`seek`; запись только append.
 - `sum`, `abs`, `int`, `float` не перегружены для всех числовых типов.
 
 ## Структура
@@ -126,6 +132,8 @@ examples/
   return_ref.pl
   file_api.pl
   file_write.pl
+  file_stream.pl
+  borrow_split.pl
   nll.pl
 crates/pl-parser/tests/
   examples.rs  # все примеры обязаны парситься
@@ -145,7 +153,8 @@ crates/pl-parser/tests/
 - [x] M3c: возврат ссылок из ref-параметров (elided lifetimes).
 - [x] M3d: явные `'a`, NLL-lite, linear File API.
 - [x] M3e: NLL для сохранённых ссылок, File write.
-- [ ] M3f: полный NLL в циклах/лямбдах, borrow splitting по полям.
+- [x] M3f: borrow splitting по полям, file streaming.
+- [ ] M3g: полный NLL в циклах/лямбдах/копиях, вложенный splitting.
 - [ ] M4: Cranelift + собственный ELF-линкер.
 - [ ] M5: логика с cut и табилизацией.
 - [ ] M6: async + multicore work-stealing.

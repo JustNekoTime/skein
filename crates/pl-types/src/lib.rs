@@ -336,13 +336,16 @@ struct OwnedVar {
     state: OwnerState,
     linear: bool,
     span: Span,
-    borrow_target: Option<(String, bool)>,
+    borrow_target: Option<(String, Option<String>, bool)>,
     remaining_uses: usize,
+    field_shared: HashMap<String, usize>,
+    field_mut: HashSet<String>,
 }
 
 #[derive(Clone)]
 struct BorrowRecord {
     target: String,
+    field: Option<String>,
     mutable: bool,
     persistent: bool,
 }
@@ -1180,6 +1183,42 @@ impl Checker {
                 Box::new(Type::Unit),
             )
         });
+        self.install_poly("read_line", 0, |_, _| {
+            Type::Function(
+                vec![Type::Ref {
+                    mutable: true,
+                    lifetime: None,
+                    inner: Box::new(Type::Adt("File".into(), Vec::new())),
+                }],
+                Box::new(Type::Str),
+            )
+        });
+        self.install_poly("read_bytes", 0, |_, _| {
+            Type::Function(
+                vec![
+                    Type::Ref {
+                        mutable: true,
+                        lifetime: None,
+                        inner: Box::new(Type::Adt("File".into(), Vec::new())),
+                    },
+                    Type::Int(IntWidth::I64),
+                ],
+                Box::new(Type::Str),
+            )
+        });
+        self.install_poly("seek", 0, |_, _| {
+            Type::Function(
+                vec![
+                    Type::Ref {
+                        mutable: true,
+                        lifetime: None,
+                        inner: Box::new(Type::Adt("File".into(), Vec::new())),
+                    },
+                    Type::Int(IntWidth::I64),
+                ],
+                Box::new(Type::Unit),
+            )
+        });
         self.install_poly("close", 0, |_, _| {
             Type::Function(
                 vec![Type::Adt("File".into(), Vec::new())],
@@ -1727,13 +1766,25 @@ impl Checker {
     fn release_borrow(&mut self, borrow: &BorrowRecord) {
         for scope in self.owners.iter_mut().rev() {
             if let Some(owner) = scope.get_mut(&borrow.target) {
-                match (borrow.mutable, owner.state) {
-                    (true, OwnerState::MutBorrowed) => owner.state = OwnerState::Available,
-                    (false, OwnerState::Shared(1)) => owner.state = OwnerState::Available,
-                    (false, OwnerState::Shared(count)) => {
-                        owner.state = OwnerState::Shared(count - 1)
+                if let Some(field) = &borrow.field {
+                    if borrow.mutable {
+                        owner.field_mut.remove(field);
+                    } else if let Some(count) = owner.field_shared.get_mut(field) {
+                        if *count > 1 {
+                            *count -= 1;
+                        } else {
+                            owner.field_shared.remove(field);
+                        }
                     }
-                    _ => {}
+                } else {
+                    match (borrow.mutable, owner.state) {
+                        (true, OwnerState::MutBorrowed) => owner.state = OwnerState::Available,
+                        (false, OwnerState::Shared(1)) => owner.state = OwnerState::Available,
+                        (false, OwnerState::Shared(count)) => {
+                            owner.state = OwnerState::Shared(count - 1)
+                        }
+                        _ => {}
+                    }
                 }
                 return;
             }
@@ -1753,6 +1804,8 @@ impl Checker {
                     span: Span::default(),
                     borrow_target: None,
                     remaining_uses: 0,
+                    field_shared: HashMap::new(),
+                    field_mut: HashSet::new(),
                 },
             );
         }
@@ -1923,6 +1976,14 @@ impl Checker {
                 span,
             )),
             _ => {
+                if !Self::is_copy_type(&owner.ty)
+                    && (!owner.field_shared.is_empty() || !owner.field_mut.is_empty())
+                {
+                    return Err(TypeError::new(
+                        format!("нельзя переместить `{name}`: заимствованы поля"),
+                        span,
+                    ));
+                }
                 if !Self::is_copy_type(&owner.ty) {
                     owner.state = OwnerState::Moved;
                 }
@@ -1936,18 +1997,19 @@ impl Checker {
             }
         };
 
-        if let Some((target, mutable)) = release {
-            self.release_borrow_target(&target, mutable);
+        if let Some((target, field, mutable)) = release {
+            self.release_borrow_target(&target, field.as_deref(), mutable);
         }
         result
     }
 
-    fn release_borrow_target(&mut self, target: &str, mutable: bool) {
+    fn release_borrow_target(&mut self, target: &str, field: Option<&str>, mutable: bool) {
         for scope in self.borrows.iter_mut().rev() {
-            if let Some(index) = scope
-                .iter()
-                .rposition(|borrow| borrow.target == target && borrow.mutable == mutable)
-            {
+            if let Some(index) = scope.iter().rposition(|borrow| {
+                borrow.target == target
+                    && borrow.field.as_deref() == field
+                    && borrow.mutable == mutable
+            }) {
                 let borrow = scope.remove(index);
                 self.release_borrow(&borrow);
                 return;
@@ -1956,58 +2018,120 @@ impl Checker {
     }
 
     fn infer_ref(&mut self, mutable: bool, expr: &Expr, span: Span) -> Result<Type, TypeError> {
-        let Expr::Ident(ident) = expr else {
-            return Err(TypeError::new(
-                "в M3 можно брать заимствование только у переменной",
-                span,
-            ));
+        let (root, field) = match expr {
+            Expr::Ident(ident) => (ident.name.clone(), None),
+            Expr::Field { base, field, .. } => {
+                let Expr::Ident(ident) = base.as_ref() else {
+                    return Err(TypeError::new(
+                        "borrow splitting поддерживает только поля верхнего уровня",
+                        span,
+                    ));
+                };
+                (ident.name.clone(), Some(field.name.clone()))
+            }
+            _ => {
+                return Err(TypeError::new(
+                    "заимствование поддерживается только для переменной или её поля",
+                    span,
+                ));
+            }
         };
-        let Some(owner) = self.find_owner_mut(&ident.name) else {
+
+        let inner = if field.is_some() {
+            self.infer_place_type(expr)?
+        } else {
+            self.find_owner(&root)
+                .map(|owner| owner.ty.clone())
+                .ok_or_else(|| {
+                    TypeError::new(format!("нельзя взять заимствование у `{root}`"), span)
+                })?
+        };
+
+        let Some(owner) = self.find_owner_mut(&root) else {
             return Err(TypeError::new(
-                format!("нельзя взять заимствование у `{}`", ident.name),
+                format!("нельзя взять заимствование у `{root}`"),
                 span,
             ));
         };
 
-        if mutable {
-            match owner.state {
-                OwnerState::Available => owner.state = OwnerState::MutBorrowed,
-                OwnerState::Moved => {
+        match &field {
+            None => {
+                if !owner.field_shared.is_empty() || !owner.field_mut.is_empty() {
                     return Err(TypeError::new(
-                        format!("значение `{}` уже перемещено", ident.name),
+                        format!("нельзя заимствовать `{root}` целиком: заимствованы поля"),
                         span,
                     ));
                 }
-                _ => {
-                    return Err(TypeError::new(
-                        format!("нельзя взять `&mut {}`", ident.name),
-                        span,
-                    ));
+                if mutable {
+                    match owner.state {
+                        OwnerState::Available => owner.state = OwnerState::MutBorrowed,
+                        OwnerState::Moved => {
+                            return Err(TypeError::new(
+                                format!("значение `{root}` уже перемещено"),
+                                span,
+                            ));
+                        }
+                        _ => {
+                            return Err(TypeError::new(
+                                format!("нельзя взять `&mut {root}`"),
+                                span,
+                            ));
+                        }
+                    }
+                } else {
+                    match owner.state {
+                        OwnerState::Available => owner.state = OwnerState::Shared(1),
+                        OwnerState::Shared(count) => owner.state = OwnerState::Shared(count + 1),
+                        OwnerState::Moved => {
+                            return Err(TypeError::new(
+                                format!("значение `{root}` уже перемещено"),
+                                span,
+                            ));
+                        }
+                        OwnerState::MutBorrowed => {
+                            return Err(TypeError::new(
+                                format!("нельзя взять `&{root}`: уже есть `&mut`"),
+                                span,
+                            ));
+                        }
+                    }
                 }
             }
-        } else {
-            match owner.state {
-                OwnerState::Available => owner.state = OwnerState::Shared(1),
-                OwnerState::Shared(count) => owner.state = OwnerState::Shared(count + 1),
-                OwnerState::Moved => {
+            Some(field_name) => {
+                if owner.state != OwnerState::Available {
                     return Err(TypeError::new(
-                        format!("значение `{}` уже перемещено", ident.name),
+                        format!(
+                            "нельзя заимствовать поле `{root}.{field_name}`: заимствована запись"
+                        ),
                         span,
                     ));
                 }
-                OwnerState::MutBorrowed => {
-                    return Err(TypeError::new(
-                        format!("нельзя взять `&{}`: уже есть `&mut`", ident.name),
-                        span,
-                    ));
+                if mutable {
+                    if owner.field_mut.contains(field_name)
+                        || owner.field_shared.get(field_name).copied().unwrap_or(0) > 0
+                    {
+                        return Err(TypeError::new(
+                            format!("поле `{root}.{field_name}` уже заимствовано"),
+                            span,
+                        ));
+                    }
+                    owner.field_mut.insert(field_name.clone());
+                } else {
+                    if owner.field_mut.contains(field_name) {
+                        return Err(TypeError::new(
+                            format!("нельзя взять `&{root}.{field_name}`: уже есть `&mut`"),
+                            span,
+                        ));
+                    }
+                    *owner.field_shared.entry(field_name.clone()).or_insert(0) += 1;
                 }
             }
         }
 
-        let inner = owner.ty.clone();
         if let Some(borrows) = self.borrows.last_mut() {
             borrows.push(BorrowRecord {
-                target: ident.name.clone(),
+                target: root,
+                field,
                 mutable,
                 persistent: false,
             });
@@ -2039,6 +2163,19 @@ impl Checker {
                 }
             }
             Expr::Field { base, field, span } => {
+                if let Expr::Ident(ident) = base.as_ref() {
+                    if let Some(owner) = self.find_owner(&ident.name) {
+                        if owner.field_mut.contains(&field.name) {
+                            return Err(TypeError::new(
+                                format!(
+                                    "поле `{}.{}` заимствовано как `&mut`",
+                                    ident.name, field.name
+                                ),
+                                *span,
+                            ));
+                        }
+                    }
+                }
                 let base_ty = self.infer_place_type(base)?;
                 self.field_type(&base_ty, field, *span)
             }
@@ -2563,16 +2700,27 @@ impl Checker {
                 self.insert_local(name.name.clone(), scheme);
 
                 if let Expr::Ref { mutable, expr, .. } = value {
-                    if let Expr::Ident(target) = expr.as_ref() {
+                    let borrow_place = match expr.as_ref() {
+                        Expr::Ident(target) => Some((target.name.clone(), None)),
+                        Expr::Field { base, field, .. } => {
+                            if let Expr::Ident(target) = base.as_ref() {
+                                Some((target.name.clone(), Some(field.name.clone())))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((target, field)) = borrow_place {
                         let (uses, unsafe_context) =
                             count_uses_in_stmts(&self.current_block_tail, &name.name);
                         let uses = if unsafe_context { usize::MAX } else { uses };
                         if let Some(owner) = self.find_owner_mut(&name.name) {
-                            owner.borrow_target = Some((target.name.clone(), *mutable));
+                            owner.borrow_target = Some((target.clone(), field.clone(), *mutable));
                             owner.remaining_uses = uses;
                         }
                         if uses == 0 {
-                            self.release_borrow_target(&target.name, *mutable);
+                            self.release_borrow_target(&target, field.as_deref(), *mutable);
                             if let Some(owner) = self.find_owner_mut(&name.name) {
                                 owner.borrow_target = None;
                             }
@@ -2601,6 +2749,12 @@ impl Checker {
                                 ident.span,
                             ));
                         };
+                        if !owner.field_shared.is_empty() || !owner.field_mut.is_empty() {
+                            return Err(TypeError::new(
+                                format!("нельзя присвоить `{}`: заимствованы поля", ident.name),
+                                ident.span,
+                            ));
+                        }
                         match owner.state {
                             OwnerState::Moved => Err(TypeError::new(
                                 format!("значение `{}` уже перемещено", ident.name),
@@ -2809,6 +2963,19 @@ impl Checker {
                 self.apply_function(callee_ty, arg_types, *span)
             }
             Expr::Field { base, field, span } => {
+                if let Expr::Ident(ident) = base.as_ref() {
+                    if let Some(owner) = self.find_owner(&ident.name) {
+                        if owner.field_mut.contains(&field.name) {
+                            return Err(TypeError::new(
+                                format!(
+                                    "поле `{}.{}` заимствовано как `&mut`",
+                                    ident.name, field.name
+                                ),
+                                *span,
+                            ));
+                        }
+                    }
+                }
                 let base_ty = self.infer_place_type(base)?;
                 self.field_type(&base_ty, field, *span)
             }
@@ -4422,6 +4589,66 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.message.contains("перемещено"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_borrow_splitting() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let mut point = %{x: 1, y: 2}\n\
+             \x20 let x_ref = &mut point.x\n\
+             \x20 let y_ref = &mut point.y\n\
+             \x20 *x_ref := 10\n\
+             \x20 *y_ref := 20\n\
+             \x20 println(point.x)\n\
+             \x20 println(point.y)\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_same_field_double_borrow() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut point = %{x: 1, y: 2}\n\
+             \x20 let a = &mut point.x\n\
+             \x20 let b = &mut point.x\n\
+             \x20 println(*a)\n\
+             \x20 println(*b)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("заимствовано"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_move_whole_with_field_borrow() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut point = %{x: 1, y: 2}\n\
+             \x20 let a = &mut point.x\n\
+             \x20 let moved = point\n\
+             \x20 println(*a)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("заимствованы поля"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_file_streaming() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let file = create(\"x\")\n\
+             \x20 write(&mut file, \"one\\ntwo\")\n\
+             \x20 close(file)\n\
+             \x20 let stream = open(\"x\")\n\
+             \x20 println(read_line(&mut stream))\n\
+             \x20 seek(&mut stream, 0)\n\
+             \x20 println(read_bytes(&mut stream, 3))\n\
+             \x20 close(stream)\n\
+             \x20 }",
+        );
     }
 
     #[test]
