@@ -4,25 +4,28 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M3 завершён. Работает лексер, AST, парсер, tree-walking
-интерпретатор и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`,
-`for`/`while`, ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды,
-секции, числовые суффиксы, generic-функции, пользовательские
-`trait`/`impl`, открытые записи и проверка исчерпывающности.
-Move-семантика, `&T`/`&mut T`/`*`, linear ADT/записи, мерж веток,
-возврат ссылок, NLL в циклах/копиях/лямбдах, вложенный borrow splitting
-по полям и индексам (включая динамические), строковые срезы только для
-чтения, проверка утечек linear на `return`, file streaming,
-запись в текущую позицию, `append` и `truncate`. 143 теста;
-`clippy -D warnings` чист. Логика, кодогенерация и линкер — в следующих
-milestone'ах.
+**Статус:** M4a. Работает лексер, AST, парсер, tree-walking интерпретатор
+и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
+ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
+числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
+открытые записи и проверка исчерпывающности. Move-семантика,
+`&T`/`&mut T`/`*`, linear ADT/записи, мерж веток, возврат ссылок,
+NLL в циклах/копиях/лямбдах, вложенный borrow splitting по полям
+и индексам, file streaming и запись в текущую позицию.
+
+M4a добавляет core IR (`pl-ir`), Cranelift-кодогенерацию (`pl-codegen`)
+и собственный минимальный ELF-линкер: `pl build` собирает статический
+x86-64 ELF без libc и системного `ld`. Нативно работают Int, Bool, `()`,
+функции, рекурсия, `let`/`:=`, `if`, `while`, `break`/`continue`,
+`println(Str)` и `println(Int)`; `_start`, `write` и `exit` — syscall-заглушки.
+153 теста; `clippy -D warnings` чист. Логика, M2e и остальной runtime —
+в следующих milestone'ах.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
 заимствование; async + multicore work-stealing с явными `Send`/`Sync`;
-логика с cut и табилизацией. Числовые суффиксы (`1u8`), `Send`/`Sync`,
-потоки и логические объявления пока только в дизайне — их реализация
-в M2/M5/M6.
+логика с cut и табилизацией. `Send`/`Sync`, потоки и логические
+объявления пока только в дизайне — их реализация в M5/M6.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Рабочее имя: PL (будет заменено)
@@ -42,6 +45,8 @@ cargo run -p pl-cli -- parse examples/hello.pl
 cargo run -p pl-cli -- check examples/pipeline.pl
 cargo run -p pl-cli -- run examples/hello.pl
 cargo run -p pl-cli -- run examples/pipeline.pl
+cargo run -p pl-cli -- build examples/native_hello.pl -o /tmp/pl-hello
+/tmp/pl-hello
 ```
 
 ```sh
@@ -96,11 +101,24 @@ pl check examples/linear_loop.pl
 
 pl check examples/file_write_modes.pl
 # main: () -> ()
+
+pl build examples/native_hello.pl -o /tmp/pl-native-hello
+# build ok: /tmp/pl-native-hello
+
+/tmp/pl-native-hello
+# hello, native pl
+
+pl build examples/native_arith.pl -o /tmp/pl-native-arith
+/tmp/pl-native-arith
+# 120
+# 15
 ```
 
 `pl check` проверяет типы и печатает сигнатуры функций.
 `pl run` выполняет программу в интерпретаторе; аргументы после пути
 попадают в `main(args: [Str])`.
+`pl build` проходит парсер, type checker, lowering в core IR, Cranelift
+и собственный ELF-линкер; результат — статический исполняемый файл.
 
 ## Ограничения M3
 
@@ -122,6 +140,23 @@ pl check examples/file_write_modes.pl
   `seek` за конец файла отклоняется.
 - `sum`, `abs`, `int`, `float` не перегружены для всех числовых типов.
 
+## Ограничения M4a
+
+- Нативно поддерживаются только `Int`, `Bool`, `()` и прямые функции;
+  списки, записи, ADT, `match`, `for`, пайплайны и строковые переменные
+  пока остаются в интерпретаторе.
+- Все целые в M4a — 64-битные; суффиксы ширины пока игнорируются.
+- Переполнение, деление на ноль и сдвиги в native пока не дают
+  PL-диагностику: возможен wrap или аппаратный trap; проверки — M4b.
+- `println` нативно печатает строковый литерал и `Int`; `Bool`, форматирование
+  и произвольные строки — M4b.
+- ELF пока состоит из одного RWX `PT_LOAD` без секций; позже будут
+  отдельные RX/RW-сегменты и нормальные section headers.
+- Рантайм — только `_start`, `write` и `exit`; аллокатора, аргументов
+  командной строки, паники и unwinding ещё нет.
+- Целевая платформа — Linux x86-64; ARM64 и системный ABI-слой позже.
+- `pl run` по-прежнему использует интерпретатор, `pl build` — нативный путь.
+
 ## Структура
 
 ```text
@@ -131,7 +166,9 @@ crates/
   pl-parser/   # рекурсивный спуск, диагностики
   pl-types/    # M2–M3h: HM, ADT, traits, records, move/linear/borrow/NLL
   pl-interp/   # M1 tree-walking интерпретатор
-  pl-cli/      # CLI: lex / parse / check / run
+  pl-ir/       # M4a: core IR и lowering из AST
+  pl-codegen/  # M4a: Cranelift, syscall-заглушки, ELF-линкер
+  pl-cli/      # CLI: lex / parse / check / run / build
 docs/
   design.md    # дизайн языка и архитектура
 examples/
@@ -161,6 +198,8 @@ examples/
   borrow_dynamic.pl
   linear_loop.pl
   nll.pl
+  native_hello.pl
+  native_arith.pl
 crates/pl-parser/tests/
   examples.rs  # все примеры обязаны парситься
 ```
@@ -182,6 +221,8 @@ crates/pl-parser/tests/
 - [x] M3f: borrow splitting по полям, file streaming.
 - [x] M3g: NLL в циклах/копиях/лямбдах, вложенный splitting, write в позицию.
 - [x] M3h: динамические индексы/строки, linear-циклы и `return`, append/truncate.
-- [ ] M4: Cranelift, stack IR, ELF-линкер, первый нативный бинарник.
+- [x] M4a: core IR, Cranelift, syscall-рантайм, ELF-линкер, hello/arith.
+- [ ] M4b: аллокатор, строки/списки/записи, `match`/`for`, отдельные RX/RW.
+- [ ] M4c: ARM64, нормальные section headers, отладочная информация.
 - [ ] M5: логика с cut и табилизацией.
 - [ ] M6: async + multicore work-stealing.

@@ -1,0 +1,18 @@
+[package]
+name = "pl-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pl-ir = { workspace = true }
+cranelift-codegen = "0.121.2"
+cranelift-entity = "0.121.2"
+cranelift-frontend = "0.121.2"
+cranelift-module = "0.121.2"
+cranelift-object = "0.121.2"
+object = { version = "0.36.5", default-features = false, features = ["read_core", "elf", "write", "std"] }
+
+[dev-dependencies]
+pl-parser = { workspace = true }

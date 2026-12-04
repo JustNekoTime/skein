@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.17 (черновик)
+**Версия:** 0.18 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -661,10 +661,13 @@ Borrow checker v1 завершён. Остались необязательна�
 ### 6.1 Бинарник
 
 - Статический ELF, без libc, без динамического линкера.
-- `_start` на ассемблере: извлекает `argc/argv/envp/auxv`, вызывает
-  `pl_start`, затем `exit_group`.
+- M4a: `_start` — минимальная ассемблерная заглушка: вызывает `main`,
+  затем `exit(2)`; `pl_print` и `pl_println_int` — syscall-заглушки.
+  Извлечение `argc/argv/envp/auxv` и `pl_start` — M4b.
 - Кодогенерация Cranelift → object-файл → **собственный минимальный
   ELF-линкер** → статический ELF. Системный `ld` не используется.
+- M4a: один RWX `PT_LOAD` без section headers; раздельные RX/RW —
+  M4b, section headers — M4c.
 - Область линкера v1: наши собственные object-файлы, внутренние символы,
   базовые релокации x86-64 (`PC32`, `PLT32`, `64`, `32S`) и ARM64
   (`CALL26`, `JUMP26`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`,
@@ -740,14 +743,16 @@ pl/
     pl-lexer/    # готово: токены, spans, лексер
     pl-ast/      # готово: общие узлы AST
     pl-parser/   # готово: рекурсивный спуск, диагностики
-    pl-types/    # M2–M3a: HM, ADT, traits, records, move/linear/borrow
-    pl-cli/      # готово: lex / parse / check / run
+    pl-types/    # M2–M3h: HM, ADT, traits, records, move/linear/borrow/NLL
+    pl-interp/   # M1: tree-walking интерпретатор
+    pl-ir/       # M4a: core IR и lowering из AST
+    pl-codegen/  # M4a: Cranelift, syscall-заглушки, ELF-линкер
+    pl-cli/      # готово: lex / parse / check / run / build
     # планируется:
     pl-hir/      # desugar, resolution
     pl-linear/   # линейность, borrow check, drop
     pl-logic/    # типы отношений, компиляция клауз
-    pl-codegen/  # core IR → Cranelift
-    pl-linker/   # object → статический ELF, релокации
+    pl-linker/   # выделить ELF-линкер из pl-codegen
     pl-runtime/  # _start, syscalls, allocator, executor
     pl-driver/   # build pipeline
     pl-std/      # исходники stdlib на PL
@@ -789,9 +794,14 @@ source
 
 ### 7.3 Core IR
 
-- Стековая машина с базовыми блоками.
-- Явные stack-слоты, locals, вызовы, ветвления.
-- Полиморфизм уже мономорфизирован.
+- M4a: регистровая IR с типизированными виртуальными регистрами,
+  плоским списком инструкций и явными метками/переходами.
+- Параметры и локальные значения — регистры; кодогенератор хранит их
+  в стековых слотах Cranelift, поэтому SSA-phi не нужны.
+- `ConstInt`/`ConstBool`/`Copy`/`Binary`/`Unary`/`Call`/`PrintStr`/
+  `PrintInt`/`Jump`/`BrIf`/`Return`.
+- Стековая машина с row-эффектами (M2e) ляжет поверх этой IR отдельным
+  lowering'ом; полиморфизм уже мономорфизирован.
 - Линейность и заимствования проверены; IR содержит drop-точки.
 - Логические вызовы — runtime-интринсики.
 
@@ -846,7 +856,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.17 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3h).
+- [x] Дизайн-док v0.18 (`@send`/`@sync`, M1, M1.5, M2a–M2d, M3a–M3h, M4a).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -984,9 +994,22 @@ pl repl
 
 ### M4 — Нативный код
 
-- Core IR, Cranelift, runtime, `_start`, syscalls, аллокатор.
-- Собственный минимальный ELF-линкер + релокации; сборка без системного `ld`.
-- Static ELF на x86-64; затем ARM64.
+**M4a реализовано:** core IR (`pl-ir`) и lowering для Int/Bool/(),
+функции/рекурсия/`let`/`:=`/`if`/`while`/`break`/`continue`, `println(Str)`
+и `println(Int)`; Cranelift-кодогенерация, собственный ELF-линкер
+(`PC32`/`PLT32`/`ABS32`/`ABS64`), `_start`/`write`/`exit` syscall-заглушки.
+`pl build` даёт статический x86-64 ELF без libc и системного `ld`.
+
+- 153 теста; примеры `native_hello.pl`, `native_arith.pl`.
+- Ограничения: один RWX `PT_LOAD`, нет section headers, аллокатора,
+  списков/строк/записей и `match`/`for`; `println` — литерал или Int;
+  все целые — i64, суффиксы ширины пока игнорируются; переполнение,
+  деление на ноль и сдвиги без PL-проверок (wrap/trap).
+
+**M4b:** аллокатор, строки/списки/записи/ADT, `match`/`for`, `Bool`-печать,
+аргументы `main`, паника; отдельные RX/RW-сегменты и section headers.
+**M4c:** ARM64, DWARF, оптимизации.
+
 - Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
   `readelf` показывает корректные LOAD-сегменты и entry point.
 
@@ -1173,7 +1196,9 @@ fn main() -> Result[(), Error] {
 - [x] **M3f:** borrow splitting по полям, NLL полевых ссылок, file streaming.
 - [x] **M3g:** NLL в циклах/копиях/лямбдах, вложенный splitting, write в позицию.
 - [x] **M3h:** динамические индексы/строки, linear-циклы и `return`, append/truncate.
-- [ ] **M4:** Cranelift, stack IR, ELF-линкер, нативный бинарник.
+- [x] **M4a:** core IR, Cranelift, syscall-рантайм, ELF-линкер, hello/arith.
+- [ ] **M4b:** аллокатор, строки/списки/записи, `match`/`for`, RX/RW-сегменты.
+- [ ] **M4c:** ARM64, DWARF, оптимизации.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [ ] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация до реализации M6.

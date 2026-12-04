@@ -14,3 +14,5 @@ pl-lexer.workspace = true
 pl-parser.workspace = true
 pl-types.workspace = true
 pl-interp.workspace = true
+pl-ir.workspace = true
+pl-codegen.workspace = true
