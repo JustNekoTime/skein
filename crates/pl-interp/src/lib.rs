@@ -241,7 +241,7 @@ impl Interpreter {
                 Ok(Flow::Value(Value::Function(Rc::new(function))))
             }
             Expr::Ref { mutable, expr, .. } => {
-                if let Some((cell, path)) = ref_target(expr, env) {
+                if let Some((cell, path)) = self.ref_target(expr, env)? {
                     return Ok(Flow::Value(Value::Ref {
                         cell,
                         path,
@@ -370,9 +370,7 @@ impl Interpreter {
             (UnOp::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
             (UnOp::Deref, Value::Ref { cell, path, .. }) => {
                 let borrowed = cell.borrow();
-                read_path(&borrowed, &path)
-                    .cloned()
-                    .map_err(RuntimeError::new)
+                read_path(&borrowed, &path).map_err(RuntimeError::new)
             }
             (op, value) => Err(RuntimeError::new(format!(
                 "оператор `{}` не применим к {value}",
@@ -756,6 +754,34 @@ impl Interpreter {
                 }
                 Ok(Flow::Value(Value::Unit))
             }
+        }
+    }
+
+    fn ref_target(&mut self, expr: &Expr, env: &Env) -> Result<Option<RefTarget>, RuntimeError> {
+        match expr {
+            Expr::Ident(ident) => Ok(env.get_ref(&ident.name).map(|cell| (cell, Vec::new()))),
+            Expr::Field { base, field, .. } => {
+                let Some((cell, mut path)) = self.ref_target(base, env)? else {
+                    return Ok(None);
+                };
+                path.push(RefPath::Field(field.name.clone()));
+                Ok(Some((cell, path)))
+            }
+            Expr::Index { base, index, .. } => {
+                let Some((cell, mut path)) = self.ref_target(base, env)? else {
+                    return Ok(None);
+                };
+                let index = self.eval_value(index, env)?;
+                let Value::Int(index) = index else {
+                    return Ok(None);
+                };
+                if index < 0 {
+                    return Ok(None);
+                }
+                path.push(RefPath::Index(index as usize));
+                Ok(Some((cell, path)))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1259,8 +1285,18 @@ impl Interpreter {
                         dirty,
                         ..
                     } => {
-                        content.insert_str(*cursor, &data);
-                        *cursor += data.len();
+                        let start = *cursor;
+                        if start > content.len() || !content.is_char_boundary(start) {
+                            return Err(RuntimeError::new("некорректная позиция записи"));
+                        }
+                        let end = (start + data.len()).min(content.len());
+                        if !content.is_char_boundary(end) {
+                            return Err(RuntimeError::new(
+                                "запись попадает в середину UTF-8 символа",
+                            ));
+                        }
+                        content.replace_range(start..end, &data);
+                        *cursor = start + data.len();
                         *dirty = true;
                         Ok(Value::Unit)
                     }
@@ -1378,6 +1414,68 @@ impl Interpreter {
                     }
                     other => Err(RuntimeError::new(format!(
                         "`seek` ожидает File, получено {other}"
+                    ))),
+                }
+            }
+            Builtin::Truncate => {
+                expect_arity(name, &args, 1)?;
+                let file = args.remove(0);
+                let Value::Ref {
+                    cell,
+                    mutable: true,
+                    ..
+                } = file
+                else {
+                    return Err(RuntimeError::new("`truncate` ожидает `&mut File`"));
+                };
+                let mut borrowed = cell.borrow_mut();
+                match &mut *borrowed {
+                    Value::File {
+                        content,
+                        cursor,
+                        dirty,
+                        ..
+                    } => {
+                        content.clear();
+                        *cursor = 0;
+                        *dirty = true;
+                        Ok(Value::Unit)
+                    }
+                    other => Err(RuntimeError::new(format!(
+                        "`truncate` ожидает File, получено {other}"
+                    ))),
+                }
+            }
+            Builtin::Append => {
+                expect_arity(name, &args, 2)?;
+                let file = args.remove(0);
+                let data = args.remove(0);
+                let Value::Str(data) = data else {
+                    return Err(RuntimeError::new("`append` ожидает Str"));
+                };
+                let Value::Ref {
+                    cell,
+                    mutable: true,
+                    ..
+                } = file
+                else {
+                    return Err(RuntimeError::new("`append` ожидает `&mut File`"));
+                };
+                let mut borrowed = cell.borrow_mut();
+                match &mut *borrowed {
+                    Value::File {
+                        content,
+                        cursor,
+                        dirty,
+                        ..
+                    } => {
+                        content.push_str(&data);
+                        *cursor = content.len();
+                        *dirty = true;
+                        Ok(Value::Unit)
+                    }
+                    other => Err(RuntimeError::new(format!(
+                        "`append` ожидает File, получено {other}"
                     ))),
                 }
             }
@@ -1743,6 +1841,8 @@ enum RefPath {
     Index(usize),
 }
 
+type RefTarget = (Rc<RefCell<Value>>, Vec<RefPath>);
+
 #[derive(Clone)]
 enum Value {
     Unit,
@@ -1951,6 +2051,8 @@ enum Builtin {
     ReadLine,
     ReadBytes,
     Seek,
+    Truncate,
+    Append,
     Close,
     Assert,
     AssertEq,
@@ -1998,6 +2100,8 @@ impl Builtin {
             Builtin::ReadLine => "read_line",
             Builtin::ReadBytes => "read_bytes",
             Builtin::Seek => "seek",
+            Builtin::Truncate => "truncate",
+            Builtin::Append => "append",
             Builtin::Close => "close",
             Builtin::Assert => "assert",
             Builtin::AssertEq => "assert_eq",
@@ -2046,6 +2150,8 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("read_line", Builtin::ReadLine),
     ("read_bytes", Builtin::ReadBytes),
     ("seek", Builtin::Seek),
+    ("truncate", Builtin::Truncate),
+    ("append", Builtin::Append),
     ("close", Builtin::Close),
     ("assert", Builtin::Assert),
     ("assert_eq", Builtin::AssertEq),
@@ -2180,47 +2286,32 @@ fn type_expr_key(expr: &TypeExpr) -> String {
     }
 }
 
-fn ref_target(expr: &Expr, env: &Env) -> Option<(Rc<RefCell<Value>>, Vec<RefPath>)> {
-    match expr {
-        Expr::Ident(ident) => env.get_ref(&ident.name).map(|cell| (cell, Vec::new())),
-        Expr::Field { base, field, .. } => {
-            let (cell, mut path) = ref_target(base, env)?;
-            path.push(RefPath::Field(field.name.clone()));
-            Some((cell, path))
-        }
-        Expr::Index { base, index, .. } => {
-            let Expr::Int { value, .. } = index.as_ref() else {
-                return None;
-            };
-            if *value < 0 {
-                return None;
-            }
-            let (cell, mut path) = ref_target(base, env)?;
-            path.push(RefPath::Index(*value as usize));
-            Some((cell, path))
-        }
-        _ => None,
-    }
-}
-
-fn read_path<'a>(mut value: &'a Value, path: &[RefPath]) -> Result<&'a Value, String> {
+fn read_path(value: &Value, path: &[RefPath]) -> Result<Value, String> {
+    let mut current = value.clone();
     for segment in path {
         match segment {
-            RefPath::Field(field) => match value {
+            RefPath::Field(field) => match &current {
                 Value::Record(fields) => {
                     let Some((_, next)) = fields.iter().find(|(name, _)| name == field) else {
                         return Err(format!("в записи нет поля `{field}`"));
                     };
-                    value = next;
+                    current = next.clone();
                 }
                 other => return Err(format!("нельзя взять поле `{field}` у {other}")),
             },
-            RefPath::Index(index) => match value {
+            RefPath::Index(index) => match &current {
                 Value::List(items) | Value::Tuple(items) => {
                     let Some(next) = items.get(*index) else {
                         return Err("индекс за границей".into());
                     };
-                    value = next;
+                    current = next.clone();
+                }
+                Value::Str(text) => {
+                    if *index >= text.len() || !text.is_char_boundary(*index) {
+                        return Err("индекс строки вне границы UTF-8".into());
+                    }
+                    let ch = text[*index..].chars().next().ok_or("пустая строка")?;
+                    current = Value::Char(ch);
                 }
                 other => {
                     return Err(format!("нельзя взять индекс `{index}` у {other}"));
@@ -2228,7 +2319,7 @@ fn read_path<'a>(mut value: &'a Value, path: &[RefPath]) -> Result<&'a Value, St
             },
         }
     }
-    Ok(value)
+    Ok(current)
 }
 
 fn write_path(value: &mut Value, path: &[RefPath], new_value: Value) -> Result<(), String> {
@@ -2824,6 +2915,41 @@ mod tests {
     }
 
     #[test]
+    fn runs_dynamic_index_and_string_references() {
+        let output = run_src(
+            "fn main() {\n\
+             \x20 let mut xs = [1, 2, 3]\n\
+             \x20 let i = 1\n\
+             \x20 let r = &mut xs[i]\n\
+             \x20 *r := 9\n\
+             \x20 println(xs[1])\n\
+             \x20 let text = \"abc\"\n\
+             \x20 let c = &text[1]\n\
+             \x20 println(*c)\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "9\nb\n");
+    }
+
+    #[test]
+    fn runs_linear_consumed_before_break() {
+        let output = run_src(
+            "linear type Ticket = %{ id: u64 }\n\
+             fn consume(ticket: Ticket) -> u64 { match ticket { %{id} => id } }\n\
+             fn main() {\n\
+             \x20 let t: Ticket = %{id: 7u64}\n\
+             \x20 while true {\n\
+             \x20   println(consume(t))\n\
+             \x20   break\n\
+             \x20 }\n\
+             \x20 }",
+        )
+        .unwrap();
+        assert_eq!(output, "7\n");
+    }
+
+    #[test]
     fn runs_lambda_nll() {
         let output = run_src(
             "fn main() {\n\
@@ -2840,8 +2966,8 @@ mod tests {
     }
 
     #[test]
-    fn runs_file_insert_at_cursor() {
-        let path = format!("/tmp/pl_insert_{}.txt", std::process::id());
+    fn runs_file_write_at_cursor() {
+        let path = format!("/tmp/pl_overwrite_{}.txt", std::process::id());
         let source = format!(
             "fn main() {{\n\
              \x20 let file = create(\"{path}\")\n\
@@ -2855,7 +2981,33 @@ mod tests {
              }}"
         );
         let output = run_src(&source).unwrap();
-        assert_eq!(output, "aXbc\n");
+        assert_eq!(output, "aXc\n");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn runs_file_append_and_truncate() {
+        let path = format!("/tmp/pl_append_{}.txt", std::process::id());
+        let source = format!(
+            "fn main() {{\n\
+             \x20 let file = create(\"{path}\")\n\
+             \x20 write(&mut file, \"head\")\n\
+             \x20 seek(&mut file, 0)\n\
+             \x20 append(&mut file, \"-tail\")\n\
+             \x20 close(file)\n\
+             \x20 let readback = open(\"{path}\")\n\
+             \x20 println(read(&readback))\n\
+             \x20 close(readback)\n\
+             \x20 let file = open(\"{path}\")\n\
+             \x20 truncate(&mut file)\n\
+             \x20 close(file)\n\
+             \x20 let readback = open(\"{path}\")\n\
+             \x20 println(len(read(&readback)))\n\
+             \x20 close(readback)\n\
+             }}"
+        );
+        let output = run_src(&source).unwrap();
+        assert_eq!(output, "head-tail\n0\n");
         let _ = fs::remove_file(path);
     }
 

@@ -4,14 +4,16 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M3g. Работает лексер, AST, парсер, tree-walking интерпретатор
-и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
-ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
-числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
-открытые записи и проверка исчерпывающности. Move-семантика,
-`&T`/`&mut T`/`*`, linear ADT/записи, мерж веток, возврат ссылок,
-NLL в циклах/копиях/лямбдах, вложенный borrow splitting по полям
-и индексам, file streaming и запись в позицию. 127 тестов;
+**Статус:** M3 завершён. Работает лексер, AST, парсер, tree-walking
+интерпретатор и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`,
+`for`/`while`, ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды,
+секции, числовые суффиксы, generic-функции, пользовательские
+`trait`/`impl`, открытые записи и проверка исчерпывающности.
+Move-семантика, `&T`/`&mut T`/`*`, linear ADT/записи, мерж веток,
+возврат ссылок, NLL в циклах/копиях/лямбдах, вложенный borrow splitting
+по полям и индексам (включая динамические), строковые срезы только для
+чтения, проверка утечек linear на `return`, file streaming,
+запись в текущую позицию, `append` и `truncate`. 143 теста;
 `clippy -D warnings` чист. Логика, кодогенерация и линкер — в следующих
 milestone'ах.
 
@@ -85,7 +87,7 @@ pl check examples/file_stream.pl
 pl check examples/borrow_nested.pl
 # main: () -> ()
 
-pl check examples/file_insert.pl
+pl check examples/file_write_modes.pl
 # main: () -> ()
 ```
 
@@ -93,19 +95,24 @@ pl check examples/file_insert.pl
 `pl run` выполняет программу в интерпретаторе; аргументы после пути
 попадают в `main(args: [Str])`.
 
-## Ограничения M3g
+## Ограничения M3
 
 - Пайплайны типизируются value-threaded, полные row-полиморфные
   стек-эффекты — M2e/M4.
-- NLL покрывает прямые ссылки, копии, циклы и сохранённые лямбды;
-  экзотические control-flow и утекающие замыкания консервативны.
-- Borrow splitting: вложенные поля и литеральные индексы; динамические
-  индексы и строки пока нет.
-- Move-состояние мержится по `if`/`match`; в циклах линейное потребление
-  отклоняется.
+- NLL покрывает прямые ссылки, копии, циклы, `if`/`match` и сохранённые
+  лямбды; сложный control-flow консервативен, замыкания с ссылками
+  нельзя вернуть из функции.
+- Borrow splitting: вложенные поля и индексы; динамический индекс
+  конфликтует с любым другим заимствованием того же корня.
+- Строки индексируются по байтам с проверкой границы UTF-8; `&mut`
+  на индекс строки запрещён.
+- Move-состояние мержится по `if`/`match`; linear можно потребить
+  в `while true { ...; break }`, обычные циклы консервативны.
+- `return` проверяет, что linear-значения в области видимости потреблены.
 - Generic-параметры `T` считаются Copy.
 - Linear-запись должна быть аннотирована: `let t: Ticket = %{...}`.
-- `write` вставляет в текущую позицию; режимы truncate/overwrite не заданы.
+- `write` пишет в текущую позицию; `append` и `truncate` задают режим;
+  `seek` за конец файла отклоняется.
 - `sum`, `abs`, `int`, `float` не перегружены для всех числовых типов.
 
 ## Структура
@@ -115,7 +122,7 @@ crates/
   pl-lexer/    # токены, spans, лексер
   pl-ast/      # AST
   pl-parser/   # рекурсивный спуск, диагностики
-  pl-types/    # M2–M3a: HM, ADT, traits, records, move/linear/borrow
+  pl-types/    # M2–M3h: HM, ADT, traits, records, move/linear/borrow/NLL
   pl-interp/   # M1 tree-walking интерпретатор
   pl-cli/      # CLI: lex / parse / check / run
 docs/
@@ -141,7 +148,7 @@ examples/
   file_api.pl
   file_write.pl
   file_stream.pl
-  file_insert.pl
+  file_write_modes.pl
   borrow_split.pl
   borrow_nested.pl
   nll.pl
@@ -165,7 +172,7 @@ crates/pl-parser/tests/
 - [x] M3e: NLL для сохранённых ссылок, File write.
 - [x] M3f: borrow splitting по полям, file streaming.
 - [x] M3g: NLL в циклах/копиях/лямбдах, вложенный splitting, write в позицию.
+- [x] M3h: динамические индексы/строки, linear-циклы и `return`, append/truncate.
 - [ ] M4: Cranelift, stack IR, ELF-линкер, первый нативный бинарник.
-- [ ] M4: Cranelift + собственный ELF-линкер.
 - [ ] M5: логика с cut и табилизацией.
 - [ ] M6: async + multicore work-stealing.

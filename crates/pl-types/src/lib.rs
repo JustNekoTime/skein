@@ -406,6 +406,7 @@ struct Checker {
     next_borrow_id: u64,
     last_borrow_id: Option<u64>,
     current_stmt_index: usize,
+    direct_lambda: bool,
 }
 
 impl Checker {
@@ -435,6 +436,7 @@ impl Checker {
             next_borrow_id: 1,
             last_borrow_id: None,
             current_stmt_index: 0,
+            direct_lambda: false,
         }
     }
 
@@ -1227,6 +1229,29 @@ impl Checker {
                 Box::new(Type::Unit),
             )
         });
+        self.install_poly("truncate", 0, |_, _| {
+            Type::Function(
+                vec![Type::Ref {
+                    mutable: true,
+                    lifetime: None,
+                    inner: Box::new(Type::Adt("File".into(), Vec::new())),
+                }],
+                Box::new(Type::Unit),
+            )
+        });
+        self.install_poly("append", 0, |_, _| {
+            Type::Function(
+                vec![
+                    Type::Ref {
+                        mutable: true,
+                        lifetime: None,
+                        inner: Box::new(Type::Adt("File".into(), Vec::new())),
+                    },
+                    Type::Str,
+                ],
+                Box::new(Type::Unit),
+            )
+        });
         self.install_poly("close", 0, |_, _| {
             Type::Function(
                 vec![Type::Adt("File".into(), Vec::new())],
@@ -1771,24 +1796,44 @@ impl Checker {
     }
 
     fn extend_lambda_captures(&mut self, body: &Expr, lambda_release: usize) {
+        let current_scope = self.owners.len().saturating_sub(1);
         let mut captured = Vec::new();
-        for scope in &self.owners {
+        for (scope_index, scope) in self.owners.iter().enumerate() {
             for (name, owner) in scope {
                 if owner.borrow_token.is_some() && count_uses_expr(body, name, false).0 > 0 {
-                    captured.push(name.clone());
+                    captured.push((name.clone(), scope_index == current_scope));
                 }
             }
         }
 
-        for name in captured {
+        for (name, same_scope) in captured {
+            let target = if same_scope {
+                lambda_release
+            } else {
+                usize::MAX
+            };
             if let Some(owner) = self.find_owner_mut(&name) {
                 owner.release_at = Some(
                     owner
                         .release_at
-                        .map_or(lambda_release, |current| current.max(lambda_release)),
+                        .map_or(target, |current| current.max(target)),
                 );
             }
         }
+    }
+
+    fn ensure_no_live_linear(&self, span: Span) -> Result<(), TypeError> {
+        for scope in &self.owners {
+            for (name, owner) in scope {
+                if owner.linear && owner.state != OwnerState::Moved {
+                    return Err(TypeError::new(
+                        format!("linear-значение `{name}` не потреблено перед return"),
+                        span,
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn release_due_in_scope(&mut self, scope_index: usize, stmt_index: usize) {
@@ -1952,7 +1997,14 @@ impl Checker {
     fn is_linear_type(&self, ty: &Type) -> bool {
         match self.resolve(ty) {
             Type::Linear { .. } => true,
-            Type::Adt(name, _) => self.linear_types.contains(&name),
+            Type::Adt(name, args) => {
+                self.linear_types.contains(&name) || args.iter().any(|arg| self.is_linear_type(arg))
+            }
+            Type::List(inner) => self.is_linear_type(&inner),
+            Type::Tuple(items) => items.iter().any(|item| self.is_linear_type(item)),
+            Type::Record { fields, .. } => {
+                fields.iter().any(|(_, field)| self.is_linear_type(field))
+            }
             _ => false,
         }
     }
@@ -2091,6 +2143,17 @@ impl Checker {
             ));
         };
         let inner = self.infer_place_type(expr)?;
+
+        let root_is_str = self
+            .find_owner(&root)
+            .map(|owner| matches!(self.resolve(&owner.ty), Type::Str))
+            .unwrap_or(false);
+        if mutable && !path.is_empty() && root_is_str {
+            return Err(TypeError::new(
+                "нельзя взять `&mut` на индекс строки: UTF-8",
+                span,
+            ));
+        }
 
         let Some(owner) = self.find_owner_mut(&root) else {
             return Err(TypeError::new(
@@ -2749,7 +2812,11 @@ impl Checker {
                     .last()
                     .map(|borrows| borrows.len())
                     .unwrap_or(0);
-                let inferred = self.infer_expr(value)?;
+                let saved_direct = self.direct_lambda;
+                self.direct_lambda = matches!(value, Expr::Lambda { .. });
+                let inferred = self.infer_expr(value);
+                self.direct_lambda = saved_direct;
+                let inferred = inferred?;
                 if contains_ref(&self.resolve(&inferred)) {
                     if let Some(borrows) = self.borrows.last_mut() {
                         for borrow in borrows.iter_mut().skip(borrow_start) {
@@ -2774,6 +2841,11 @@ impl Checker {
                     _ => None,
                 };
 
+                let last_use = last_use_stmt_index(&self.current_block_tail, &name.name);
+                let release_at = last_use
+                    .map(|index| self.current_stmt_index + 1 + index)
+                    .unwrap_or(self.current_stmt_index);
+
                 if let Some(token) = token {
                     for scope in self.borrows.iter_mut().rev() {
                         if let Some(borrow) = scope.iter_mut().find(|borrow| borrow.id == token) {
@@ -2782,10 +2854,6 @@ impl Checker {
                         }
                     }
 
-                    let last_use = last_use_stmt_index(&self.current_block_tail, &name.name);
-                    let release_at = last_use
-                        .map(|index| self.current_stmt_index + 1 + index)
-                        .unwrap_or(self.current_stmt_index);
                     if let Some(owner) = self.find_owner_mut(&name.name) {
                         owner.borrow_token = Some(token);
                         owner.release_at = Some(release_at);
@@ -2793,12 +2861,7 @@ impl Checker {
                 }
 
                 if let Expr::Lambda { body, .. } = value {
-                    if let Some(release_at) = self
-                        .find_owner(&name.name)
-                        .and_then(|owner| owner.release_at)
-                    {
-                        self.extend_lambda_captures(body, release_at);
-                    }
+                    self.extend_lambda_captures(body, release_at);
                 }
 
                 Ok(Type::Unit)
@@ -2906,6 +2969,7 @@ impl Checker {
                     self.ensure_ref_return(expr, *span)?;
                 }
                 self.unify_or(&value_ty, &ret, *span)?;
+                self.ensure_no_live_linear(*span)?;
                 Ok(Type::Never)
             }
             Stmt::Break { .. } | Stmt::Continue { .. } => Ok(Type::Never),
@@ -2916,7 +2980,15 @@ impl Checker {
                 let before = self.snapshot_owners();
                 let body_result = self.infer_block(body);
                 let after = self.snapshot_owners();
-                let merged = self.merge_owner_snapshots(&before, &before, &after, *span)?;
+                // `while true { ...; break }` исполняется не более одного раза,
+                // поэтому состояние после тела можно взять как выходное.
+                let single_pass = matches!(cond, Expr::Bool { value: true, .. })
+                    && block_exits_after_single_pass(body);
+                let merged = if single_pass {
+                    after
+                } else {
+                    self.merge_owner_snapshots(&before, &before, &after, *span)?
+                };
                 self.restore_owners(merged);
                 body_result?;
                 Ok(Type::Unit)
@@ -3054,6 +3126,7 @@ impl Checker {
                 self.index_type(&base_ty, index, *span)
             }
             Expr::Lambda { params, body, .. } => {
+                let direct = std::mem::replace(&mut self.direct_lambda, false);
                 self.push_scope();
                 let mut param_types = Vec::new();
                 for param in params {
@@ -3063,6 +3136,10 @@ impl Checker {
                 }
                 let body_ty = self.infer_expr(body);
                 let exit = self.pop_scope();
+                self.direct_lambda = direct;
+                if !direct {
+                    self.extend_lambda_captures(body, usize::MAX);
+                }
                 let body_ty = body_ty?;
                 exit?;
                 Ok(Type::Function(param_types, Box::new(body_ty)))
@@ -3818,19 +3895,33 @@ fn borrow_place(expr: &Expr) -> Option<(String, Vec<String>)> {
             Some((root, path))
         }
         Expr::Index { base, index, .. } => {
-            let Expr::Int { value, .. } = index.as_ref() else {
-                return None;
+            let component = if let Expr::Int { value, .. } = index.as_ref() {
+                format!("[{value}]")
+            } else {
+                "[?]".to_string()
             };
             let (root, mut path) = borrow_place(base)?;
-            path.push(format!("[{value}]"));
+            path.push(component);
             Some((root, path))
         }
         _ => None,
     }
 }
 
+fn path_component_matches(a: &str, b: &str) -> bool {
+    a == b || a == "[?]" || b == "[?]"
+}
+
+fn path_is_prefix(prefix: &[String], path: &[String]) -> bool {
+    prefix.len() <= path.len()
+        && prefix
+            .iter()
+            .zip(path.iter())
+            .all(|(a, b)| path_component_matches(a, b))
+}
+
 fn paths_conflict(a: &[String], b: &[String]) -> bool {
-    a.starts_with(b) || b.starts_with(a)
+    path_is_prefix(a, b) || path_is_prefix(b, a)
 }
 
 fn last_use_stmt_index(stmts: &[Stmt], name: &str) -> Option<usize> {
@@ -3841,6 +3932,73 @@ fn last_use_stmt_index(stmts: &[Stmt], name: &str) -> Option<usize> {
         }
     }
     last
+}
+
+fn expr_has_loop_escape(expr: &Expr) -> bool {
+    match expr {
+        Expr::Block(block) => block.stmts.iter().any(stmt_has_loop_escape),
+        Expr::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            then_block.stmts.iter().any(stmt_has_loop_escape)
+                || else_branch.as_deref().is_some_and(expr_has_loop_escape)
+        }
+        Expr::Match { arms, .. } => arms.iter().any(|arm| expr_has_loop_escape(&arm.body)),
+        Expr::List { items, .. } | Expr::Tuple { items, .. } => {
+            items.iter().any(expr_has_loop_escape)
+        }
+        Expr::Record { fields, .. } => fields.iter().any(|(_, value)| expr_has_loop_escape(value)),
+        Expr::Unary { expr, .. }
+        | Expr::Question { expr, .. }
+        | Expr::Ref { expr, .. }
+        | Expr::Await { expr, .. } => expr_has_loop_escape(expr),
+        Expr::Binary { lhs, rhs, .. } => expr_has_loop_escape(lhs) || expr_has_loop_escape(rhs),
+        Expr::Pipeline { stages, .. } => stages.iter().any(expr_has_loop_escape),
+        Expr::Call { callee, args, .. } => {
+            expr_has_loop_escape(callee) || args.iter().any(expr_has_loop_escape)
+        }
+        Expr::Field { base, .. } => expr_has_loop_escape(base),
+        Expr::Index { base, index, .. } => {
+            expr_has_loop_escape(base) || expr_has_loop_escape(index)
+        }
+        Expr::SectionLeft { lhs, .. } => expr_has_loop_escape(lhs),
+        Expr::SectionRight { rhs, .. } => expr_has_loop_escape(rhs),
+        Expr::Spawn { block, .. } => block.stmts.iter().any(stmt_has_loop_escape),
+        Expr::Ident(_)
+        | Expr::Path { .. }
+        | Expr::Lambda { .. }
+        | Expr::Quote { .. }
+        | Expr::Int { .. }
+        | Expr::Float { .. }
+        | Expr::Bool { .. }
+        | Expr::Str { .. }
+        | Expr::Char { .. }
+        | Expr::Bytes { .. }
+        | Expr::Unit { .. } => false,
+    }
+}
+
+fn stmt_has_loop_escape(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Break { .. } | Stmt::Continue { .. } => true,
+        Stmt::Let { value, .. } => expr_has_loop_escape(value),
+        Stmt::Assign { target, value, .. } => {
+            expr_has_loop_escape(target) || expr_has_loop_escape(value)
+        }
+        Stmt::Expr(expr) => expr_has_loop_escape(expr),
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has_loop_escape),
+        Stmt::While { cond, .. } => expr_has_loop_escape(cond),
+        Stmt::For { iterable, .. } => expr_has_loop_escape(iterable),
+    }
+}
+
+fn block_exits_after_single_pass(block: &Block) -> bool {
+    let Some((last, rest)) = block.stmts.split_last() else {
+        return false;
+    };
+    matches!(last, Stmt::Break { .. }) && !rest.iter().any(stmt_has_loop_escape)
 }
 
 fn count_uses_stmt(stmt: &Stmt, name: &str, in_loop: bool) -> (usize, bool) {
@@ -4763,16 +4921,201 @@ mod tests {
     }
 
     #[test]
-    fn checks_file_insert_at_cursor() {
+    fn rejects_mutation_before_lambda_last_use() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let r = &x\n\
+             \x20 let f = (n -> *r + n)\n\
+             \x20 x := 2\n\
+             \x20 println(f(1))\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("заимствовано"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_file_write_at_cursor() {
         expect_ok(
             "fn main() {\n\
              \x20 let file = create(\"x\")\n\
              \x20 write(&mut file, \"abc\")\n\
              \x20 seek(&mut file, 1)\n\
              \x20 write(&mut file, \"X\")\n\
+             \x20 append(&mut file, \"!\")\n\
+             \x20 truncate(&mut file)\n\
              \x20 close(file)\n\
              \x20 }",
         );
+    }
+
+    #[test]
+    fn checks_nll_borrow_in_if_branch() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let r = &x\n\
+             \x20 if true { println(*r) }\n\
+             \x20 x := 2\n\
+             \x20 println(x)\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn checks_nll_ref_copy_used_in_loop() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let a = &x\n\
+             \x20 let b = a\n\
+             \x20 for i in [1, 2] { println(*b + i) }\n\
+             \x20 x := 2\n\
+             \x20 println(x)\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn checks_dynamic_index_borrow() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let mut xs = [1, 2, 3]\n\
+             \x20 let i = 1\n\
+             \x20 let r = &mut xs[i]\n\
+             \x20 *r := 9\n\
+             \x20 println(xs[1])\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_dynamic_index_aliasing() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut xs = [1, 2, 3]\n\
+             \x20 let i = 1\n\
+             \x20 let a = &mut xs[i]\n\
+             \x20 let b = &mut xs[i]\n\
+             \x20 println(*a + *b)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("заимствовано"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_string_index_reference() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let text = \"abc\"\n\
+             \x20 let c = &text[1]\n\
+             \x20 println(*c)\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_mutable_string_index_reference() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut text = \"abc\"\n\
+             \x20 let c = &mut text[1]\n\
+             \x20 println(*c)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("UTF-8"), "{error:?}");
+    }
+
+    #[test]
+    fn checks_linear_consumed_before_break() {
+        expect_ok(
+            "linear type Ticket = %{ id: u64 }\n\
+             fn consume(ticket: Ticket) -> u64 { match ticket { %{id} => id } }\n\
+             fn main() {\n\
+             \x20 let t: Ticket = %{id: 1u64}\n\
+             \x20 while true {\n\
+             \x20   println(consume(t))\n\
+             \x20   break\n\
+             \x20 }\n\
+             \x20 }",
+        );
+    }
+
+    #[test]
+    fn rejects_linear_consumed_in_conditional_loop() {
+        let error = check_src(
+            "linear type Ticket = %{ id: u64 }\n\
+             fn consume(ticket: Ticket) -> u64 { match ticket { %{id} => id } }\n\
+             fn main() {\n\
+             \x20 let t: Ticket = %{id: 1u64}\n\
+             \x20 let flag = true\n\
+             \x20 while flag {\n\
+             \x20   println(consume(t))\n\
+             \x20   break\n\
+             \x20 }\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("не во всех ветках"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_linear_leak_before_return() {
+        let error = check_src(
+            "linear type Ticket = %{ id: u64 }\n\
+             fn leak(flag: Bool) -> u64 {\n\
+             \x20 let t: Ticket = %{id: 1u64}\n\
+             \x20 if flag { return 0u64 }\n\
+             \x20 match t { %{id} => id }\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("перед return"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_stored_closure_keeping_reference() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let r = &x\n\
+             \x20 let box = %{f: (n -> *r + n)}\n\
+             \x20 println(box.f(1))\n\
+             \x20 x := 2\n\
+             \x20 println(x)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("заимствовано"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_escaping_closure_with_reference() {
+        let error = check_src(
+            "fn make() {\n\
+             \x20 let x = 1\n\
+             \x20 let r = &x\n\
+             \x20 return (n -> *r + n)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("замыкание"), "{error:?}");
+    }
+
+    #[test]
+    fn rejects_double_close() {
+        let error = check_src(
+            "fn main() {\n\
+             \x20 let file = create(\"x\")\n\
+             \x20 close(file)\n\
+             \x20 close(file)\n\
+             \x20 }",
+        )
+        .unwrap_err();
+        assert!(error.message.contains("перемещено"), "{error:?}");
     }
 
     #[test]
