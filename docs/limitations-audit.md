@@ -36,15 +36,15 @@
 - **Линейность:** аффинные типы, `Task` линеен, generic `T` считается Copy.
 - **Native subset:** Drop освобождает per-process heap; shared-get/read/
   recv копируют в heap, set/write/recv/update освобождают старое
-  arena-значение; handle-блоки освобождаются, если handle не ушёл из
-  функции; handle, переданный в пользовательскую функцию, получает
-  refcount-клон и освобождается на выходе; возвращаемый handle
-  клонируется, если взят из агрегата/контейнера; ушедшие в
-  агрегат/задачу handle живут до конца процесса; элементы, попавшие в результат
-  list-builtins, и временные значения read-only builtins не
-  освобождаются повторно; native TCP использует `epoll_wait` с 5 ms
-  timeout и per-task cancel-флаг; `cancel` даёт 20 ms на кооперативный
-  выход, затем SIGTERM; fs-вызовы не прерываются.
+  arena-значение; handle в агрегатах/контейнерах/`spawn` клонируются
+  с refcount, getters копируют в heap, set/write/recv/update
+  освобождают старое значение; list-builtins освобождают/клонируют
+  элементы, `ListConcat`/`StrConcat` освобождают временные
+  контейнеры/строки; boxed-локали функций с refs освобождаются.
+  Native TCP использует `epoll_wait` с 5 ms timeout и per-task
+  cancel-флаг; `cancel` даёт 20 ms на кооперативный выход, затем
+  SIGTERM; fs-вызовы не прерываются. Пользовательские `&temp`
+  Ref-боксы и borrowed-source pipelines пока могут утекать.
 - **TCP:** блокирующий API; native использует epoll-wait и per-task
   cancel-флаг, fs-вызовы не прерываются.
 - **Allocator:** per-process 16 MiB heap с first-fit free-list, top-rewind
@@ -57,7 +57,7 @@
 
 ## M10 — прогресс
 
-M10a–f.38 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.39 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -75,10 +75,10 @@ M10a–f.38 закрыты (см. [m10-log.md](m10-log.md)):
   nested/recursive generic ADTs/functions, traits, modules, open records,
   stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/
   borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/
-  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns.
+  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership.
 
-M10f закрыт. Остаточные ограничения: handle в агрегатах/`spawn`,
-временные значения read-only builtins и copy-retaining элементы.
+M10f закрыт. Остаточные ограничения: пользовательские `&temp`
+Ref-боксы, borrowed-source pipelines и fs-отмена.
 
 ## Итог
 

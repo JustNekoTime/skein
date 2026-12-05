@@ -1812,6 +1812,33 @@ fn compile_function(
                     .declare_func_in_func(compiled.handle_clone_id, builder.func);
                 builder.ins().call(callee, &[handle, offset]);
             }
+            Inst::HandleWrap {
+                dst,
+                block,
+                adt,
+                arena,
+            } => {
+                let block = builder.use_var(variables[block.0 as usize]);
+                let layout = compiled
+                    .adts
+                    .get(adt.0 as usize)
+                    .ok_or_else(|| CodegenError::new("неизвестный layout ADT"))?;
+                let size = builder
+                    .ins()
+                    .iconst(cl::I64, (8 + i64::from(layout.max_fields) * 8).max(8));
+                let alloc = if *arena {
+                    compiled.arena_alloc_id
+                } else {
+                    compiled.alloc_id
+                };
+                let alloc = compiled.module.declare_func_in_func(alloc, builder.func);
+                let call = builder.ins().call(alloc, &[size]);
+                let ptr = builder.inst_results(call)[0];
+                let tag = builder.ins().iconst(cl::I64, 0);
+                builder.ins().store(MemFlags::new(), tag, ptr, 0);
+                builder.ins().store(MemFlags::new(), block, ptr, 8);
+                builder.def_var(variables[dst.0 as usize], ptr);
+            }
             Inst::HandleUnref { dst, handle, kind } => {
                 let handle = builder.use_var(variables[handle.0 as usize]);
                 let offset = builder.ins().iconst(cl::I64, handle_ref_offset(*kind));
@@ -5925,6 +5952,15 @@ mod tests {
              \x20 }\n\
              \x20 println(\"done\")\n\
              }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 500000 {\n\
+             \x20   let s = trim(&(\"  ab  \"))\n\
+             \x20   let n = len(s)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
             "fn make(n: Int) -> Shared[[Int]] { shared([n]) }\n\
              fn identity(s: Shared[[Int]]) -> Shared[[Int]] { s }\n\
              fn main() {\n\
@@ -5936,6 +5972,119 @@ mod tests {
              \x20   let b = identity(a)\n\
              \x20   let ys = shared_get(b)\n\
              \x20   let m = len(ys)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+        ];
+        exercise(&programs, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(&programs, Target::Aarch64);
+        }
+    }
+
+    #[test]
+    fn runs_native_full_handle_ownership() {
+        fn exercise(programs: &[&str], target: Target) {
+            for source in programs {
+                let elf = compile_src_with(source, target);
+                let output = run_elf(&elf);
+                assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+                assert_eq!(output.status.code(), Some(0));
+            }
+        }
+
+        let programs = [
+            "type Box = Wrap(Shared[[Int]]) | Nil\n\
+             fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 300000 {\n\
+             \x20   let s: Shared[[Int]] = shared([i])\n\
+             \x20   let r = %{h: s}\n\
+             \x20   let b = Wrap(s)\n\
+             \x20   let o = Some(s)\n\
+             \x20   let v1 = shared_get(r.h)\n\
+             \x20   let n1 = len(v1)\n\
+             \x20   match b { Wrap(x) => { let v2 = shared_get(x); let n2 = len(v2) }, Nil => {} }\n\
+             \x20   match o { Some(x) => { let v3 = shared_get(x); let n3 = len(v3) }, None => {} }\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 300000 {\n\
+             \x20   let inner: Shared[[Int]] = shared([i])\n\
+             \x20   let outer: Shared[Shared[[Int]]] = shared(inner)\n\
+             \x20   let got = shared_get(outer)\n\
+             \x20   let v = shared_get(got)\n\
+             \x20   let n1 = len(v)\n\
+             \x20   let m: Mutex[Shared[[Int]]] = mutex(inner)\n\
+             \x20   mutex_set(m, inner)\n\
+             \x20   let got2 = mutex_get(m)\n\
+             \x20   let v2 = shared_get(got2)\n\
+             \x20   let n2 = len(v2)\n\
+             \x20   let ch: Chan[Shared[[Int]]] = chan()\n\
+             \x20   send(ch, inner)\n\
+             \x20   let got3 = recv(ch)\n\
+             \x20   let v3 = shared_get(got3)\n\
+             \x20   let n3 = len(v3)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 300000 {\n\
+             \x20   let s: Shared[[Int]] = shared([i])\n\
+             \x20   let xs = [s]\n\
+             \x20   let mapped = xs | map (h -> h)\n\
+             \x20   let n1 = len(mapped)\n\
+             \x20   let recs = [%{keep: i % 2 == 0, h: s}]\n\
+             \x20   let kept = recs | where (r -> r.keep)\n\
+             \x20   let n2 = len(kept)\n\
+             \x20   let a = take([s, s], 1)\n\
+             \x20   let n3 = len(a)\n\
+             \x20   let b = drop([s, s], 1)\n\
+             \x20   let n4 = len(b)\n\
+             \x20   let h = head([s, s])\n\
+             \x20   let v = shared_get(h)\n\
+             \x20   let n5 = len(v)\n\
+             \x20   let l = last([s, s])\n\
+             \x20   let v2 = shared_get(l)\n\
+             \x20   let n6 = len(v2)\n\
+             \x20   let p = push([s], s)\n\
+             \x20   let n7 = len(p)\n\
+             \x20   let rev = reverse([s])\n\
+             \x20   let n8 = len(rev)\n\
+             \x20   [s] | each (h -> assert(true))\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 400000 {\n\
+             \x20   let s: Shared[[Int]] = shared([i])\n\
+             \x20   let n = len(shared_get(s))\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 100 {\n\
+             \x20   let xs = range(0, 100000)\n\
+             \x20   let s: Shared[[Int]] = shared(xs)\n\
+             \x20   let t = spawn {\n\
+             \x20     let v = shared_get(s)\n\
+             \x20     len(v)\n\
+             \x20   }\n\
+             \x20   let n = await t\n\
              \x20   i := i + 1\n\
              \x20 }\n\
              \x20 println(\"done\")\n\

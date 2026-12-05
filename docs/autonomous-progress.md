@@ -5,6 +5,27 @@
 
 ## 2026-12-05
 
+### 19:18–21:51 — full native ownership
+- Handles: `HandleWrap` с arena-обёртками, `deep_copy`/`deep_free`
+  клонируют/освобождают refcount; пользовательские списки/записи/ADT
+  клонируют handle-поля, контейнеры хранят arena-обёртки, getters
+  клонируют в heap, `recv` передаёт владение.
+- Spawn: все owned-memory captures deep-copy'ятся в child heap,
+  очищаются на выходе; состояние parent восстанавливается после
+  lowering child; task slots переиспользуются через free-list.
+- Match: per-arm shallow-free контейнера, если источник не был
+  «заclaim'лен» pattern-биндингом; field/index больше не перемещают
+  базу; исправлены рекурсивные ADT (`sum`, calculator).
+- List builtins: `map`/`where`/`take`/`drop`/`head`/`last`/`push`/
+  `each`/`fold`/`sum`/`join` освобождают/клонируют элементы;
+  `ListConcat`/`StrConcat` освобождают временные контейнеры/строки.
+- Boxed locals (функции с refs) получили Drop: unbox → deep_free →
+  free box, с `moved_boxed`; `&`-аргументы больше не боксятся зря,
+  временные `&temp` освобождаются после statement/итерации.
+- Дало: 278 тестов, clippy чист, все примеры native x86-64/ARM64.
+- Осталось: Ref-боксы пользовательских `&temp`, fs-отмена и
+  borrowed-source edge cases в pipeline.
+
 ### 19:14–19:18 — refcount возвращаемых handle
 - `Return` для handle: если значение escape-илось (взято из агрегата/
   контейнера), возвращается refcount-клон обёртки; иначе владение

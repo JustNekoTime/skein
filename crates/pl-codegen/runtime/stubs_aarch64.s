@@ -113,6 +113,10 @@ _start:
 .arena_fail_a:
     str xzr, [x9]
 .arena_ready_a:
+    movz x9, #0x0100, lsl #16
+    movk x9, #0x80f0
+    movn x10, #0
+    str x10, [x9]
     ldr x0, [sp]
     add x1, sp, #8
     bl __pl_entry
@@ -3585,18 +3589,33 @@ pl_spawn_begin:
     b.lt .spawn_err_a
     mov x19, x0
     movz x9, #0x0100, lsl #16
-    movz x10, #0x80d0
-    add x9, x9, x10
+    movk x9, #0x80f0
+    ldr x10, [x9]
+    cmn x10, #1
+    b.ne .spawn_slot_free_a
+    movz x9, #0x0100, lsl #16
+    movz x11, #0x80d0
+    add x9, x9, x11
     ldr x10, [x9]
     cmp x10, #256
     b.hs .spawn_err_a
+    add x11, x10, #1
+    str x11, [x9]
+    b .spawn_slot_index_a
+.spawn_slot_free_a:
+    movz x11, #0x0100, lsl #16
+    movz x12, #0xc100
+    add x11, x11, x12
+    lsl x12, x10, #5
+    add x12, x11, x12
+    ldr x13, [x12]
+    str x13, [x9]
+.spawn_slot_index_a:
     lsl x11, x10, #5
     movz x12, #0x0100, lsl #16
     movz x13, #0xc100
     add x12, x12, x13
     add x20, x12, x11
-    add x10, x10, #1
-    str x10, [x9]
     ldr x11, [sp, #32]
     str x11, [x20, #16]
     str x19, [x20]
@@ -3828,7 +3847,9 @@ pl_task_cancel:
 pl_task_release:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    ldr x9, [x0, #16]
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+    ldr x9, [x19, #16]
     cbz x9, .task_release_done_a
     movz x8, #0x0100, lsl #16
     movz x10, #0x80c0
@@ -3845,11 +3866,22 @@ pl_task_release:
     stlxr w12, x9, [x8]
     cbnz w12, .task_release_retry_a
 .task_release_done_a:
-    ldr x0, [x0, #24]
-    cbz x0, .task_release_ret_a
+    ldr x0, [x19, #24]
+    cbz x0, .task_release_slot_a
     mov x1, #16
     bl .Larena_free_a
-.task_release_ret_a:
+.task_release_slot_a:
+    movz x9, #0x0100, lsl #16
+    movz x10, #0xc100
+    add x9, x9, x10
+    sub x10, x19, x9
+    lsr x10, x10, #5
+    movz x9, #0x0100, lsl #16
+    movk x9, #0x80f0
+    ldr x11, [x9]
+    str x11, [x19]
+    str x10, [x9]
+    ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 

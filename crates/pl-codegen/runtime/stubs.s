@@ -17,6 +17,7 @@
 .set ARENA_OFFSET, 0x010080c8
 .set TASK_CUR, 0x010080d0
 .set TASK_SELF, 0x010080e8
+.set TASK_FREE, 0x010080f0
 .set HEAP_FREE, 0x010080d8
 .set HEAP_BASE, 0x010080e0
 .set TASK_SLOTS, 0x0100c100
@@ -113,6 +114,7 @@ _start:
 .arena_fail:
     mov qword ptr [ARENA_BASE], 0
 .arena_ready:
+    mov qword ptr [TASK_FREE], -1
     mov rdi, [rsp]       # argc
     lea rsi, [rsp+8]     # argv
     call __pl_entry
@@ -3340,6 +3342,16 @@ pl_spawn_begin:
     test rax, rax
     js .spawn_err
     mov [rsp+16], rax
+    mov rcx, qword ptr [TASK_FREE]
+    cmp rcx, -1
+    je .spawn_slot_bump
+    mov rax, rcx
+    shl rax, 5
+    add rax, TASK_SLOTS
+    mov rdx, [rax]
+    mov qword ptr [TASK_FREE], rdx
+    jmp .spawn_slot_have
+.spawn_slot_bump:
     mov rcx, qword ptr [TASK_CUR]
     cmp rcx, TASK_MAX
     jae .spawn_err
@@ -3348,6 +3360,7 @@ pl_spawn_begin:
     add rax, TASK_SLOTS
     inc rcx
     mov qword ptr [TASK_CUR], rcx
+.spawn_slot_have:
     mov [rsp+24], rax
     mov rcx, [rsp+32]
     mov [rax+16], rcx
@@ -3578,6 +3591,8 @@ pl_task_cancel:
 .p2align 4
 .global pl_task_release
 pl_task_release:
+    sub rsp, 16
+    mov [rsp], rdi
     mov r9, [rdi+16]
     test r9, r9
     jz .task_release_done
@@ -3590,12 +3605,21 @@ pl_task_release:
     lock cmpxchg [r8+8], r9
     jne .task_release_retry
 .task_release_done:
+    mov rdi, [rsp]
     mov rdi, [rdi+24]
     test rdi, rdi
-    jz .task_release_ret
+    jz .task_release_slot
     mov esi, 16
     call .Larena_free
-.task_release_ret:
+.task_release_slot:
+    mov rdi, [rsp]
+    mov rax, rdi
+    sub rax, TASK_SLOTS
+    shr rax, 5
+    mov rcx, qword ptr [TASK_FREE]
+    mov [rdi], rcx
+    mov qword ptr [TASK_FREE], rax
+    add rsp, 16
     ret
 
 # pl_heap_clone_str(Str*) -> Str* в per-process heap.

@@ -33,6 +33,21 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **19:18–21:51 — full native ownership.** handle-обёртки вынесены в
+  arena (`HandleWrap`), `deep_copy`/`deep_free` клонируют/освобождают
+  refcount; пользовательские агрегаты клонируют handle-поля,
+  контейнеры хранят arena-обёртки, getters клонируют в heap, `recv`
+  передаёт владение. Spawn deep-copy'ит все owned-memory captures в
+  child heap и очищает их; состояние parent восстанавливается;
+  task slots переиспользуются. Match освобождает контейнер per-arm,
+  field/index не перемещают базу. `map`/`where`/`take`/`drop`/`head`/
+  `last`/`push`/`each`/`fold`/`sum`/`join` получили ownership
+  элементов; `ListConcat`/`StrConcat` освобождают временные
+  контейнеры/строки. Boxed locals получили Drop с `moved_boxed`,
+  `&`-аргументы не боксятся зря, временные `&temp` освобождаются.
+  Зачем: убрать остаточные утечки и double-free. Дало: 278 тестов,
+  все примеры native x86-64/ARM64. Осталось: Ref-боксы `&temp`,
+  fs-отмена, borrowed-source edge cases.
 - **19:14–19:18 — refcount возвращаемых handle.** `Return` для
   handle клонирует обёртку/refcount, если значение взято из агрегата
   или контейнера, иначе передаёт владение; `Call dst` для не-async

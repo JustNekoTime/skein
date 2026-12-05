@@ -236,3 +236,30 @@ helper-функцию, без OOM на x86-64/ARM64; 277 тестов, все п
 **Что дало:** 1M циклов `make()`/`identity()` с `Shared[[Int]]` без OOM
 на x86-64/ARM64; 277 тестов. Ограничение: handle в агрегатах/`spawn`
 и временные значения read-only builtins пока живут до конца процесса.
+
+## 2026-12-05 19:18–21:51 — Full native ownership
+
+**Что:** `HandleWrap` выносит обёртки handle в arena; `deep_copy` и
+`deep_free` клонируют/освобождают refcount handle во всех агрегатах.
+Пользовательские списки/записи/ADT клонируют handle-поля; контейнеры
+(`Shared`/`Mutex`/`Chan`) хранят arena-обёртки, getters клонируют в
+heap, `recv` передаёт владение. Spawn deep-copy'ит все owned-memory
+captures в child heap, очищает их на выходе и восстанавливает
+parent-состояние; task slots получили free-list. Match освобождает
+контейнер per-arm (если источник не заclaim'лен pattern-биндингом),
+field/index не перемещают базу. List builtins (`map`/`where`/`take`/
+`drop`/`head`/`last`/`push`/`each`/`fold`/`sum`/`join`) получили
+ownership элементов; `ListConcat`/`StrConcat` освобождают временные
+контейнеры/строки. Boxed locals (функции с refs) получили Drop:
+unbox → deep_free → free box, с `moved_boxed`; `&`-аргументы не
+боксятся зря, временные `&temp` освобождаются после statement.
+
+**Зачем:** закрыть остаточные утечки/double-free в агрегатах,
+контейнерах, spawn, text-функциях и функциях с refs.
+
+**Что дало:** 278 тестов, clippy чист; все примеры native x86-64/ARM64,
+включая calculator/tokenizer. Добавлен тест
+`runs_native_full_handle_ownership`, drop-тест расширен.
+
+**Ограничение:** пользовательские `&temp` Ref-боксы, fs-отмена и
+borrowed-source edge cases в pipeline пока не покрыты.

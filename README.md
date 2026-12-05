@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, conservative handle Drop + refcount for function-passed/returned handles, native TCP epoll cancellation); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals and text temporaries, native TCP epoll cancellation); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — ownership для handle в агрегатах/`spawn` и временных значений read-only builtins.
+Дальше — Ref-боксы `&temp`, fs-отмена и borrowed-source edge cases в pipeline.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -380,21 +380,17 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Native `solve` вычисляется статически; non-ground `not` разрешён как
   negation-as-failure.
 - Native Drop освобождает owned-значения в per-process heap (строки,
-  списки, записи, ADT, параметры, неиспользованные локали) и
-  handle-блоки `Shared`/`Mutex`/`RwLock`/`Chan`, если handle не ушёл из
-  функции; handle, переданный в пользовательскую функцию, получает
-  refcount-клон и освобождается на выходе; возвращаемый handle
-  клонируется, если взят из агрегата/контейнера, иначе передаётся по
-  владению; handle, сохранённый в агрегате или захваченный `spawn`,
-  живёт до конца процесса. shared-get/read/recv копируют
-  значение в heap, set/write/recv/update освобождают старое
-  arena-значение. list-builtins (`map`/`push`/`reverse`/
-  `head` и т.п.) освобождают контейнер-источник, но элементы, попавшие в
-  результат, не освобождаются повторно; временное owned-значение,
-  переданное в read-only builtin, может не освободиться. Native TCP использует
+  списки, записи, ADT, параметры, неиспользованные локали), handle-блоки
+  `Shared`/`Mutex`/`RwLock`/`Chan` и boxed-локали функций с refs.
+  Handle в агрегатах/контейнерах/`spawn` клонируются с refcount;
+  getters копируют в heap, set/write/recv/update освобождают старое
+  arena-значение; list-builtins освобождают/клонируют элементы;
+  `ListConcat`/`StrConcat` освобождают временные контейнеры/строки.
+  Native TCP использует
   `epoll_wait` с 5 ms timeout и per-task cancel-флаг; `cancel` даёт
   задаче до 20 ms на кооперативный выход, затем SIGTERM; fs-вызовы
-  по-прежнему не прерываются.
+  по-прежнему не прерываются. Пользовательские `&temp` Ref-боксы и
+  borrowed-source pipelines пока могут утекать.
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и
   `split_whitespace` понимают Unicode whitespace; `split("")` и
   `replace("", ...)` совпадают с Rust.

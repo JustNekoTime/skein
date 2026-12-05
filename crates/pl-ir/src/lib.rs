@@ -516,6 +516,12 @@ pub enum Inst {
         handle: Reg,
         kind: u8,
     },
+    HandleWrap {
+        dst: Reg,
+        block: Reg,
+        adt: AdtId,
+        arena: bool,
+    },
     HandleUnref {
         dst: Reg,
         handle: Reg,
@@ -1258,9 +1264,13 @@ fn lower_function(
         pending_chans: HashMap::new(),
         box_locals: block_has_ref(&decl.body),
         boxed_regs: HashMap::new(),
+        moved_boxed: HashSet::new(),
         owned_regs: HashMap::new(),
         moved_regs: HashSet::new(),
         escaped_regs: HashSet::new(),
+        borrowed_regs: HashSet::new(),
+        pending_temp_frees: Vec::new(),
+        pending_temp_regs: HashSet::new(),
         generic,
         type_subst,
     };
@@ -2091,9 +2101,13 @@ struct FunctionLowerer<'a> {
     pending_chans: HashMap<Reg, Option<ElemType>>,
     box_locals: bool,
     boxed_regs: HashMap<Reg, Type>,
+    moved_boxed: HashSet<Reg>,
     owned_regs: HashMap<Reg, Type>,
     moved_regs: HashSet<Reg>,
     escaped_regs: HashSet<Reg>,
+    borrowed_regs: HashSet<Reg>,
+    pending_temp_frees: Vec<Value>,
+    pending_temp_regs: HashSet<Reg>,
     generic: &'a mut Monomorph,
     type_subst: HashMap<String, Type>,
 }
@@ -2106,6 +2120,15 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn emit(&mut self, inst: Inst) {
+        match &inst {
+            Inst::FieldLoad { dst, .. }
+            | Inst::ListIndex { dst, .. }
+            | Inst::ListIndexSafe { dst, .. }
+            | Inst::LoadRef { dst, .. } => {
+                self.borrowed_regs.insert(*dst);
+            }
+            _ => {}
+        }
         let mut escapes: Vec<Reg> = Vec::new();
         match &inst {
             Inst::ListMake { elems, .. } => escapes.extend(elems.iter().copied()),
@@ -2190,6 +2213,7 @@ impl<'a> FunctionLowerer<'a> {
                     ty: value.ty,
                 });
                 self.boxed_regs.insert(box_reg, value.ty);
+                self.moved_boxed.remove(&box_reg);
                 self.locals
                     .last_mut()
                     .expect("local scope")
@@ -2199,8 +2223,52 @@ impl<'a> FunctionLowerer<'a> {
         }
         if !self.box_locals && Self::owns_memory(value.ty) {
             if let Some(reg) = value.reg {
+                if self.borrowed_regs.contains(&reg) {
+                    self.escaped_regs.insert(reg);
+                } else {
+                    self.owned_regs.insert(reg, value.ty);
+                    self.moved_regs.remove(&reg);
+                }
+            }
+        }
+        self.locals
+            .last_mut()
+            .expect("local scope")
+            .insert(name, value);
+    }
+
+    fn claim_value(&mut self, value: Value) {
+        if let Some(reg) = value.reg {
+            self.borrowed_regs.remove(&reg);
+            self.escaped_regs.remove(&reg);
+            self.moved_regs.remove(&reg);
+            if Self::owns_memory(value.ty) {
                 self.owned_regs.insert(reg, value.ty);
-                self.moved_regs.remove(&reg);
+            }
+        }
+    }
+
+    fn define_owned(&mut self, name: String, value: Value) {
+        if let Some(reg) = value.reg {
+            self.borrowed_regs.remove(&reg);
+            self.escaped_regs.remove(&reg);
+            self.moved_regs.remove(&reg);
+            if Self::owns_memory(value.ty) {
+                self.owned_regs.insert(reg, value.ty);
+            }
+        }
+        self.locals
+            .last_mut()
+            .expect("local scope")
+            .insert(name, value);
+    }
+
+    fn define_borrowed(&mut self, name: String, value: Value) {
+        if let Some(reg) = value.reg {
+            self.owned_regs.remove(&reg);
+            self.moved_regs.remove(&reg);
+            if Self::owns_memory(value.ty) {
+                self.escaped_regs.insert(reg);
             }
         }
         self.locals
@@ -2236,6 +2304,17 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_stmt(&mut self, stmt: &Stmt) -> Result<Value, LowerError> {
+        let result = self.lower_stmt_inner(stmt);
+        if result.is_ok() {
+            self.flush_pending_temps()?;
+        } else {
+            self.pending_temp_frees.clear();
+            self.pending_temp_regs.clear();
+        }
+        result
+    }
+
+    fn lower_stmt_inner(&mut self, stmt: &Stmt) -> Result<Value, LowerError> {
         match stmt {
             Stmt::Let {
                 name,
@@ -2385,7 +2464,7 @@ impl<'a> FunctionLowerer<'a> {
                         .reg
                         .is_some_and(|reg| self.escaped_regs.contains(&reg))
                 {
-                    lowered = self.clone_handle_value(lowered)?;
+                    lowered = self.clone_handle_value(lowered, false)?;
                 }
                 match (self.function.ret, lowered.reg) {
                     (Type::Unit, _) => self.emit(Inst::Return(None)),
@@ -2606,9 +2685,16 @@ impl<'a> FunctionLowerer<'a> {
             }
             Expr::Ident(ident) => {
                 if let Some(value) = self.try_lookup(&ident.name) {
-                    let value = self.load_local(value)?;
-                    self.mark_moved(value);
-                    return Ok(value);
+                    let box_reg = value
+                        .reg
+                        .filter(|reg| self.box_locals && self.boxed_regs.contains_key(reg));
+                    let loaded = self.load_local(value)?;
+                    if let Some(box_reg) = box_reg {
+                        self.moved_boxed.insert(box_reg);
+                    } else {
+                        self.mark_moved(loaded);
+                    }
+                    return Ok(loaded);
                 }
                 if let Some(info) = self.layouts.constructors.get(&ident.name).cloned() {
                     if info.fields.is_empty() {
@@ -3192,6 +3278,7 @@ impl<'a> FunctionLowerer<'a> {
                         };
                         let dst = self.alloc_reg(Type::Int);
                         self.emit(Inst::StrLen { dst, src });
+                        self.free_temp_value(value)?;
                         return Ok(Value::scalar(Type::Int, dst));
                     }
                     if matches!(value.ty, Type::List(_) | Type::NestedList(_)) {
@@ -3200,6 +3287,7 @@ impl<'a> FunctionLowerer<'a> {
                         };
                         let dst = self.alloc_reg(Type::Int);
                         self.emit(Inst::ListLen { dst, src });
+                        self.free_temp_value(value)?;
                         return Ok(Value::scalar(Type::Int, dst));
                     }
                     if value.ty == Type::Bytes {
@@ -3208,6 +3296,7 @@ impl<'a> FunctionLowerer<'a> {
                         };
                         let dst = self.alloc_reg(Type::Int);
                         self.emit(Inst::BytesLen { dst, src });
+                        self.free_temp_value(value)?;
                         return Ok(Value::scalar(Type::Int, dst));
                     }
                     return Err(LowerError::new(
@@ -3411,6 +3500,41 @@ impl<'a> FunctionLowerer<'a> {
         self.handle_info(ty).is_some()
     }
 
+    fn contains_handle_type(&self, ty: Type) -> bool {
+        self.contains_handle_type_depth(ty, 0)
+    }
+
+    fn contains_handle_type_depth(&self, ty: Type, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        if self.is_handle_type(ty) {
+            return true;
+        }
+        match ty {
+            Type::List(elem) => self.contains_handle_type_depth(elem.ty(), depth + 1),
+            Type::NestedList(id) => self
+                .contains_handle_type_depth(self.layouts.list_elems[id as usize].ty(), depth + 1),
+            Type::Record(id) => self.layouts.records[id.0 as usize]
+                .fields
+                .iter()
+                .any(|field| self.contains_handle_type_depth(field.ty.ty(), depth + 1)),
+            Type::Adt(id) => self.layouts.adts[id.0 as usize]
+                .variants
+                .iter()
+                .any(|variant| {
+                    variant
+                        .fields
+                        .iter()
+                        .any(|field| self.contains_handle_type_depth(field.ty(), depth + 1))
+                }),
+            Type::Ref(id) => {
+                self.contains_handle_type_depth(self.layouts.refs[id.0 as usize].inner, depth + 1)
+            }
+            _ => false,
+        }
+    }
+
     fn handle_elem(&self, id: AdtId) -> Option<ElemType> {
         self.layouts
             .builtin_adts
@@ -3549,23 +3673,27 @@ impl<'a> FunctionLowerer<'a> {
                     span,
                 ));
             }
-            if matches!(elem, ElemType::Str | ElemType::Bytes) {
-                let Some(src) = value.reg else {
-                    return Err(LowerError::new("значение без регистра", span));
-                };
+            let Some(src) = value.reg else {
+                return Err(LowerError::new("значение без регистра", span));
+            };
+            let owned = self.owned_regs.contains_key(&src);
+            let borrowed = self.borrowed_regs.contains(&src);
+            let raw = if matches!(elem, ElemType::Str | ElemType::Bytes) {
                 let dst = self.alloc_reg(Type::Int);
                 self.emit(Inst::SharedCopy { dst, src });
+                dst
+            } else if self.is_handle_type(elem.ty()) {
+                let copied = self.clone_handle_value(value, true)?;
+                self.value_to_raw(copied, elem, span)?
+            } else {
+                let copied = self.deep_copy_to_arena(value, 0, span)?;
+                self.value_to_raw(copied, elem, span)?
+            };
+            if owned {
+                self.moved_regs.remove(&src);
+            } else if !borrowed {
                 self.deep_free(value, 0, false)?;
-                if let Some(reg) = value.reg {
-                    self.moved_regs.insert(reg);
-                }
-                return Ok(dst);
-            }
-            let copied = self.deep_copy_to_arena(value, 0, span)?;
-            let raw = self.value_to_raw(copied, elem, span)?;
-            self.deep_free(value, 0, false)?;
-            if let Some(reg) = value.reg {
-                self.moved_regs.insert(reg);
+                self.moved_regs.insert(src);
             }
             Ok(raw)
         } else {
@@ -5230,26 +5358,12 @@ impl<'a> FunctionLowerer<'a> {
             let Some(mut reg) = value.reg else {
                 return Err(LowerError::new("аргумент без регистра", span));
             };
-            if let Some((kind, _, adt)) = self.handle_info(value.ty) {
+            if let Some((kind, _, _)) = self.handle_info(value.ty) {
                 if kind != 4 {
-                    let block = self.alloc_reg(Type::Int);
-                    self.emit(Inst::FieldLoad {
-                        dst: block,
-                        base: reg,
-                        offset: 8,
-                        ty: ElemType::Int,
-                    });
-                    self.emit(Inst::HandleClone {
-                        handle: block,
-                        kind,
-                    });
-                    let cloned = self.alloc_reg(value.ty);
-                    self.emit(Inst::AdtMake {
-                        dst: cloned,
-                        adt,
-                        variant: 0,
-                        values: vec![block],
-                    });
+                    let cloned = self.clone_handle_value(Value::scalar(value.ty, reg), false)?;
+                    let Some(cloned) = cloned.reg else {
+                        return Err(LowerError::new("клон handle без регистра", span));
+                    };
                     self.moved_regs.remove(&reg);
                     reg = cloned;
                 }
@@ -5304,6 +5418,7 @@ impl<'a> FunctionLowerer<'a> {
                     };
                     let dst = self.alloc_reg(Type::Int);
                     self.emit(Inst::StrLen { dst, src });
+                    self.free_temp_value(value)?;
                     Ok(Value::scalar(Type::Int, dst))
                 }
                 Type::Bytes => {
@@ -5312,6 +5427,7 @@ impl<'a> FunctionLowerer<'a> {
                     };
                     let dst = self.alloc_reg(Type::Int);
                     self.emit(Inst::BytesLen { dst, src });
+                    self.free_temp_value(value)?;
                     Ok(Value::scalar(Type::Int, dst))
                 }
                 Type::List(_) | Type::NestedList(_) => {
@@ -5320,6 +5436,7 @@ impl<'a> FunctionLowerer<'a> {
                     };
                     let dst = self.alloc_reg(Type::Int);
                     self.emit(Inst::ListLen { dst, src });
+                    self.free_temp_value(value)?;
                     Ok(Value::scalar(Type::Int, dst))
                 }
                 other => Err(LowerError::new(
@@ -5376,6 +5493,12 @@ impl<'a> FunctionLowerer<'a> {
                     index,
                     elem,
                 });
+                if name == "head" {
+                    let one = self.const_int(1);
+                    self.free_list_dropped(list, elem, one, false)?;
+                } else {
+                    self.free_list_dropped(list, elem, index, true)?;
+                }
                 self.shallow_free_list(list)?;
                 Ok(Value::scalar(ty, dst))
             }
@@ -5398,7 +5521,7 @@ impl<'a> FunctionLowerer<'a> {
                         ));
                     }
                 }
-                self.shallow_free_list(src)?;
+                self.free_temp_value(value)?;
                 Ok(Value::scalar(ty, dst))
             }
             "odd" | "even" => {
@@ -5430,15 +5553,28 @@ impl<'a> FunctionLowerer<'a> {
                 });
                 Ok(Value::scalar(Type::Bool, dst))
             }
-            "str" | "show" => self.lower_show_value(value, span),
-            "int" => self.lower_int_value(value, span),
-            "float" => self.lower_float_value(value, span),
+            "str" | "show" => {
+                let shown = self.lower_show_value(value, span)?;
+                self.free_temp_value(value)?;
+                Ok(shown)
+            }
+            "int" => {
+                let parsed = self.lower_int_value(value, span)?;
+                self.free_temp_value(value)?;
+                Ok(parsed)
+            }
+            "float" => {
+                let parsed = self.lower_float_value(value, span)?;
+                self.free_temp_value(value)?;
+                Ok(parsed)
+            }
             "type_of" => {
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::ConstStr {
                     dst,
                     value: self.type_display_value(value),
                 });
+                self.free_temp_value(value)?;
                 Ok(Value::scalar(Type::Str, dst))
             }
             _ => Err(LowerError::new(
@@ -5652,6 +5788,7 @@ impl<'a> FunctionLowerer<'a> {
             return Err(LowerError::new("список без регистра", span));
         };
         let arg_reg = self.alloc_reg(elem.ty());
+        self.borrowed_regs.insert(arg_reg);
         let start = self.function.body.len();
         let mapped =
             self.lower_lambda_apply(&args[0], &[Value::scalar(elem.ty(), arg_reg)], span)?;
@@ -5712,15 +5849,20 @@ impl<'a> FunctionLowerer<'a> {
             src: item,
         });
         self.function.body.extend(insts);
+        let mapped_value =
+            self.aggregate_value_reg(Value::scalar(mapped_ty, mapped_reg), None, span)?;
         let pushed = self.alloc_reg(out_ty);
         self.emit(Inst::ListPush {
             dst: pushed,
             list: dst,
-            value: mapped_reg,
+            value: mapped_value,
             elem: out_elem,
         });
         self.shallow_free_list(dst)?;
         self.emit(Inst::Copy { dst, src: pushed });
+        if Self::owns_memory(elem.ty()) {
+            self.deep_free(Value::scalar(elem.ty(), item), 0, false)?;
+        }
         self.emit(Inst::Binary {
             dst: index,
             op: BinaryOp::Add,
@@ -5748,7 +5890,9 @@ impl<'a> FunctionLowerer<'a> {
         let Some(list) = previous.reg else {
             return Err(LowerError::new("список без регистра", span));
         };
+        let borrowed = self.borrowed_regs.contains(&list);
         let arg_reg = self.alloc_reg(elem.ty());
+        self.borrowed_regs.insert(arg_reg);
         let start = self.function.body.len();
         let _ = self.lower_lambda_apply(&args[0], &[Value::scalar(elem.ty(), arg_reg)], span)?;
         let insts: Vec<Inst> = self.function.body.drain(start..).collect();
@@ -5779,6 +5923,9 @@ impl<'a> FunctionLowerer<'a> {
             src: item,
         });
         self.function.body.extend(insts);
+        if !borrowed && Self::owns_memory(elem.ty()) {
+            self.deep_free(Value::scalar(elem.ty(), item), 0, false)?;
+        }
         self.emit(Inst::Binary {
             dst: index,
             op: BinaryOp::Add,
@@ -5787,7 +5934,9 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.emit(Inst::Jump(head));
         self.emit(Inst::Label(end));
-        self.shallow_free_list(list)?;
+        if !borrowed {
+            self.shallow_free_list(list)?;
+        }
         Ok(Value::unit())
     }
 
@@ -5807,6 +5956,7 @@ impl<'a> FunctionLowerer<'a> {
             return Err(LowerError::new("список без регистра", span));
         };
         let arg_reg = self.alloc_reg(elem.ty());
+        self.borrowed_regs.insert(arg_reg);
         let start = self.function.body.len();
         let predicate =
             self.lower_lambda_apply(&args[0], &[Value::scalar(elem.ty(), arg_reg)], span)?;
@@ -5826,6 +5976,7 @@ impl<'a> FunctionLowerer<'a> {
         });
         let (len, index, one, head, body, end) = self.lower_list_loop_setup(list, elem);
         let push_label = self.fresh_label();
+        let drop_label = self.fresh_label();
         let next_label = self.fresh_label();
         self.emit(Inst::Label(head));
         let cond = self.alloc_reg(Type::Bool);
@@ -5856,7 +6007,7 @@ impl<'a> FunctionLowerer<'a> {
         self.emit(Inst::BrIf {
             cond: predicate,
             then_label: push_label,
-            else_label: next_label,
+            else_label: drop_label,
         });
         self.emit(Inst::Label(push_label));
         let pushed = self.alloc_reg(out_ty);
@@ -5866,7 +6017,11 @@ impl<'a> FunctionLowerer<'a> {
             value: item,
             elem,
         });
+        self.shallow_free_list(dst)?;
         self.emit(Inst::Copy { dst, src: pushed });
+        self.emit(Inst::Jump(next_label));
+        self.emit(Inst::Label(drop_label));
+        self.deep_free(Value::scalar(elem.ty(), item), 0, false)?;
         self.emit(Inst::Label(next_label));
         self.emit(Inst::Binary {
             dst: index,
@@ -5896,16 +6051,17 @@ impl<'a> FunctionLowerer<'a> {
             return Err(LowerError::new("список без регистра", span));
         };
         let init = self.lower_expr(&args[0])?;
-        let Some(init_reg) = init.reg else {
-            return Err(LowerError::new("fold: init без регистра", span));
-        };
+        let init_reg = self.aggregate_value_reg(init, Some(&args[0]), span)?;
         let acc = self.alloc_reg(init.ty);
         self.emit(Inst::Copy {
             dst: acc,
             src: init_reg,
         });
+        let borrowed = self.borrowed_regs.contains(&list);
         let acc_arg = self.alloc_reg(init.ty);
+        self.borrowed_regs.insert(acc_arg);
         let item_arg = self.alloc_reg(elem.ty());
+        self.borrowed_regs.insert(item_arg);
         let start = self.function.body.len();
         let folded = self.lower_lambda_apply(
             &args[1],
@@ -5953,9 +6109,17 @@ impl<'a> FunctionLowerer<'a> {
             src: item,
         });
         self.function.body.extend(insts);
+        let folded_value =
+            self.aggregate_value_reg(Value::scalar(init.ty, folded_reg), None, span)?;
+        if Self::owns_memory(init.ty) {
+            self.deep_free(Value::scalar(init.ty, acc), 0, false)?;
+        }
+        if !borrowed && Self::owns_memory(elem.ty()) {
+            self.deep_free(Value::scalar(elem.ty(), item), 0, false)?;
+        }
         self.emit(Inst::Copy {
             dst: acc,
-            src: folded_reg,
+            src: folded_value,
         });
         self.emit(Inst::Binary {
             dst: index,
@@ -5965,7 +6129,10 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.emit(Inst::Jump(head));
         self.emit(Inst::Label(end));
-        self.shallow_free_list(list)?;
+        if !borrowed {
+            self.shallow_free_list(list)?;
+        }
+        self.claim_value(Value::scalar(init.ty, acc));
         Ok(Value::scalar(init.ty, acc))
     }
 
@@ -6021,8 +6188,16 @@ impl<'a> FunctionLowerer<'a> {
                     index,
                     elem,
                 });
+                if name == "head" {
+                    let one = self.const_int(1);
+                    self.free_list_dropped(list, elem, one, false)?;
+                } else {
+                    self.free_list_dropped(list, elem, index, true)?;
+                }
                 self.shallow_free_list(list)?;
-                Ok(Some(Value::scalar(ty, dst)))
+                let value = Value::scalar(ty, dst);
+                self.claim_value(value);
+                Ok(Some(value))
             }
             "reverse" => {
                 arity(1)?;
@@ -6054,12 +6229,14 @@ impl<'a> FunctionLowerer<'a> {
                         src: list,
                         count,
                     });
+                    self.free_list_dropped(list, elem, count, false)?;
                 } else {
                     self.emit(Inst::ListDrop {
                         dst,
                         src: list,
                         count,
                     });
+                    self.free_list_dropped(list, elem, count, true)?;
                 }
                 self.shallow_free_list(list)?;
                 Ok(Some(Value::scalar(ty, dst)))
@@ -6074,9 +6251,7 @@ impl<'a> FunctionLowerer<'a> {
                         args[1].span(),
                     ));
                 }
-                let Some(value) = value.reg else {
-                    return Err(LowerError::new("значение без регистра", args[1].span()));
-                };
+                let value = self.aggregate_value_reg(value, Some(&args[1]), args[1].span())?;
                 let ty = Type::List(elem);
                 let dst = self.alloc_reg(ty);
                 self.emit(Inst::ListPush {
@@ -6119,7 +6294,7 @@ impl<'a> FunctionLowerer<'a> {
                         ));
                     }
                 }
-                self.shallow_free_list(list)?;
+                self.free_temp_value(Value::scalar(Type::List(elem), list))?;
                 Ok(Some(Value::scalar(ty, dst)))
             }
             "odd" | "even" => {
@@ -6217,9 +6392,10 @@ impl<'a> FunctionLowerer<'a> {
             }
             "str" | "show" => {
                 arity(1)?;
-                let value = self.lower_expr(&args[0])?;
-                let is_str = value.ty == Type::Str;
-                let value = self.lower_show_value(value, span)?;
+                let source = self.lower_expr(&args[0])?;
+                let is_str = source.ty == Type::Str;
+                let value = self.lower_show_value(source, span)?;
+                self.free_temp_value(source)?;
                 if !is_str {
                     self.restore_direct_args(args);
                 }
@@ -6348,6 +6524,7 @@ impl<'a> FunctionLowerer<'a> {
             "type_of" => {
                 arity(1)?;
                 let value = self.lower_expr(&args[0])?;
+                self.free_temp_value(value)?;
                 self.restore_direct_args(args);
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::ConstStr {
@@ -6389,7 +6566,7 @@ impl<'a> FunctionLowerer<'a> {
                     list,
                     separator,
                 });
-                self.deep_free(Value::scalar(Type::List(ElemType::Str), list), 0, false)?;
+                self.free_temp_value(Value::scalar(Type::List(ElemType::Str), list))?;
                 self.restore_direct_args(args);
                 Ok(Some(Value::scalar(Type::Str, dst)))
             }
@@ -6405,16 +6582,28 @@ impl<'a> FunctionLowerer<'a> {
     where
         F: FnOnce(&mut Self) -> Result<Value, LowerError>,
     {
-        let handles: Vec<Reg> = self
+        let captures: Vec<(Reg, Type)> = self
             .owned_regs
             .iter()
-            .filter(|(_, ty)| self.is_handle_type(**ty))
-            .map(|(reg, _)| *reg)
+            .filter(|(_, ty)| Self::owns_memory(**ty))
+            .map(|(reg, ty)| (*reg, *ty))
             .collect();
-        self.escaped_regs.extend(handles);
+        let parent_owned = self.owned_regs.clone();
+        let parent_moved = self.moved_regs.clone();
+        let parent_escaped = self.escaped_regs.clone();
+        let parent_borrowed = self.borrowed_regs.clone();
         let start = self.function.body.len();
         let value = child(self)?;
         let child_insts: Vec<Inst> = self.function.body.drain(start..).collect();
+        let cleanup: Vec<(Reg, Type)> = captures
+            .iter()
+            .filter(|(reg, _)| self.owned_regs.contains_key(reg) && !self.moved_regs.contains(reg))
+            .cloned()
+            .collect();
+        self.owned_regs = parent_owned;
+        self.moved_regs = parent_moved;
+        self.escaped_regs = parent_escaped;
+        self.borrowed_regs = parent_borrowed;
         let task = self.alloc_reg(Type::Int);
         self.emit(Inst::SpawnBegin { dst: task });
         let pid = self.alloc_reg(Type::Int);
@@ -6441,7 +6630,23 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.emit(Inst::Label(child_label));
         self.emit(Inst::TaskSelf { task });
+        for (reg, ty) in &captures {
+            let copied = self.deep_copy_to_heap(Value::scalar(*ty, *reg), 0, Span::default())?;
+            let Some(copied) = copied.reg else {
+                return Err(LowerError::new(
+                    "spawn capture без регистра",
+                    Span::default(),
+                ));
+            };
+            self.function.body.push(Inst::Copy {
+                dst: *reg,
+                src: copied,
+            });
+        }
         self.function.body.extend(child_insts);
+        for (reg, ty) in &cleanup {
+            self.deep_free(Value::scalar(*ty, *reg), 0, false)?;
+        }
         self.emit(Inst::TaskReturn {
             task,
             value: value.reg,
@@ -6469,7 +6674,11 @@ impl<'a> FunctionLowerer<'a> {
                     Some(reg) => Value::scalar(ty, reg),
                     None => Value::unit(),
                 };
-                let value = self.deep_copy_to_arena(value, 0, expr.span())?;
+                let source = value;
+                let value = self.deep_copy_to_arena(source, 0, expr.span())?;
+                if self.contains_handle_type(source.ty) {
+                    self.release_handles_only(source, 0)?;
+                }
                 self.emit(Inst::TaskRelease { task: reg });
                 return Ok(value);
             }
@@ -6662,7 +6871,7 @@ impl<'a> FunctionLowerer<'a> {
         )
     }
 
-    fn clone_handle_value(&mut self, value: Value) -> Result<Value, LowerError> {
+    fn clone_handle_value(&mut self, value: Value, arena: bool) -> Result<Value, LowerError> {
         let Some((kind, _, adt)) = self.handle_info(value.ty) else {
             return Ok(value);
         };
@@ -6683,16 +6892,287 @@ impl<'a> FunctionLowerer<'a> {
             });
         }
         let cloned = self.alloc_reg(value.ty);
-        self.emit(Inst::AdtMake {
+        self.emit(Inst::HandleWrap {
             dst: cloned,
+            block,
             adt,
-            variant: 0,
-            values: vec![block],
+            arena,
         });
         Ok(Value::scalar(value.ty, cloned))
     }
 
-    fn free_handle_value(&mut self, wrapper: Reg, ty: Type) -> Result<(), LowerError> {
+    fn free_list_dropped(
+        &mut self,
+        list: Reg,
+        elem: ElemType,
+        count: Reg,
+        keep_after: bool,
+    ) -> Result<(), LowerError> {
+        if !Self::owns_memory(elem.ty()) {
+            return Ok(());
+        }
+        let len = self.alloc_reg(Type::Int);
+        self.emit(Inst::ListLen {
+            dst: len,
+            src: list,
+        });
+        let index = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: index,
+            value: 0,
+        });
+        let one = self.const_int(1);
+        let head = self.fresh_label();
+        let body = self.fresh_label();
+        let drop_label = self.fresh_label();
+        let next_label = self.fresh_label();
+        let end = self.fresh_label();
+        self.emit(Inst::Jump(head));
+        self.emit(Inst::Label(head));
+        let cond = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: cond,
+            op: BinaryOp::Lt,
+            lhs: index,
+            rhs: len,
+        });
+        self.emit(Inst::BrIf {
+            cond,
+            then_label: body,
+            else_label: end,
+        });
+        self.emit(Inst::Label(body));
+        let item = self.alloc_reg(elem.ty());
+        self.emit(Inst::ListIndex {
+            dst: item,
+            list,
+            index,
+            elem,
+        });
+        let dropped = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: dropped,
+            op: if keep_after {
+                BinaryOp::Lt
+            } else {
+                BinaryOp::Le
+            },
+            lhs: if keep_after { index } else { count },
+            rhs: if keep_after { count } else { index },
+        });
+        self.emit(Inst::BrIf {
+            cond: dropped,
+            then_label: drop_label,
+            else_label: next_label,
+        });
+        self.emit(Inst::Label(drop_label));
+        self.deep_free(Value::scalar(elem.ty(), item), 0, false)?;
+        self.emit(Inst::Label(next_label));
+        self.emit(Inst::Binary {
+            dst: index,
+            op: BinaryOp::Add,
+            lhs: index,
+            rhs: one,
+        });
+        self.emit(Inst::Jump(head));
+        self.emit(Inst::Label(end));
+        Ok(())
+    }
+
+    fn flush_pending_temps(&mut self) -> Result<(), LowerError> {
+        let pending = std::mem::take(&mut self.pending_temp_frees);
+        self.pending_temp_regs.clear();
+        for value in pending {
+            self.deep_free(value, 0, false)?;
+        }
+        Ok(())
+    }
+
+    fn free_temp_value(&mut self, value: Value) -> Result<(), LowerError> {
+        let Some(reg) = value.reg else {
+            return Ok(());
+        };
+        if self.owned_regs.contains_key(&reg) || self.borrowed_regs.contains(&reg) {
+            return Ok(());
+        }
+        self.deep_free(value, 0, false)?;
+        self.moved_regs.insert(reg);
+        Ok(())
+    }
+
+    fn release_handles_only(&mut self, value: Value, depth: usize) -> Result<(), LowerError> {
+        if depth > 16 || !Self::owns_memory(value.ty) {
+            return Ok(());
+        }
+        let Some(src) = value.reg else {
+            return Ok(());
+        };
+        if let Some((kind, elem, id)) = self.handle_info(value.ty) {
+            if kind == 4 {
+                return Ok(());
+            }
+            let block = self.alloc_reg(Type::Int);
+            self.emit(Inst::FieldLoad {
+                dst: block,
+                base: src,
+                offset: 8,
+                ty: ElemType::Int,
+            });
+            let zero = self.alloc_reg(Type::Bool);
+            self.emit(Inst::HandleUnref {
+                dst: zero,
+                handle: block,
+                kind,
+            });
+            let free_label = self.fresh_label();
+            let end_label = self.fresh_label();
+            self.emit(Inst::BrIf {
+                cond: zero,
+                then_label: free_label,
+                else_label: end_label,
+            });
+            self.emit(Inst::Label(free_label));
+            match kind {
+                0 => {
+                    let stored = self.alloc_reg(elem.ty());
+                    self.emit(Inst::FieldLoad {
+                        dst: stored,
+                        base: block,
+                        offset: 0,
+                        ty: elem,
+                    });
+                    self.deep_free(Value::scalar(elem.ty(), stored), 0, true)?;
+                }
+                1 | 2 => {
+                    let stored = self.alloc_reg(elem.ty());
+                    self.emit(Inst::FieldLoad {
+                        dst: stored,
+                        base: block,
+                        offset: 8,
+                        ty: elem,
+                    });
+                    self.deep_free(Value::scalar(elem.ty(), stored), 0, true)?;
+                }
+                _ => {}
+            }
+            let size = self.const_int(if kind == 3 {
+                560
+            } else if kind == 0 {
+                16
+            } else {
+                24
+            });
+            self.emit(Inst::ArenaFree { ptr: block, size });
+            self.emit(Inst::Label(end_label));
+            let _ = id;
+            return Ok(());
+        }
+        match value.ty {
+            Type::List(_) | Type::NestedList(_) => {
+                let elem = match value.ty {
+                    Type::List(elem) => elem,
+                    Type::NestedList(id) => self.layouts.list_elems[id as usize],
+                    _ => unreachable!(),
+                };
+                let len = self.alloc_reg(Type::Int);
+                self.emit(Inst::ListLen { dst: len, src });
+                let index = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: index,
+                    value: 0,
+                });
+                let one = self.const_int(1);
+                let head = self.fresh_label();
+                let body = self.fresh_label();
+                let end = self.fresh_label();
+                self.emit(Inst::Jump(head));
+                self.emit(Inst::Label(head));
+                let cond = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: cond,
+                    op: BinaryOp::Lt,
+                    lhs: index,
+                    rhs: len,
+                });
+                self.emit(Inst::BrIf {
+                    cond,
+                    then_label: body,
+                    else_label: end,
+                });
+                self.emit(Inst::Label(body));
+                let item = self.alloc_reg(elem.ty());
+                self.emit(Inst::ListIndex {
+                    dst: item,
+                    list: src,
+                    index,
+                    elem,
+                });
+                self.release_handles_only(Value::scalar(elem.ty(), item), depth + 1)?;
+                self.emit(Inst::Binary {
+                    dst: index,
+                    op: BinaryOp::Add,
+                    lhs: index,
+                    rhs: one,
+                });
+                self.emit(Inst::Jump(head));
+                self.emit(Inst::Label(end));
+            }
+            Type::Record(id) => {
+                let layout = self.layouts.records[id.0 as usize].clone();
+                for (index, field) in layout.fields.iter().enumerate() {
+                    let field_reg = self.alloc_reg(field.ty.ty());
+                    self.emit(Inst::FieldLoad {
+                        dst: field_reg,
+                        base: src,
+                        offset: (index as u32) * 8,
+                        ty: field.ty,
+                    });
+                    self.release_handles_only(Value::scalar(field.ty.ty(), field_reg), depth + 1)?;
+                }
+            }
+            Type::Adt(id) => {
+                let layout = self.layouts.adts[id.0 as usize].clone();
+                let tag = self.alloc_reg(Type::Int);
+                self.emit(Inst::AdtTag { dst: tag, src });
+                let end = self.fresh_label();
+                for (variant_index, variant) in layout.variants.iter().enumerate() {
+                    let body = self.fresh_label();
+                    let next = self.fresh_label();
+                    let number = self.const_int(variant_index as i64);
+                    let equal = self.alloc_reg(Type::Bool);
+                    self.emit(Inst::Binary {
+                        dst: equal,
+                        op: BinaryOp::Eq,
+                        lhs: tag,
+                        rhs: number,
+                    });
+                    self.emit(Inst::BrIf {
+                        cond: equal,
+                        then_label: body,
+                        else_label: next,
+                    });
+                    self.emit(Inst::Label(body));
+                    for (index, field) in variant.fields.iter().enumerate() {
+                        let field_reg = self.alloc_reg(field.ty());
+                        self.emit(Inst::FieldLoad {
+                            dst: field_reg,
+                            base: src,
+                            offset: 8 + (index as u32) * 8,
+                            ty: *field,
+                        });
+                        self.release_handles_only(Value::scalar(field.ty(), field_reg), depth + 1)?;
+                    }
+                    self.emit(Inst::Jump(end));
+                    self.emit(Inst::Label(next));
+                }
+                self.emit(Inst::Label(end));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn free_handle_value(&mut self, wrapper: Reg, ty: Type, arena: bool) -> Result<(), LowerError> {
         let Some((kind, elem, id)) = self.handle_info(ty) else {
             return Ok(());
         };
@@ -6755,20 +7235,30 @@ impl<'a> FunctionLowerer<'a> {
         self.emit(Inst::ArenaFree { ptr: block, size });
         self.emit(Inst::Label(end_label));
         let wrapper_size = self.const_int(wrapper_size);
-        self.emit(Inst::Free {
-            ptr: wrapper,
-            size: wrapper_size,
-        });
+        if arena {
+            self.emit(Inst::ArenaFree {
+                ptr: wrapper,
+                size: wrapper_size,
+            });
+        } else {
+            self.emit(Inst::Free {
+                ptr: wrapper,
+                size: wrapper_size,
+            });
+        }
         Ok(())
     }
 
     fn deep_free(&mut self, value: Value, depth: usize, arena: bool) -> Result<(), LowerError> {
-        if depth > 16 || !Self::owns_memory(value.ty) || self.is_handle_type(value.ty) {
+        if depth > 16 || !Self::owns_memory(value.ty) {
             return Ok(());
         }
         let Some(src) = value.reg else {
             return Ok(());
         };
+        if self.is_handle_type(value.ty) {
+            return self.free_handle_value(src, value.ty, arena);
+        }
         match value.ty {
             Type::Str | Type::Bytes => {
                 let len = self.alloc_reg(Type::Int);
@@ -6924,6 +7414,25 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
+    fn shallow_free_container(&mut self, ty: Type, value: Reg) -> Result<(), LowerError> {
+        match ty {
+            Type::List(_) | Type::NestedList(_) => self.shallow_free_list(value),
+            Type::Record(id) => {
+                let size = (self.layouts.records[id.0 as usize].fields.len() as i64 * 8).max(8);
+                let size = self.const_int(size);
+                self.emit(Inst::Free { ptr: value, size });
+                Ok(())
+            }
+            Type::Adt(id) if !self.is_handle_type(ty) => {
+                let size =
+                    self.const_int(8 + self.layouts.adts[id.0 as usize].max_fields as i64 * 8);
+                self.emit(Inst::Free { ptr: value, size });
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn shallow_free_list(&mut self, list: Reg) -> Result<(), LowerError> {
         let len = self.alloc_reg(Type::Int);
         self.emit(Inst::ListLen {
@@ -6952,6 +7461,35 @@ impl<'a> FunctionLowerer<'a> {
 
     fn drop_values(&mut self, scope: &HashMap<String, Value>) -> Result<(), LowerError> {
         if self.box_locals {
+            let mut boxed = BTreeSet::new();
+            for value in scope.values() {
+                if let Some(reg) = value.reg {
+                    if self.boxed_regs.contains_key(&reg) {
+                        boxed.insert(reg);
+                    }
+                }
+            }
+            for reg in boxed {
+                let Some(ty) = self.boxed_regs.remove(&reg) else {
+                    continue;
+                };
+                if self.moved_boxed.remove(&reg) {
+                    let size = self.const_int(8);
+                    self.emit(Inst::Free { ptr: reg, size });
+                    continue;
+                }
+                let loaded = self.alloc_reg(ty);
+                self.emit(Inst::LoadRef {
+                    dst: loaded,
+                    ptr: reg,
+                    ty,
+                });
+                if Self::owns_memory(ty) {
+                    self.deep_free(Value::scalar(ty, loaded), 0, false)?;
+                }
+                let size = self.const_int(8);
+                self.emit(Inst::Free { ptr: reg, size });
+            }
             return Ok(());
         }
         let mut regs = BTreeSet::new();
@@ -6969,7 +7507,7 @@ impl<'a> FunctionLowerer<'a> {
                     if self.escaped_regs.contains(&reg) {
                         continue;
                     }
-                    self.free_handle_value(reg, ty)?;
+                    self.free_handle_value(reg, ty, false)?;
                 } else {
                     self.deep_free(Value::scalar(ty, reg), 0, false)?;
                 }
@@ -6984,13 +7522,11 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn restore_expr_ident(&mut self, expr: &Expr) {
-        if self.box_locals {
-            return;
-        }
         if let Expr::Ident(ident) = expr {
             if let Some(value) = self.try_lookup(&ident.name) {
                 if let Some(reg) = value.reg {
                     self.moved_regs.remove(&reg);
+                    self.moved_boxed.remove(&reg);
                 }
             }
         }
@@ -7061,6 +7597,9 @@ impl<'a> FunctionLowerer<'a> {
     ) -> Result<Value, LowerError> {
         if depth > 16 {
             return Ok(value);
+        }
+        if self.is_handle_type(value.ty) {
+            return self.clone_handle_value(value, arena);
         }
         match value.ty {
             Type::Int | Type::Float | Type::Bool | Type::Char | Type::Unit => Ok(value),
@@ -7759,6 +8298,8 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let value = self.lower_expr(arg)?;
                 self.print_value_no_newline(value, span)?;
+                self.free_temp_value(value)?;
+                self.restore_direct_args(args);
                 Ok(Value::unit())
             }
             _ => Err(LowerError::new(
@@ -7820,6 +8361,7 @@ impl<'a> FunctionLowerer<'a> {
                         ));
                     }
                 }
+                self.free_temp_value(value)?;
                 self.restore_direct_args(args);
                 Ok(Value::unit())
             }
@@ -8229,10 +8771,7 @@ impl<'a> FunctionLowerer<'a> {
                     arg.span(),
                 ));
             }
-            let Some(reg) = value.reg else {
-                return Err(LowerError::new("аргумент без регистра", arg.span()));
-            };
-            regs.push(reg);
+            regs.push(self.aggregate_value_reg(*value, Some(arg), arg.span())?);
         }
         let dst = self.alloc_reg(Type::Adt(adt));
         self.emit(Inst::AdtMake {
@@ -8242,6 +8781,37 @@ impl<'a> FunctionLowerer<'a> {
             values: regs,
         });
         Ok(Value::scalar(Type::Adt(adt), dst))
+    }
+
+    fn aggregate_value_reg(
+        &mut self,
+        value: Value,
+        expr: Option<&Expr>,
+        span: Span,
+    ) -> Result<Reg, LowerError> {
+        let Some(reg) = value.reg else {
+            return Err(LowerError::new("значение агрегата без регистра", span));
+        };
+        let owned = self.owned_regs.contains_key(&reg);
+        let borrowed = self.borrowed_regs.contains(&reg);
+        if borrowed && Self::owns_memory(value.ty) {
+            let copied = self.deep_copy_to_heap(value, 0, span)?;
+            return copied
+                .reg
+                .ok_or_else(|| LowerError::new("копия значения без регистра", span));
+        }
+        if self.is_handle_type(value.ty) && owned {
+            let cloned = self.clone_handle_value(value, false)?;
+            if let Some(expr) = expr {
+                self.restore_expr_ident(expr);
+            } else {
+                self.moved_regs.remove(&reg);
+            }
+            return cloned
+                .reg
+                .ok_or_else(|| LowerError::new("клон handle без регистра", span));
+        }
+        Ok(reg)
     }
 
     fn lower_constructor(
@@ -8273,13 +8843,7 @@ impl<'a> FunctionLowerer<'a> {
                     arg.span(),
                 ));
             }
-            let Some(reg) = value.reg else {
-                return Err(LowerError::new(
-                    "аргумент конструктора без регистра",
-                    arg.span(),
-                ));
-            };
-            values.push(reg);
+            values.push(self.aggregate_value_reg(value, Some(arg), arg.span())?);
         }
         let dst = self.alloc_reg(Type::Adt(info.adt));
         self.emit(Inst::AdtMake {
@@ -8345,6 +8909,7 @@ impl<'a> FunctionLowerer<'a> {
         Ok(dst)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lower_constructor_pattern(
         &mut self,
         info: &ConstructorInfo,
@@ -8353,6 +8918,7 @@ impl<'a> FunctionLowerer<'a> {
         source_ty: Type,
         cond: &mut Option<Reg>,
         span: Span,
+        owns: bool,
     ) -> Result<(), LowerError> {
         let Type::Adt(adt) = source_ty else {
             return Err(LowerError::new("конструкторный паттерн ожидает ADT", span));
@@ -8392,7 +8958,7 @@ impl<'a> FunctionLowerer<'a> {
                 offset: 8 + (index as u32) * 8,
                 ty: *field,
             });
-            self.lower_pattern(arg, field_reg, field.ty(), cond)?;
+            self.lower_pattern(arg, field_reg, field.ty(), cond, owns)?;
         }
         Ok(())
     }
@@ -8403,6 +8969,7 @@ impl<'a> FunctionLowerer<'a> {
         source: Reg,
         source_ty: Type,
         cond: &mut Option<Reg>,
+        owns: bool,
     ) -> Result<(), LowerError> {
         match pattern {
             Pattern::Wildcard { .. } => Ok(()),
@@ -8423,6 +8990,7 @@ impl<'a> FunctionLowerer<'a> {
                                 source_ty,
                                 cond,
                                 ident.span,
+                                owns,
                             );
                         }
                     }
@@ -8446,6 +9014,7 @@ impl<'a> FunctionLowerer<'a> {
                             source_ty,
                             cond,
                             ident.span,
+                            owns,
                         );
                     }
                 }
@@ -8458,6 +9027,7 @@ impl<'a> FunctionLowerer<'a> {
                             source_ty,
                             cond,
                             ident.span,
+                            owns,
                         );
                     }
                     return Err(LowerError::new(
@@ -8469,7 +9039,11 @@ impl<'a> FunctionLowerer<'a> {
                         ident.span,
                     ));
                 }
-                self.define(ident.name.clone(), Value::scalar(source_ty, source));
+                if owns {
+                    self.define_owned(ident.name.clone(), Value::scalar(source_ty, source));
+                } else {
+                    self.define_borrowed(ident.name.clone(), Value::scalar(source_ty, source));
+                }
                 Ok(())
             }
             Pattern::Literal { value, span } => {
@@ -8552,8 +9126,9 @@ impl<'a> FunctionLowerer<'a> {
                         variant,
                         fields: layout.variants[variant as usize].fields.clone(),
                     };
-                    return self
-                        .lower_constructor_pattern(&info, args, source, source_ty, cond, *span);
+                    return self.lower_constructor_pattern(
+                        &info, args, source, source_ty, cond, *span, owns,
+                    );
                 }
                 if let Some((variant, variant_layout)) = layout
                     .variants
@@ -8566,8 +9141,9 @@ impl<'a> FunctionLowerer<'a> {
                         variant: variant as u32,
                         fields: variant_layout.fields.clone(),
                     };
-                    return self
-                        .lower_constructor_pattern(&info, args, source, source_ty, cond, *span);
+                    return self.lower_constructor_pattern(
+                        &info, args, source, source_ty, cond, *span, owns,
+                    );
                 }
                 let Some(info) = self.layouts.constructors.get(&name.name).cloned() else {
                     return Err(LowerError::new(
@@ -8575,7 +9151,7 @@ impl<'a> FunctionLowerer<'a> {
                         *span,
                     ));
                 };
-                self.lower_constructor_pattern(&info, args, source, source_ty, cond, *span)
+                self.lower_constructor_pattern(&info, args, source, source_ty, cond, *span, owns)
             }
             Pattern::Record { fields, span } => {
                 let Type::Record(id) = source_ty else {
@@ -8603,7 +9179,7 @@ impl<'a> FunctionLowerer<'a> {
                     });
                     match pattern {
                         Some(pattern) => {
-                            self.lower_pattern(pattern, field_reg, field.ty.ty(), cond)?;
+                            self.lower_pattern(pattern, field_reg, field.ty.ty(), cond, owns)?;
                         }
                         None => {
                             self.define(name.name.clone(), Value::scalar(field.ty.ty(), field_reg))
@@ -8679,7 +9255,7 @@ impl<'a> FunctionLowerer<'a> {
                         index: index_reg,
                         elem,
                     });
-                    self.lower_pattern(pattern, item, elem.ty(), &mut body_cond)?;
+                    self.lower_pattern(pattern, item, elem.ty(), &mut body_cond, owns)?;
                 }
                 if let Some(rest) = rest {
                     match rest.as_ref() {
@@ -8754,7 +9330,7 @@ impl<'a> FunctionLowerer<'a> {
                         offset: (field_index as u32) * 8,
                         ty: field.ty,
                     });
-                    self.lower_pattern(item, field_reg, field.ty.ty(), cond)?;
+                    self.lower_pattern(item, field_reg, field.ty.ty(), cond, owns)?;
                 }
                 Ok(())
             }
@@ -8847,6 +9423,7 @@ impl<'a> FunctionLowerer<'a> {
             return Err(LowerError::new("match по значению без регистра", span));
         };
         let source_ty = value.ty;
+        let source_owned = self.owned_regs.contains_key(&source);
         let fallback = self.fresh_label();
         let end = self.fresh_label();
         let mut result: Option<(Type, Reg)> = None;
@@ -8860,7 +9437,11 @@ impl<'a> FunctionLowerer<'a> {
             };
             self.locals.push(HashMap::new());
             let mut cond = None;
-            self.lower_pattern(&arm.pattern, source, source_ty, &mut cond)?;
+            self.lower_pattern(&arm.pattern, source, source_ty, &mut cond, source_owned)?;
+            let arm_claimed = self
+                .locals
+                .last()
+                .is_some_and(|scope| scope.values().any(|value| value.reg == Some(source)));
             if let Some(cond) = cond {
                 self.emit(Inst::BrIf {
                     cond,
@@ -8915,6 +9496,9 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 self.emit(Inst::Copy { dst, src });
             }
+            if source_owned && !arm_claimed {
+                self.shallow_free_container(source_ty, source)?;
+            }
             self.drop_current_scope()?;
             self.locals.pop();
             self.emit(Inst::Jump(end));
@@ -8945,9 +9529,7 @@ impl<'a> FunctionLowerer<'a> {
         for (index, item) in items.iter().enumerate() {
             let value = self.lower_expr(item)?;
             let elem = self.elem_type(value.ty, item.span())?;
-            let Some(reg) = value.reg else {
-                return Err(LowerError::new("элемент кортежа без регистра", span));
-            };
+            let reg = self.aggregate_value_reg(value, Some(item), item.span())?;
             lowered.push((index.to_string(), elem, reg));
         }
         let id = self.layouts.intern_record(
@@ -8982,9 +9564,7 @@ impl<'a> FunctionLowerer<'a> {
         for (name, expr) in fields {
             let value = self.lower_expr(expr)?;
             let elem = self.elem_type(value.ty, expr.span())?;
-            let Some(reg) = value.reg else {
-                return Err(LowerError::new("поле записи без регистра", expr.span()));
-            };
+            let reg = self.aggregate_value_reg(value, Some(expr), expr.span())?;
             lowered.push((name.name.clone(), elem, reg));
         }
         let id = self.layouts.intern_record(
@@ -9061,6 +9641,18 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_ref_arg(&mut self, expr: &Expr) -> Result<Value, LowerError> {
+        if let Expr::Ref { expr: inner, .. } = expr {
+            let value = self.lower_expr_borrow(inner)?;
+            if let Some(reg) = value.reg {
+                if !self.owned_regs.contains_key(&reg)
+                    && !self.borrowed_regs.contains(&reg)
+                    && self.pending_temp_regs.insert(reg)
+                {
+                    self.pending_temp_frees.push(value);
+                }
+            }
+            return Ok(value);
+        }
         let value = self.lower_expr(expr)?;
         self.deref_value(value, expr.span())
     }
@@ -9076,6 +9668,23 @@ impl<'a> FunctionLowerer<'a> {
 
     fn lower_auto_deref(&mut self, expr: &Expr) -> Result<Value, LowerError> {
         let mut value = self.lower_expr(expr)?;
+        while let Type::Ref(_) = value.ty {
+            value = self.deref_value(value, expr.span())?;
+        }
+        Ok(value)
+    }
+
+    fn lower_expr_borrow(&mut self, expr: &Expr) -> Result<Value, LowerError> {
+        if let Expr::Ident(ident) = expr {
+            if let Some(value) = self.try_lookup(&ident.name) {
+                return self.load_local(value);
+            }
+        }
+        self.lower_expr(expr)
+    }
+
+    fn lower_auto_deref_borrow(&mut self, expr: &Expr) -> Result<Value, LowerError> {
+        let mut value = self.lower_expr_borrow(expr)?;
         while let Type::Ref(_) = value.ty {
             value = self.deref_value(value, expr.span())?;
         }
@@ -9273,7 +9882,7 @@ impl<'a> FunctionLowerer<'a> {
         field: &pl_ast::Ident,
         span: Span,
     ) -> Result<Value, LowerError> {
-        let base = self.lower_auto_deref(base)?;
+        let base = self.lower_auto_deref_borrow(base)?;
         let Type::Record(id) = base.ty else {
             return Err(LowerError::new(
                 "нативный доступ к полю пока поддерживает только записи",
@@ -9579,9 +10188,7 @@ impl<'a> FunctionLowerer<'a> {
             }
         };
         let mut elems = Vec::new();
-        let Some(reg) = first.reg else {
-            return Err(LowerError::new("элемент списка без регистра", span));
-        };
+        let reg = self.aggregate_value_reg(first, Some(&items[0]), span)?;
         elems.push(reg);
         for item in &items[1..] {
             let value = self.lower_expr(item)?;
@@ -9603,9 +10210,7 @@ impl<'a> FunctionLowerer<'a> {
                     item.span(),
                 ));
             }
-            let Some(reg) = value.reg else {
-                return Err(LowerError::new("элемент списка без регистра", item.span()));
-            };
+            let reg = self.aggregate_value_reg(value, Some(item), item.span())?;
             elems.push(reg);
         }
         let dst = self.alloc_reg(Type::List(elem));
@@ -9614,7 +10219,7 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_index(&mut self, base: &Expr, index: &Expr, span: Span) -> Result<Value, LowerError> {
-        let base = self.lower_auto_deref(base)?;
+        let base = self.lower_auto_deref_borrow(base)?;
         if let Type::Record(id) = base.ty {
             let Expr::Int {
                 value,
@@ -9784,6 +10389,12 @@ impl<'a> FunctionLowerer<'a> {
                     rhs,
                     elem: left_elem,
                 });
+                if !self.borrowed_regs.contains(&lhs) {
+                    self.shallow_free_list(lhs)?;
+                }
+                if rhs != lhs && !self.borrowed_regs.contains(&rhs) {
+                    self.shallow_free_list(rhs)?;
+                }
                 Ok(Value::scalar(Type::List(left_elem), dst))
             }
             _ => Err(LowerError::new(
@@ -10093,6 +10704,10 @@ impl<'a> FunctionLowerer<'a> {
             AstBinOp::Add => {
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::StrConcat { dst, lhs, rhs });
+                self.free_temp_value(left)?;
+                if rhs != lhs {
+                    self.free_temp_value(right)?;
+                }
                 Ok(Value::scalar(Type::Str, dst))
             }
             AstBinOp::Eq | AstBinOp::NotEq => {
