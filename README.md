@@ -267,22 +267,23 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - `panic` даёт код 101, `exit(code)` — заданный код 0..255.
 - Аргументы `main` — `[Str]`; argv[0] отбрасывается, окружение не передаётся.
 - Вывод перед `exit`/`panic` теперь не теряется ни в интерпретаторе, ни в native.
-- Списки — скалярные элементы; пустые литералы работают при известном
-  типе (аннотация/параметр), вложенные списки и записи — нет.
+- Списки и записи поддерживают вложенные элементы; пустые литералы
+  работают при известном типе (аннотация/параметр).
 - Native-интерполяция поддерживает Str/Int/Bool/Char/Float/Bytes,
   `{{`/`}}` и Int-format specs (`{n:08x}`).
 - Все целые в native — 64-битные; суффиксы ширины пока игнорируются.
 - Add/sub/mul/div/mod и сдвиги в native проверяются и печатают
   `panic`-диагностику; `i8`/`i16`/`i32`/`u*` по-прежнему 64-битные.
-- `println` нативно печатает `Str`, `Int`, `Bool`, `Char`, `Float` и
-  `Bytes`; интерполяция поддерживает эти типы, Int-format specs
-  (`x`/`X`/`b`/`o`, zero-padding) и `b"..."` для Bytes.
+- `println`/`print` нативно печатают скаляры, `Bytes`, tuple, записи,
+  списки и ADT; `show`/`str` строят строку для этих же типов.
+  Интерполяция поддерживает скаляры, Int-format specs (`x`/`X`/`b`/`o`,
+  zero-padding) и `b"..."` для Bytes.
 - ELF разделён на RX-код, RW-данные и RW runtime/heap; section headers
   `.text/.data/.bss/.runtime/.heap/.symtab/.strtab/.shstrtab` уже есть.
 - ARM64 поддержан для всего текущего нативного подмножества (проверяется
   через qemu-aarch64).
 - DWARF/line info, envp/auxv, статический TLS и фатальные обработчики сигналов уже есть.
-- Аллокатор — bump-only на 16 MiB без освобождения; `Drop`/free появятся
+- Аллокатор — bump-only (heap в shared mmap-арене) без освобождения; `Drop`/free появятся
   вместе с полноценным runtime.
 - Рантайм — `_start`, `write`, `exit`, печать, heap, argv/envp/auxv,
   TLS, сигналы и `panic`; unwinding нет, panic-backtrace через shadow
