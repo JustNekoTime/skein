@@ -382,6 +382,18 @@ pub enum Inst {
         dst: Reg,
         src: Reg,
     },
+    FieldStore {
+        base: Reg,
+        offset: u32,
+        value: Reg,
+        ty: ElemType,
+    },
+    StrFind {
+        dst: Reg,
+        src: Reg,
+        start: Reg,
+        needle: Reg,
+    },
     ReadU32Le {
         dst: Reg,
         src: Reg,
@@ -609,6 +621,24 @@ impl Layouts {
                 .map(|(name, ty)| RecordField { name, ty })
                 .collect(),
         });
+        id
+    }
+
+    fn intern_file_adt(&mut self) -> AdtId {
+        if let Some(id) = self.builtin_adts.get(&("File".to_string(), Vec::new())) {
+            return *id;
+        }
+        let id = AdtId(self.adts.len() as u32);
+        self.adts.push(AdtLayout {
+            name: "File".to_string(),
+            variants: vec![AdtVariant {
+                name: "File".into(),
+                fields: vec![ElemType::Str, ElemType::Int, ElemType::Bool, ElemType::Str],
+            }],
+            max_fields: 4,
+        });
+        self.builtin_adts
+            .insert(("File".to_string(), Vec::new()), id);
         id
     }
 
@@ -918,6 +948,9 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             let Some(name) = path.last() else {
                 return Err(LowerError::new("пустой тип", *span));
             };
+            if name.name == "File" && args.is_empty() {
+                return Ok(Type::Adt(layouts.intern_file_adt()));
+            }
             if name.name == "Option" && args.len() == 1 {
                 let inner = type_from_expr(&args[0], layouts)?;
                 let elem = elem_type_from(inner, args[0].span())?;
@@ -1617,6 +1650,9 @@ impl<'a> FunctionLowerer<'a> {
                         ));
                     }
                 };
+                if let Some(value) = self.lower_file_builtin(&name, args, *span)? {
+                    return Ok(value);
+                }
                 if let Some(value) = self.lower_stdlib_builtin(&name, args, *span)? {
                     return Ok(value);
                 }
@@ -2184,6 +2220,412 @@ impl<'a> FunctionLowerer<'a> {
                 "нативный бэкенд M4a пока не поддерживает это выражение",
                 other.span(),
             )),
+        }
+    }
+
+    fn file_field_load(&mut self, base: Reg, index: usize) -> Result<Reg, LowerError> {
+        let field = match index {
+            0 => ElemType::Str,
+            1 => ElemType::Int,
+            2 => ElemType::Bool,
+            3 => ElemType::Str,
+            _ => return Err(LowerError::new("неизвестное поле File", Span::default())),
+        };
+        let dst = self.alloc_reg(field.ty());
+        self.emit(Inst::FieldLoad {
+            dst,
+            base,
+            offset: 8 + (index as u32) * 8,
+            ty: field,
+        });
+        Ok(dst)
+    }
+
+    fn file_field_store(&mut self, base: Reg, index: usize, value: Reg) {
+        let field = match index {
+            0 | 3 => ElemType::Str,
+            1 => ElemType::Int,
+            2 => ElemType::Bool,
+            _ => return,
+        };
+        self.emit(Inst::FieldStore {
+            base,
+            offset: 8 + (index as u32) * 8,
+            value,
+            ty: field,
+        });
+    }
+
+    fn make_file(&mut self, path: Reg, content: Reg) -> Result<Value, LowerError> {
+        let id = self.layouts.intern_file_adt();
+        let cursor = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: cursor,
+            value: 0,
+        });
+        let dirty = self.alloc_reg(Type::Bool);
+        self.emit(Inst::ConstBool {
+            dst: dirty,
+            value: false,
+        });
+        let dst = self.alloc_reg(Type::Adt(id));
+        self.emit(Inst::AdtMake {
+            dst,
+            adt: id,
+            variant: 0,
+            values: vec![content, cursor, dirty, path],
+        });
+        Ok(Value::scalar(Type::Adt(id), dst))
+    }
+
+    fn file_parts(&mut self, value: Value, span: Span) -> Result<Reg, LowerError> {
+        let Type::Adt(id) = value.ty else {
+            return Err(LowerError::new("ожидался File", span));
+        };
+        if self.layouts.adts[id.0 as usize].name != "File" {
+            return Err(LowerError::new("ожидался File", span));
+        }
+        value
+            .reg
+            .ok_or_else(|| LowerError::new("File без регистра", span))
+    }
+
+    fn lower_file_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Value>, LowerError> {
+        let arity = |count: usize| {
+            if args.len() != count {
+                Err(LowerError::new(
+                    format!("{name} ожидает {count} аргументов"),
+                    span,
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        match name {
+            "open" | "create" => {
+                arity(1)?;
+                let path = self.lower_expr(&args[0])?;
+                if path.ty != Type::Str {
+                    return Err(LowerError::new("open/create ожидает Str-путь", span));
+                }
+                let Some(path_reg) = path.reg else {
+                    return Err(LowerError::new("путь без регистра", span));
+                };
+                let content = self.alloc_reg(Type::Str);
+                if name == "open" {
+                    self.emit(Inst::ReadFile {
+                        dst: content,
+                        path: path_reg,
+                    });
+                } else {
+                    self.emit(Inst::ConstStr {
+                        dst: content,
+                        value: String::new(),
+                    });
+                }
+                Ok(Some(self.make_file(path_reg, content)?))
+            }
+            "read" => {
+                arity(1)?;
+                let file = self.lower_expr(&args[0])?;
+                let base = self.file_parts(file, span)?;
+                let content = self.file_field_load(base, 0)?;
+                Ok(Some(Value::scalar(Type::Str, content)))
+            }
+            "write" | "append" => {
+                arity(2)?;
+                let file = self.lower_expr(&args[0])?;
+                let data = self.lower_expr(&args[1])?;
+                if data.ty != Type::Str {
+                    return Err(LowerError::new("write ожидает Str", span));
+                }
+                let base = self.file_parts(file, span)?;
+                let Some(data) = data.reg else {
+                    return Err(LowerError::new("данные без регистра", span));
+                };
+                let content = self.file_field_load(base, 0)?;
+                let cursor = self.file_field_load(base, 1)?;
+                let content_len = self.alloc_reg(Type::Int);
+                self.emit(Inst::StrLen {
+                    dst: content_len,
+                    src: content,
+                });
+                let data_len = self.alloc_reg(Type::Int);
+                self.emit(Inst::StrLen {
+                    dst: data_len,
+                    src: data,
+                });
+                let start = if name == "append" {
+                    let len = self.alloc_reg(Type::Int);
+                    self.emit(Inst::StrLen {
+                        dst: len,
+                        src: content,
+                    });
+                    len
+                } else {
+                    cursor
+                };
+                let zero = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: zero,
+                    value: 0,
+                });
+                let prefix = self.alloc_reg(Type::Str);
+                self.emit(Inst::StrSlice {
+                    dst: prefix,
+                    src: content,
+                    start: zero,
+                    end: start,
+                });
+                let end = self.alloc_reg(Type::Int);
+                self.emit(Inst::Binary {
+                    dst: end,
+                    op: BinaryOp::Add,
+                    lhs: start,
+                    rhs: data_len,
+                });
+                let suffix = self.alloc_reg(Type::Str);
+                let has_suffix = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: has_suffix,
+                    op: BinaryOp::Lt,
+                    lhs: end,
+                    rhs: content_len,
+                });
+                let suffix_label = self.fresh_label();
+                let empty_label = self.fresh_label();
+                let merge = self.fresh_label();
+                self.emit(Inst::BrIf {
+                    cond: has_suffix,
+                    then_label: suffix_label,
+                    else_label: empty_label,
+                });
+                self.emit(Inst::Label(suffix_label));
+                self.emit(Inst::StrSlice {
+                    dst: suffix,
+                    src: content,
+                    start: end,
+                    end: content_len,
+                });
+                self.emit(Inst::Jump(merge));
+                self.emit(Inst::Label(empty_label));
+                self.emit(Inst::ConstStr {
+                    dst: suffix,
+                    value: String::new(),
+                });
+                self.emit(Inst::Label(merge));
+                let with_data = self.alloc_reg(Type::Str);
+                self.emit(Inst::StrConcat {
+                    dst: with_data,
+                    lhs: prefix,
+                    rhs: data,
+                });
+                let new_content = self.alloc_reg(Type::Str);
+                self.emit(Inst::StrConcat {
+                    dst: new_content,
+                    lhs: with_data,
+                    rhs: suffix,
+                });
+                self.file_field_store(base, 0, new_content);
+                self.file_field_store(base, 1, end);
+                let dirty = self.alloc_reg(Type::Bool);
+                self.emit(Inst::ConstBool {
+                    dst: dirty,
+                    value: true,
+                });
+                self.file_field_store(base, 2, dirty);
+                Ok(Some(Value::unit()))
+            }
+            "read_line" => {
+                arity(1)?;
+                let file = self.lower_expr(&args[0])?;
+                let base = self.file_parts(file, span)?;
+                let content = self.file_field_load(base, 0)?;
+                let cursor = self.file_field_load(base, 1)?;
+                let content_len = self.alloc_reg(Type::Int);
+                self.emit(Inst::StrLen {
+                    dst: content_len,
+                    src: content,
+                });
+                let newline = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: newline,
+                    value: 10,
+                });
+                let found = self.alloc_reg(Type::Int);
+                self.emit(Inst::StrFind {
+                    dst: found,
+                    src: content,
+                    start: cursor,
+                    needle: newline,
+                });
+                let minus_one = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: minus_one,
+                    value: -1,
+                });
+                let has_line = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: has_line,
+                    op: BinaryOp::NotEq,
+                    lhs: found,
+                    rhs: minus_one,
+                });
+                let found_label = self.fresh_label();
+                let eof_label = self.fresh_label();
+                let merge = self.fresh_label();
+                let line_end = self.alloc_reg(Type::Int);
+                let next_cursor = self.alloc_reg(Type::Int);
+                self.emit(Inst::BrIf {
+                    cond: has_line,
+                    then_label: found_label,
+                    else_label: eof_label,
+                });
+                self.emit(Inst::Label(found_label));
+                self.emit(Inst::Copy {
+                    dst: line_end,
+                    src: found,
+                });
+                let one = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt { dst: one, value: 1 });
+                self.emit(Inst::Binary {
+                    dst: next_cursor,
+                    op: BinaryOp::Add,
+                    lhs: found,
+                    rhs: one,
+                });
+                self.emit(Inst::Jump(merge));
+                self.emit(Inst::Label(eof_label));
+                self.emit(Inst::Copy {
+                    dst: line_end,
+                    src: content_len,
+                });
+                self.emit(Inst::Copy {
+                    dst: next_cursor,
+                    src: content_len,
+                });
+                self.emit(Inst::Label(merge));
+                let line = self.alloc_reg(Type::Str);
+                self.emit(Inst::StrSlice {
+                    dst: line,
+                    src: content,
+                    start: cursor,
+                    end: line_end,
+                });
+                self.file_field_store(base, 1, next_cursor);
+                Ok(Some(Value::scalar(Type::Str, line)))
+            }
+            "read_bytes" => {
+                arity(2)?;
+                let file = self.lower_expr(&args[0])?;
+                let count = self.lower_expr(&args[1])?;
+                if count.ty != Type::Int {
+                    return Err(LowerError::new("read_bytes ожидает Int", span));
+                }
+                let base = self.file_parts(file, span)?;
+                let Some(count) = count.reg else {
+                    return Err(LowerError::new("count без регистра", span));
+                };
+                let content = self.file_field_load(base, 0)?;
+                let cursor = self.file_field_load(base, 1)?;
+                let content_len = self.alloc_reg(Type::Int);
+                self.emit(Inst::StrLen {
+                    dst: content_len,
+                    src: content,
+                });
+                let end = self.alloc_reg(Type::Int);
+                self.emit(Inst::Binary {
+                    dst: end,
+                    op: BinaryOp::Add,
+                    lhs: cursor,
+                    rhs: count,
+                });
+                let too_far = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: too_far,
+                    op: BinaryOp::Gt,
+                    lhs: end,
+                    rhs: content_len,
+                });
+                let clamp = self.fresh_label();
+                let merge = self.fresh_label();
+                self.emit(Inst::BrIf {
+                    cond: too_far,
+                    then_label: clamp,
+                    else_label: merge,
+                });
+                self.emit(Inst::Label(clamp));
+                self.emit(Inst::Copy {
+                    dst: end,
+                    src: content_len,
+                });
+                self.emit(Inst::Label(merge));
+                let chunk = self.alloc_reg(Type::Str);
+                self.emit(Inst::StrSlice {
+                    dst: chunk,
+                    src: content,
+                    start: cursor,
+                    end,
+                });
+                self.file_field_store(base, 1, end);
+                Ok(Some(Value::scalar(Type::Str, chunk)))
+            }
+            "seek" => {
+                arity(2)?;
+                let file = self.lower_expr(&args[0])?;
+                let position = self.lower_expr(&args[1])?;
+                if position.ty != Type::Int {
+                    return Err(LowerError::new("seek ожидает Int", span));
+                }
+                let base = self.file_parts(file, span)?;
+                let Some(position) = position.reg else {
+                    return Err(LowerError::new("позиция без регистра", span));
+                };
+                self.file_field_store(base, 1, position);
+                Ok(Some(Value::unit()))
+            }
+            "truncate" => {
+                arity(1)?;
+                let file = self.lower_expr(&args[0])?;
+                let base = self.file_parts(file, span)?;
+                let content = self.file_field_load(base, 0)?;
+                let cursor = self.file_field_load(base, 1)?;
+                let zero = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: zero,
+                    value: 0,
+                });
+                let truncated = self.alloc_reg(Type::Str);
+                self.emit(Inst::StrSlice {
+                    dst: truncated,
+                    src: content,
+                    start: zero,
+                    end: cursor,
+                });
+                self.file_field_store(base, 0, truncated);
+                let dirty = self.alloc_reg(Type::Bool);
+                self.emit(Inst::ConstBool {
+                    dst: dirty,
+                    value: true,
+                });
+                self.file_field_store(base, 2, dirty);
+                Ok(Some(Value::unit()))
+            }
+            "close" => {
+                arity(1)?;
+                let file = self.lower_expr(&args[0])?;
+                let base = self.file_parts(file, span)?;
+                let content = self.file_field_load(base, 0)?;
+                let path = self.file_field_load(base, 3)?;
+                self.emit(Inst::WriteFile { path, content });
+                Ok(Some(Value::unit()))
+            }
+            _ => Ok(None),
         }
     }
 

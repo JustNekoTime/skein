@@ -3758,3 +3758,28 @@ pl_str_join:
     mov edi, 1
     mov eax, 60
     syscall
+
+
+# pl_str_find(Str*, start, byte) -> index или -1.
+.p2align 4
+.global pl_str_find
+pl_str_find:
+    mov r8, [rdi]
+    mov rax, -1
+    test rsi, rsi
+    js .str_find_done
+    cmp rsi, r8
+    jae .str_find_done
+    lea r9, [rdi+8]
+.str_find_loop:
+    cmp rsi, r8
+    jae .str_find_done
+    movzx ecx, byte ptr [r9+rsi]
+    cmp ecx, edx
+    je .str_find_found
+    inc rsi
+    jmp .str_find_loop
+.str_find_found:
+    mov rax, rsi
+.str_find_done:
+    ret

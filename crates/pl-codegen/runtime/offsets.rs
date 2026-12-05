@@ -68,6 +68,7 @@ const X86_STUBS: StubLayout = StubLayout {
     str_cmp: 0x2cd0,
     str_chars: 0x2d10,
     str_join: 0x2e20,
+    str_find: 0x2f20,
     list_get_safe: 0x64c,
 };
 
@@ -137,5 +138,6 @@ const AARCH64_STUBS: StubLayout = StubLayout {
     str_cmp: 0x3200,
     str_chars: 0x3260,
     str_join: 0x339c,
+    str_find: 0x34a8,
     list_get_safe: 0x704,
 };

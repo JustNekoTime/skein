@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — list-of-list, generic ADT, file handles/TCP/Chan/Shared в native и освобождение shared-арен.
+Дальше — list-of-list, generic ADT, TCP и Chan/Shared/Mutex в native, освобождение shared-арен.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -375,8 +375,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   по 4 MiB (не освобождаются, ~16 задач).
 - Native `solve` вычисляется статически; non-ground `not` разрешён как
   negation-as-failure.
-- Native list-of-list, generic ADT, file handles/TCP и Chan/Shared/Mutex
-  пока не lowering'ятся.
+- Native list-of-list, generic ADT, TCP и Chan/Shared/Mutex пока не
+  lowering'ятся; file handles уже есть.
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и
   `split_whitespace` понимают Unicode whitespace; `split("")` и
   `replace("", ...)` совпадают с Rust.

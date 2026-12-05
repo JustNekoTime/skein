@@ -189,6 +189,7 @@ struct CompiledModule {
     str_cmp_id: FuncId,
     str_chars_id: FuncId,
     str_join_id: FuncId,
+    str_find_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -516,6 +517,17 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let str_join_id = object_module
         .declare_function("pl_str_join", Linkage::Import, &str_binary_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_str_join: {error}")))?;
+    let str_find_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        for _ in 0..3 {
+            sig.params.push(AbiParam::new(cl::I64));
+        }
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let str_find_id = object_module
+        .declare_function("pl_str_find", Linkage::Import, &str_find_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_find: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -697,6 +709,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         str_cmp_id,
         str_chars_id,
         str_join_id,
+        str_find_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -1365,6 +1378,39 @@ fn compile_function(
             Inst::FloatAbs { dst, src } => {
                 let value = builder.use_var(variables[src.0 as usize]);
                 let value = builder.ins().fabs(value);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::FieldStore {
+                base,
+                offset,
+                value,
+                ty,
+            } => {
+                let base = builder.use_var(variables[base.0 as usize]);
+                let mut value = builder.use_var(variables[value.0 as usize]);
+                if *ty == ElemType::Bool {
+                    value = builder.ins().uextend(cl::I64, value);
+                } else if *ty == ElemType::Float {
+                    value = builder.ins().bitcast(cl::I64, MemFlags::new(), value);
+                }
+                builder
+                    .ins()
+                    .store(MemFlags::new(), value, base, *offset as i32);
+            }
+            Inst::StrFind {
+                dst,
+                src,
+                start,
+                needle,
+            } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let start = builder.use_var(variables[start.0 as usize]);
+                let needle = builder.use_var(variables[needle.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_find_id, builder.func);
+                let call = builder.ins().call(callee, &[src, start, needle]);
+                let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::StrJoin {
@@ -2098,6 +2144,7 @@ struct StubLayout {
     str_cmp: usize,
     str_chars: usize,
     str_join: usize,
+    str_find: usize,
     list_get_safe: usize,
 }
 
@@ -2318,6 +2365,7 @@ fn link_object(
         ("pl_str_cmp", Some(stubs.str_cmp)),
         ("pl_str_chars", Some(stubs.str_chars)),
         ("pl_str_join", Some(stubs.str_join)),
+        ("pl_str_find", Some(stubs.str_find)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -4434,6 +4482,66 @@ mod tests {
                 );
                 assert_eq!(output.status.code(), Some(0));
             }
+        }
+    }
+
+    #[test]
+    fn runs_native_file_handles() {
+        let path = std::env::temp_dir().join(format!(
+            "pl_native_handle_{}_{}.txt",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let source = format!(
+            "fn main() {{\n\
+             \x20 let mut f = create(\"{path}\")\n\
+             \x20 write(&mut f, \"one\\ntwo\\n\")\n\
+             \x20 seek(&mut f, 0)\n\
+             \x20 println(read_line(&mut f))\n\
+             \x20 println(read_line(&mut f))\n\
+             \x20 seek(&mut f, 0)\n\
+             \x20 println(read_bytes(&mut f, 3))\n\
+             \x20 seek(&mut f, 0)\n\
+             \x20 write(&mut f, \"ONE\")\n\
+             \x20 close(f)\n\
+             \x20 let mut g = open(\"{path}\")\n\
+             \x20 println(read(&g))\n\
+             \x20 close(g)\n\
+             }}",
+            path = path.display()
+        );
+        let expected = "one\ntwo\none\nONE\ntwo\n\n";
+        let elf = compile_src(&source);
+        let output = run_elf(&elf);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(&source, Target::Aarch64);
+            let elf_path = std::env::temp_dir().join(format!(
+                "pl_native_arm_handle_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&elf_path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&elf_path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&elf_path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(elf_path);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
         }
     }
 

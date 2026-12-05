@@ -80,6 +80,7 @@ FIELDS = [
     ("str_cmp", "pl_str_cmp"),
     ("str_chars", "pl_str_chars"),
     ("str_join", "pl_str_join"),
+    ("str_find", "pl_str_find"),
     ("list_get_safe", "pl_list_get_safe"),
 ]
 

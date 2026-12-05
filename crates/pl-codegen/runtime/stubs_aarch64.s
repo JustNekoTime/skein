@@ -4040,3 +4040,30 @@ pl_str_join:
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ret
+
+
+# pl_str_find(Str*, start, byte) -> index или -1.
+.balign 4
+.global pl_str_find
+pl_str_find:
+    ldr x9, [x0]
+    mov x12, x0
+    mov x0, #-1
+    cmp x1, #0
+    b.lt .str_find_done_a
+    cmp x1, x9
+    b.hs .str_find_done_a
+    add x10, x12, #8
+.str_find_loop_a:
+    cmp x1, x9
+    b.hs .str_find_done_a
+    ldrb w11, [x10, x1]
+    cmp w11, w2
+    b.eq .str_find_found_a
+    add x1, x1, #1
+    b .str_find_loop_a
+.str_find_found_a:
+    mov x0, x1
+.str_find_done_a:
+    ret
+    ret
