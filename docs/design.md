@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.59 (черновик)
+**Версия:** 0.60 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.59 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.33).
+- [x] Дизайн-док v0.60 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.34).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.33 — 275.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.34 — 275.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1186,7 +1186,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 275 тестов после M10a–f.33 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers).
+- 275 тестов после M10a–f.34 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free).
 
 ---
 
@@ -1419,6 +1419,7 @@ fn main() {
 - [x] **M10f.31:** shared-arena chunk free-list and deep-copy.
 - [x] **M10f.32:** native Drop and allocator free-list.
 - [x] **M10f.33:** shallow-free list containers in copy-retaining builtins.
+- [x] **M10f.34:** shared-arena free-list and copy-out.
 - [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,

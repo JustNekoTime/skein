@@ -184,6 +184,8 @@ struct CompiledModule {
     task_release_id: FuncId,
     arena_alloc_id: FuncId,
     arena_clone_str_id: FuncId,
+    arena_free_id: FuncId,
+    heap_clone_str_id: FuncId,
     free_id: FuncId,
     list_reverse_id: FuncId,
     list_take_id: FuncId,
@@ -517,6 +519,12 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let arena_clone_str_id = object_module
         .declare_function("pl_arena_clone_str", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_arena_clone_str: {error}")))?;
+    let arena_free_id = object_module
+        .declare_function("pl_arena_free", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_arena_free: {error}")))?;
+    let heap_clone_str_id = object_module
+        .declare_function("pl_heap_clone_str", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_heap_clone_str: {error}")))?;
     let free_id = object_module
         .declare_function("pl_free", Linkage::Import, &str_binary_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_free: {error}")))?;
@@ -804,6 +812,8 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         task_release_id,
         arena_alloc_id,
         arena_clone_str_id,
+        arena_free_id,
+        heap_clone_str_id,
         free_id,
         list_reverse_id,
         list_take_id,
@@ -1441,6 +1451,32 @@ fn compile_function(
                     .module
                     .declare_func_in_func(compiled.free_id, builder.func);
                 builder.ins().call(callee, &[ptr, size]);
+            }
+            Inst::ArenaFree { ptr, size } => {
+                let ptr = builder.use_var(variables[ptr.0 as usize]);
+                let size = builder.use_var(variables[size.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.arena_free_id, builder.func);
+                builder.ins().call(callee, &[ptr, size]);
+            }
+            Inst::AllocHeap { dst, size } => {
+                let size = builder.use_var(variables[size.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.alloc_id, builder.func);
+                let call = builder.ins().call(callee, &[size]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::HeapStrClone { dst, src } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.heap_clone_str_id, builder.func);
+                let call = builder.ins().call(callee, &[src]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::ListReverse { dst, src } => {
                 let src = builder.use_var(variables[src.0 as usize]);
@@ -2611,6 +2647,8 @@ struct StubLayout {
     shared_copy_str: usize,
     arena_alloc: usize,
     arena_clone_str: usize,
+    arena_free: usize,
+    heap_clone_str: usize,
     list_get_safe: usize,
 }
 
@@ -2857,6 +2895,8 @@ fn link_object(
         ("pl_shared_copy_str", Some(stubs.shared_copy_str)),
         ("pl_arena_alloc", Some(stubs.arena_alloc)),
         ("pl_arena_clone_str", Some(stubs.arena_clone_str)),
+        ("pl_arena_free", Some(stubs.arena_free)),
+        ("pl_heap_clone_str", Some(stubs.heap_clone_str)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -5743,6 +5783,19 @@ mod tests {
              \x20   let ys = xs | map (x -> x + 1)\n\
              \x20   let zs = push(ys, i)\n\
              \x20   let ws = reverse(zs)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let m: Mutex[[Int]] = mutex([0])\n\
+             \x20 let ch: Chan[[Int]] = chan()\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 200000 {\n\
+             \x20   mutex_set(m, [i, i + 1])\n\
+             \x20   let xs = mutex_get(m)\n\
+             \x20   send(ch, [i, i + 2])\n\
+             \x20   let ys = recv(ch)\n\
              \x20   i := i + 1\n\
              \x20 }\n\
              \x20 println(\"done\")\n\

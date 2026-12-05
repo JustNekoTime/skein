@@ -33,6 +33,14 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **17:47–18:01 — shared arena free-list и copy-out.** арена получила
+  small free-list/lock, `pl_arena_alloc` first-fit/split и
+  `pl_arena_free` top-rewind/merge; `ArenaFree`/`AllocHeap`/
+  `HeapStrClone`/`deep_copy_to_heap`; get/read/recv копируют значение в
+  heap, set/write/recv/update освобождают старое arena-значение;
+  временные heap-значения после shared-copy освобождаются. Зачем:
+  убрать утечку shared-значений и временных списков. Дало: 1M циклов
+  mutex/chan с `[[Int]]` без OOM.
 - **17:38–17:47 — copy-retaining builtins shallow-free.** list-builtins
   (`map`/`where`/`fold`/`each`/`push`/`reverse`/`take`/`drop`/`head`/
   `last`/`sum`/`join`) освобождают контейнер-источник; убран leak
@@ -209,7 +217,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–17:47 — проверка.** 275 тестов, clippy чист, все примеры,
+- **23:35–18:01 — проверка.** 275 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

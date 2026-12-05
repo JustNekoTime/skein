@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — refcount/Drop для shared-arena значений и общий epoll-реактор для native TCP.
+Дальше — освобождение immutable Shared-ячеек/handle-блоков и общий epoll-реактор для native TCP.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -380,10 +380,11 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   negation-as-failure.
 - Native Drop освобождает owned-значения в per-process heap (строки,
   списки, записи, ADT, параметры, неиспользованные локали). Shared-arena
-  значения (deep-copy для `Shared`/`Mutex`/`Chan`) живут до конца
-  процесса; list-builtins (`map`/`push`/`reverse`/`head` и т.п.)
-  освобождают контейнер-источник, но элементы, попавшие в результат, не
-  освобождаются повторно. Native TCP использует
+  ячейки и handle-блоки живут до конца процесса; shared-get/read/recv
+  копируют значение в heap, set/write/recv/update освобождают старое
+  arena-значение; immutable `Shared` ячейки не освобождаются. list-builtins (`map`/`push`/`reverse`/
+  `head` и т.п.) освобождают контейнер-источник, но элементы, попавшие в
+  результат, не освобождаются повторно. Native TCP использует
   блокирующие syscalls на задачу и не имеет общего epoll-реактора
   (отмена через `cancel` работает).
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и

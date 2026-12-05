@@ -50,6 +50,17 @@
 - Дало: 5M циклов с аллокациями, `len(s)`, `consume(s)`, `s + "c"`,
   `int(s)` без OOM.
 
+### 17:47–18:01 — shared arena free-list и copy-out
+- Арена: 32-байтный заголовок (offset, chunk free-list, lock, small
+  free-list); `pl_arena_alloc` first-fit/split, `pl_arena_free`
+  top-rewind/merge.
+- `ArenaFree`/`AllocHeap`/`HeapStrClone`/`deep_copy_to_heap`;
+  shared_get/read/recv копируют в heap, set/write/recv/update
+  освобождают старое arena-значение; временные heap-значения после
+  shared-copy освобождаются.
+- Дало: 1M циклов mutex/chan с `[[Int]]` без OOM на x86-64/ARM64.
+- Осталось: immutable Shared-ячейки/handle-блоки и epoll.
+
 ### 17:38–17:47 — copy-retaining builtins shallow-free
 - list-builtins (`map`/`where`/`fold`/`each`/`push`/`reverse`/`take`/
   `drop`/`head`/`last`/`sum`/`join`) освобождают контейнер-источник.

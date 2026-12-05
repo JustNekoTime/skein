@@ -88,6 +88,8 @@ _start:
     str x0, [x9]
     str xzr, [x0]
     str xzr, [x0, #8]
+    str xzr, [x0, #16]
+    str xzr, [x0, #24]
     mov x10, x0
     movz x11, #0x80, lsl #16
 .arena_main_retry_a:
@@ -95,7 +97,7 @@ _start:
     add x13, x12, x11
     stlxr w14, x13, [x10]
     cbnz w14, .arena_main_retry_a
-    add x13, x10, #16
+    add x13, x10, #32
     add x13, x13, x12
     movz x14, #0x0100, lsl #16
     str x13, [x14]
@@ -203,6 +205,7 @@ pl_panic:
 # pl_alloc(size) -> ptr: bump-allocator.
 .global pl_alloc
 pl_alloc:
+.Lalloc_a:
     add x0, x0, #15
     and x0, x0, #-16
     mov x14, x0
@@ -3555,7 +3558,7 @@ pl_spawn_begin:
     b.hi .spawn_err_a
     stlxr w11, x10, [x14]
     cbnz w11, .spawn_chunk_bump_a
-    add x10, x14, #16
+    add x10, x14, #32
     add x9, x10, x9
     str x9, [sp, #32]
 .spawn_chunk_have_a:
@@ -3798,6 +3801,37 @@ pl_task_release:
     stlxr w12, x9, [x8]
     cbnz w12, .task_release_retry_a
 .task_release_done_a:
+    ret
+
+# pl_heap_clone_str(Str*) -> Str* в per-process heap.
+.balign 4
+.global pl_heap_clone_str
+pl_heap_clone_str:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x0, x1, [sp, #-16]!
+    ldr x1, [x0]
+    str x1, [sp, #-16]!
+    add x0, x1, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    bl .Lalloc_a
+    mov x10, x0
+    ldr x1, [sp], #16
+    str x1, [x10]
+    add x9, x10, #8
+    ldr x0, [sp], #16
+    add x0, x0, #8
+    mov x2, x1
+.heap_clone_loop_a:
+    cbz x2, .heap_clone_done_a
+    ldrb w3, [x0], #1
+    strb w3, [x9], #1
+    sub x2, x2, #1
+    b .heap_clone_loop_a
+.heap_clone_done_a:
+    mov x0, x10
+    ldp x29, x30, [sp], #16
     ret
 
 # pl_arena_clone_str(Str*) -> Str* в shared-арене.
@@ -4707,29 +4741,151 @@ pl_arena_alloc:
 .Larena_alloc_a:
     add x0, x0, #15
     and x0, x0, #-16
+    mov x14, x0
     movz x9, #0x0100, lsl #16
     movz x10, #0x80c0
     add x9, x9, x10
     ldr x9, [x9]
     cbz x9, .shared_err_a
+    add x12, x9, #16
+.arena_lock_a:
+    mov w10, #1
+    ldaxr w11, [x12]
+    cbnz w11, .arena_wait_a
+    stxr w13, w10, [x12]
+    cbnz w13, .arena_lock_a
+    b .arena_locked_a
+.arena_wait_a:
+    clrex
+    yield
+    b .arena_lock_a
+.arena_locked_a:
+    add x13, x9, #24
+    ldr x10, [x13]
+    mov x11, #0
+.arena_search_a:
+    cbz x10, .arena_bump_a
+    ldr x12, [x10, #8]
+    cmp x12, x14
+    b.lo .arena_next_a
+    ldr x15, [x10]
+    cbz x11, .arena_head_a
+    str x15, [x11]
+    b .arena_unlinked_a
+.arena_head_a:
+    str x15, [x13]
+.arena_unlinked_a:
+    add x15, x14, #16
+    cmp x12, x15
+    b.lo .arena_return_a
+    add x15, x10, x14
+    sub x12, x12, x14
+    str x12, [x15, #8]
+    ldr x12, [x13]
+    str x12, [x15]
+    str x15, [x13]
+.arena_return_a:
+    add x12, x9, #16
+    stlr wzr, [x12]
+    mov x0, x10
+    ret
+.arena_next_a:
+    mov x11, x10
+    ldr x10, [x10]
+    b .arena_search_a
+.arena_bump_a:
     ldr x10, [x9]
-.shared_alloc_retry_a:
-    add x11, x10, x0
+    add x11, x10, x14
     movz x12, #0x0400, lsl #16
     sub x12, x12, #8
     cmp x11, x12
-    b.hi .shared_err_a
-    ldaxr x12, [x9]
-    cmp x12, x10
-    b.ne .shared_alloc_reload_a
-    stlxr w13, x11, [x9]
-    cbnz w13, .shared_alloc_retry_a
-    add x0, x9, #16
+    b.hi .arena_alloc_fail_a
+    str x11, [x9]
+    add x0, x9, #32
     add x0, x0, x10
+    add x12, x9, #16
+    stlr wzr, [x12]
     ret
-.shared_alloc_reload_a:
-    mov x10, x12
-    b .shared_alloc_retry_a
+.arena_alloc_fail_a:
+    add x12, x9, #16
+    stlr wzr, [x12]
+    b .shared_err_a
+
+# pl_arena_free(ptr, size): small free-list + top-rewind.
+.balign 4
+.global pl_arena_free
+pl_arena_free:
+    add x1, x1, #15
+    and x1, x1, #-16
+    movz x9, #0x0100, lsl #16
+    movz x10, #0x80c0
+    add x9, x9, x10
+    ldr x9, [x9]
+    cbz x9, .arena_free_done_a
+    add x10, x9, #32
+    cmp x0, x10
+    b.lo .arena_free_done_a
+    movz x10, #0x0400, lsl #16
+    add x10, x9, x10
+    cmp x0, x10
+    b.hs .arena_free_done_a
+    add x12, x9, #16
+.arena_free_lock_a:
+    mov w10, #1
+    ldaxr w11, [x12]
+    cbnz w11, .arena_free_wait_a
+    stxr w13, w10, [x12]
+    cbnz w13, .arena_free_lock_a
+    b .arena_free_locked_a
+.arena_free_wait_a:
+    clrex
+    yield
+    b .arena_free_lock_a
+.arena_free_locked_a:
+    ldr x10, [x9]
+    add x10, x10, x9
+    add x10, x10, #32
+    add x11, x0, x1
+    cmp x11, x10
+    b.ne .arena_free_push_a
+.arena_free_rewind_a:
+    sub x10, x0, x9
+    sub x10, x10, #32
+    str x10, [x9]
+    add x13, x9, #24
+    ldr x10, [x13]
+    mov x11, #0
+.arena_free_scan_a:
+    cbz x10, .arena_free_unlock_a
+    ldr x12, [x10, #8]
+    add x14, x10, x12
+    cmp x14, x0
+    b.eq .arena_free_merge_a
+    mov x11, x10
+    ldr x10, [x10]
+    b .arena_free_scan_a
+.arena_free_merge_a:
+    ldr x14, [x10]
+    cbz x11, .arena_free_merge_head_a
+    str x14, [x11]
+    b .arena_free_merged_a
+.arena_free_merge_head_a:
+    str x14, [x13]
+.arena_free_merged_a:
+    mov x0, x10
+    ldr x1, [x10, #8]
+    b .arena_free_rewind_a
+.arena_free_push_a:
+    add x13, x9, #24
+    ldr x10, [x13]
+    str x10, [x0]
+    str x1, [x0, #8]
+    str x0, [x13]
+.arena_free_unlock_a:
+    add x12, x9, #16
+    stlr wzr, [x12]
+.arena_free_done_a:
+    ret
 
 # pl_shared_new(value) -> Shared*.
 .balign 4

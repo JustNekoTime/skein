@@ -352,6 +352,18 @@ pub enum Inst {
         ptr: Reg,
         size: Reg,
     },
+    ArenaFree {
+        ptr: Reg,
+        size: Reg,
+    },
+    AllocHeap {
+        dst: Reg,
+        size: Reg,
+    },
+    HeapStrClone {
+        dst: Reg,
+        src: Reg,
+    },
     ListReverse {
         dst: Reg,
         src: Reg,
@@ -2220,7 +2232,7 @@ impl<'a> FunctionLowerer<'a> {
                             && !self.moved_regs.contains(&dst)
                         {
                             let old_ty = self.owned_regs[&dst];
-                            self.deep_free(Value::scalar(old_ty, dst), 0)?;
+                            self.deep_free(Value::scalar(old_ty, dst), 0, false)?;
                         }
                         if !self.box_locals && Self::owns_memory(target.ty) {
                             self.owned_regs.insert(dst, target.ty);
@@ -3464,10 +3476,19 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 let dst = self.alloc_reg(Type::Int);
                 self.emit(Inst::SharedCopy { dst, src });
+                self.deep_free(value, 0, false)?;
+                if let Some(reg) = value.reg {
+                    self.moved_regs.insert(reg);
+                }
                 return Ok(dst);
             }
             let copied = self.deep_copy_to_arena(value, 0, span)?;
-            self.value_to_raw(copied, elem, span)
+            let raw = self.value_to_raw(copied, elem, span)?;
+            self.deep_free(value, 0, false)?;
+            if let Some(reg) = value.reg {
+                self.moved_regs.insert(reg);
+            }
+            Ok(raw)
         } else {
             self.value_to_raw(value, elem, span)
         }
@@ -3651,7 +3672,8 @@ impl<'a> FunctionLowerer<'a> {
                     elem,
                     kind: 0,
                 });
-                Ok(Some(self.raw_to_value(raw, elem)))
+                let stored = self.raw_to_value(raw, elem);
+                Ok(Some(self.deep_copy_to_heap(stored, 0, args[0].span())?))
             }
             "mutex" => {
                 arity(1)?;
@@ -3672,7 +3694,8 @@ impl<'a> FunctionLowerer<'a> {
                     elem,
                     kind: 1,
                 });
-                Ok(Some(self.raw_to_value(raw, elem)))
+                let stored = self.raw_to_value(raw, elem);
+                Ok(Some(self.deep_copy_to_heap(stored, 0, args[0].span())?))
             }
             "mutex_set" => {
                 arity(2)?;
@@ -3681,6 +3704,11 @@ impl<'a> FunctionLowerer<'a> {
                 let elem = self
                     .handle_elem(id)
                     .ok_or_else(|| LowerError::new("Mutex без типа", span))?;
+                let old = self.alloc_reg(Type::Int);
+                self.emit(Inst::HandleReadRaw {
+                    dst: old,
+                    handle: ptr,
+                });
                 let new_value = self.lower_expr(&args[1])?;
                 let raw = self.value_to_shared_raw(new_value, elem, args[1].span())?;
                 self.emit(Inst::HandleSet {
@@ -3689,6 +3717,7 @@ impl<'a> FunctionLowerer<'a> {
                     elem,
                     kind: 1,
                 });
+                self.deep_free(Value::scalar(elem.ty(), old), 0, true)?;
                 Ok(Some(Value::unit()))
             }
             "mutex_update" => {
@@ -3704,7 +3733,9 @@ impl<'a> FunctionLowerer<'a> {
                     dst: raw,
                     handle: ptr,
                 });
-                let current = self.raw_to_value(raw, elem);
+                let old_raw = raw;
+                let stored = self.raw_to_value(old_raw, elem);
+                let current = self.deep_copy_to_heap(stored, 0, span)?;
                 let updated = self.lower_lambda_apply(&args[1], &[current], span)?;
                 if updated.ty != elem.ty() {
                     return Err(LowerError::new(
@@ -3716,12 +3747,13 @@ impl<'a> FunctionLowerer<'a> {
                         args[1].span(),
                     ));
                 }
-                let raw = self.value_to_shared_raw(updated, elem, args[1].span())?;
+                let new_raw = self.value_to_shared_raw(updated, elem, args[1].span())?;
                 self.emit(Inst::HandleWriteRaw {
                     handle: ptr,
-                    value: raw,
+                    value: new_raw,
                 });
                 self.emit(Inst::HandleUnlock { handle: ptr });
+                self.deep_free(Value::scalar(elem.ty(), old_raw), 0, true)?;
                 Ok(Some(Value::unit()))
             }
             "rwlock" => {
@@ -3743,7 +3775,8 @@ impl<'a> FunctionLowerer<'a> {
                     elem,
                     kind: 2,
                 });
-                Ok(Some(self.raw_to_value(raw, elem)))
+                let stored = self.raw_to_value(raw, elem);
+                Ok(Some(self.deep_copy_to_heap(stored, 0, args[0].span())?))
             }
             "rw_write" => {
                 arity(2)?;
@@ -3752,6 +3785,11 @@ impl<'a> FunctionLowerer<'a> {
                 let elem = self
                     .handle_elem(id)
                     .ok_or_else(|| LowerError::new("RwLock без типа", span))?;
+                let old = self.alloc_reg(Type::Int);
+                self.emit(Inst::HandleReadRaw {
+                    dst: old,
+                    handle: ptr,
+                });
                 let new_value = self.lower_expr(&args[1])?;
                 let raw = self.value_to_shared_raw(new_value, elem, args[1].span())?;
                 self.emit(Inst::HandleSet {
@@ -3760,6 +3798,7 @@ impl<'a> FunctionLowerer<'a> {
                     elem,
                     kind: 2,
                 });
+                self.deep_free(Value::scalar(elem.ty(), old), 0, true)?;
                 Ok(Some(Value::unit()))
             }
             "send" => {
@@ -3816,7 +3855,10 @@ impl<'a> FunctionLowerer<'a> {
                             chan: reg,
                             elem,
                         });
-                        return Ok(Some(self.raw_to_value(raw, elem)));
+                        let copied =
+                            self.deep_copy_to_heap(Value::scalar(elem.ty(), raw), 0, span)?;
+                        self.deep_free(Value::scalar(elem.ty(), raw), 0, true)?;
+                        return Ok(Some(copied));
                     }
                 }
                 let (id, ptr) = self.handle_parts(value, "Chan", args[0].span())?;
@@ -3829,7 +3871,9 @@ impl<'a> FunctionLowerer<'a> {
                     chan: ptr,
                     elem,
                 });
-                Ok(Some(self.raw_to_value(raw, elem)))
+                let copied = self.deep_copy_to_heap(Value::scalar(elem.ty(), raw), 0, span)?;
+                self.deep_free(Value::scalar(elem.ty(), raw), 0, true)?;
+                Ok(Some(copied))
             }
             "chan" => {
                 let dst = self.alloc_reg(Type::Int);
@@ -6198,7 +6242,7 @@ impl<'a> FunctionLowerer<'a> {
                     list,
                     separator,
                 });
-                self.deep_free(Value::scalar(Type::List(ElemType::Str), list), 0)?;
+                self.deep_free(Value::scalar(Type::List(ElemType::Str), list), 0, false)?;
                 self.restore_direct_args(args);
                 Ok(Some(Value::scalar(Type::Str, dst)))
             }
@@ -6463,7 +6507,7 @@ impl<'a> FunctionLowerer<'a> {
         )
     }
 
-    fn deep_free(&mut self, value: Value, depth: usize) -> Result<(), LowerError> {
+    fn deep_free(&mut self, value: Value, depth: usize, arena: bool) -> Result<(), LowerError> {
         if depth > 16 || !Self::owns_memory(value.ty) {
             return Ok(());
         }
@@ -6482,7 +6526,11 @@ impl<'a> FunctionLowerer<'a> {
                     lhs: len,
                     rhs: header,
                 });
-                self.emit(Inst::Free { ptr: src, size });
+                if arena {
+                    self.emit(Inst::ArenaFree { ptr: src, size });
+                } else {
+                    self.emit(Inst::Free { ptr: src, size });
+                }
             }
             Type::List(_) | Type::NestedList(_) => {
                 let elem = match value.ty {
@@ -6523,7 +6571,7 @@ impl<'a> FunctionLowerer<'a> {
                     index,
                     elem,
                 });
-                self.deep_free(Value::scalar(elem.ty(), item), depth + 1)?;
+                self.deep_free(Value::scalar(elem.ty(), item), depth + 1, arena)?;
                 self.emit(Inst::Binary {
                     dst: index,
                     op: BinaryOp::Add,
@@ -6548,7 +6596,11 @@ impl<'a> FunctionLowerer<'a> {
                     lhs: bytes,
                     rhs: header,
                 });
-                self.emit(Inst::Free { ptr: src, size });
+                if arena {
+                    self.emit(Inst::ArenaFree { ptr: src, size });
+                } else {
+                    self.emit(Inst::Free { ptr: src, size });
+                }
             }
             Type::Record(id) => {
                 let layout = self.layouts.records[id.0 as usize].clone();
@@ -6560,10 +6612,14 @@ impl<'a> FunctionLowerer<'a> {
                         offset: (index as u32) * 8,
                         ty: field.ty,
                     });
-                    self.deep_free(Value::scalar(field.ty.ty(), field_reg), depth + 1)?;
+                    self.deep_free(Value::scalar(field.ty.ty(), field_reg), depth + 1, arena)?;
                 }
                 let size = self.const_int((layout.fields.len() as i64 * 8).max(8));
-                self.emit(Inst::Free { ptr: src, size });
+                if arena {
+                    self.emit(Inst::ArenaFree { ptr: src, size });
+                } else {
+                    self.emit(Inst::Free { ptr: src, size });
+                }
             }
             Type::Adt(id) => {
                 let layout = self.layouts.adts[id.0 as usize].clone();
@@ -6595,14 +6651,18 @@ impl<'a> FunctionLowerer<'a> {
                             offset: 8 + (index as u32) * 8,
                             ty: *field,
                         });
-                        self.deep_free(Value::scalar(field.ty(), field_reg), depth + 1)?;
+                        self.deep_free(Value::scalar(field.ty(), field_reg), depth + 1, arena)?;
                     }
                     self.emit(Inst::Jump(end));
                     self.emit(Inst::Label(next));
                 }
                 self.emit(Inst::Label(end));
                 let size = self.const_int(8 + layout.max_fields as i64 * 8);
-                self.emit(Inst::Free { ptr: src, size });
+                if arena {
+                    self.emit(Inst::ArenaFree { ptr: src, size });
+                } else {
+                    self.emit(Inst::Free { ptr: src, size });
+                }
             }
             _ => {}
         }
@@ -6650,7 +6710,7 @@ impl<'a> FunctionLowerer<'a> {
         for reg in regs {
             if let Some(ty) = self.owned_regs.remove(&reg) {
                 self.moved_regs.remove(&reg);
-                self.deep_free(Value::scalar(ty, reg), 0)?;
+                self.deep_free(Value::scalar(ty, reg), 0, false)?;
             }
         }
         Ok(())
@@ -6703,10 +6763,38 @@ impl<'a> FunctionLowerer<'a> {
         dst
     }
 
+    fn alloc_value(&mut self, size: Reg, arena: bool) -> Reg {
+        if arena {
+            return self.alloc_shared(size);
+        }
+        let dst = self.alloc_reg(Type::Int);
+        self.emit(Inst::AllocHeap { dst, size });
+        dst
+    }
+
     fn deep_copy_to_arena(
         &mut self,
         value: Value,
         depth: usize,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        self.deep_copy(value, depth, true, span)
+    }
+
+    fn deep_copy_to_heap(
+        &mut self,
+        value: Value,
+        depth: usize,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        self.deep_copy(value, depth, false, span)
+    }
+
+    fn deep_copy(
+        &mut self,
+        value: Value,
+        depth: usize,
+        arena: bool,
         span: Span,
     ) -> Result<Value, LowerError> {
         if depth > 16 {
@@ -6719,7 +6807,11 @@ impl<'a> FunctionLowerer<'a> {
                     return Err(LowerError::new("значение без регистра", span));
                 };
                 let dst = self.alloc_reg(value.ty);
-                self.emit(Inst::ArenaStrClone { dst, src });
+                if arena {
+                    self.emit(Inst::ArenaStrClone { dst, src });
+                } else {
+                    self.emit(Inst::HeapStrClone { dst, src });
+                }
                 Ok(Value::scalar(value.ty, dst))
             }
             Type::Ref(id) => {
@@ -6734,12 +6826,12 @@ impl<'a> FunctionLowerer<'a> {
                     ty: info.inner,
                 });
                 let copied =
-                    self.deep_copy_to_arena(Value::scalar(info.inner, inner), depth + 1, span)?;
+                    self.deep_copy(Value::scalar(info.inner, inner), depth + 1, arena, span)?;
                 let Some(copied) = copied.reg else {
                     return Err(LowerError::new("ссылка без значения", span));
                 };
                 let size = self.const_int(8);
-                let box_ptr = self.alloc_shared(size);
+                let box_ptr = self.alloc_value(size, arena);
                 self.emit(Inst::FieldStore {
                     base: box_ptr,
                     offset: 0,
@@ -6775,7 +6867,7 @@ impl<'a> FunctionLowerer<'a> {
                     lhs: bytes,
                     rhs: header,
                 });
-                let dst = self.alloc_shared(size);
+                let dst = self.alloc_value(size, arena);
                 self.emit(Inst::FieldStore {
                     base: dst,
                     offset: 0,
@@ -6814,7 +6906,7 @@ impl<'a> FunctionLowerer<'a> {
                     elem,
                 });
                 let copied =
-                    self.deep_copy_to_arena(Value::scalar(elem.ty(), item), depth + 1, span)?;
+                    self.deep_copy(Value::scalar(elem.ty(), item), depth + 1, arena, span)?;
                 let Some(copied) = copied.reg else {
                     return Err(LowerError::new("элемент без значения", span));
                 };
@@ -6862,7 +6954,7 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 let layout = self.layouts.records[id.0 as usize].clone();
                 let size = self.const_int((layout.fields.len() as i64 * 8).max(8));
-                let dst = self.alloc_shared(size);
+                let dst = self.alloc_value(size, arena);
                 for (index, field) in layout.fields.iter().enumerate() {
                     let field_reg = self.alloc_reg(field.ty.ty());
                     self.emit(Inst::FieldLoad {
@@ -6871,9 +6963,10 @@ impl<'a> FunctionLowerer<'a> {
                         offset: (index as u32) * 8,
                         ty: field.ty,
                     });
-                    let copied = self.deep_copy_to_arena(
+                    let copied = self.deep_copy(
                         Value::scalar(field.ty.ty(), field_reg),
                         depth + 1,
+                        arena,
                         span,
                     )?;
                     let Some(copied) = copied.reg else {
@@ -6894,7 +6987,7 @@ impl<'a> FunctionLowerer<'a> {
                 };
                 let layout = self.layouts.adts[id.0 as usize].clone();
                 let size = self.const_int(8 + layout.max_fields as i64 * 8);
-                let dst = self.alloc_shared(size);
+                let dst = self.alloc_value(size, arena);
                 let tag = self.alloc_reg(Type::Int);
                 self.emit(Inst::AdtTag { dst: tag, src });
                 self.emit(Inst::FieldStore {
@@ -6929,9 +7022,10 @@ impl<'a> FunctionLowerer<'a> {
                             offset: 8 + (index as u32) * 8,
                             ty: *field,
                         });
-                        let copied = self.deep_copy_to_arena(
+                        let copied = self.deep_copy(
                             Value::scalar(field.ty(), field_reg),
                             depth + 1,
+                            arena,
                             span,
                         )?;
                         let Some(copied) = copied.reg else {
@@ -9913,7 +10007,7 @@ impl<'a> FunctionLowerer<'a> {
         self.emit(Inst::Jump(head));
         self.emit(Inst::Label(end));
         if Self::is_copy_elem(elem) {
-            self.deep_free(Value::scalar(iterable_ty, list), 0)?;
+            self.deep_free(Value::scalar(iterable_ty, list), 0, false)?;
         }
         Ok(())
     }

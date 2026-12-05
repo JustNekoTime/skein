@@ -106,6 +106,8 @@ FIELDS = [
     ("shared_copy_str", "pl_shared_copy_str"),
     ("arena_alloc", "pl_arena_alloc"),
     ("arena_clone_str", "pl_arena_clone_str"),
+    ("arena_free", "pl_arena_free"),
+    ("heap_clone_str", "pl_heap_clone_str"),
     ("list_get_safe", "pl_list_get_safe"),
 ]
 

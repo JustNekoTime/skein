@@ -96,10 +96,12 @@ _start:
     mov qword ptr [ARENA_BASE], rax
     mov qword ptr [rax], 0
     mov qword ptr [rax+8], 0
+    mov qword ptr [rax+16], 0
+    mov qword ptr [rax+24], 0
     mov r8, rax
     mov rax, 0x800000
     lock xadd qword ptr [r8], rax
-    lea rdx, [r8+16]
+    lea rdx, [r8+32]
     add rdx, rax
     mov qword ptr [0x01000000], rdx
     mov qword ptr [HEAP_BASE], rdx
@@ -171,6 +173,7 @@ pl_println_int:
 # pl_alloc(size) -> ptr: free-list + bump в heap-чанке процесса.
 .global pl_alloc
 pl_alloc:
+.Lalloc:
     add rdi, 15
     and rdi, -16
     mov r8, rdi
@@ -216,7 +219,7 @@ pl_alloc:
     mov qword ptr [HEAP_CUR], rcx
     ret
 .alloc_oom:
-    mov edi, 1
+    mov edi, 22
     mov eax, 60          # exit
     syscall
 
@@ -3317,7 +3320,7 @@ pl_spawn_begin:
     add rcx, 0x400000
     cmp rcx, 0x3fffff8
     ja .spawn_err
-    lea rdx, [rdx+16]
+    lea rdx, [rdx+32]
     add rdx, rax
     mov [rsp+32], rdx
 .spawn_chunk_have:
@@ -3546,6 +3549,29 @@ pl_task_release:
     lock cmpxchg [r8+8], r9
     jne .task_release_retry
 .task_release_done:
+    ret
+
+# pl_heap_clone_str(Str*) -> Str* в per-process heap.
+.p2align 4
+.global pl_heap_clone_str
+pl_heap_clone_str:
+    sub rsp, 32
+    mov [rsp], rdi
+    mov rax, [rdi]
+    mov [rsp+8], rax
+    add rax, 8
+    add rax, 15
+    and rax, -16
+    mov rdi, rax
+    call .Lalloc
+    mov rdi, rax
+    mov rcx, [rsp+8]
+    mov [rdi], rcx
+    lea rdi, [rax+8]
+    mov rsi, [rsp]
+    lea rsi, [rsi+8]
+    rep movsb
+    add rsp, 32
     ret
 
 # pl_arena_clone_str(Str*) -> Str* в shared-арене.
@@ -4368,7 +4394,7 @@ pl_tcp_nonblocking:
 
 # ---- Shared memory primitives (fork-based tasks) ----
 
-# pl_arena_alloc(size) -> shared ptr.
+# pl_arena_alloc(size) -> shared ptr (lock + small free-list + bump).
 .p2align 4
 .global pl_arena_alloc
 pl_arena_alloc:
@@ -4378,16 +4404,130 @@ pl_arena_alloc:
     mov r8, qword ptr [ARENA_BASE]
     test r8, r8
     jz .shared_err
-.shared_alloc_retry:
+    mov r9, rdi
+.arena_lock:
+    mov eax, 1
+    lock xchg [r8+16], eax
+    test eax, eax
+    jz .arena_locked
+    pause
+    jmp .arena_lock
+.arena_locked:
+    mov r10, [r8+24]
+    xor r11d, r11d
+.arena_search:
+    test r10, r10
+    jz .arena_bump
+    mov rax, [r10+8]
+    cmp rax, r9
+    jb .arena_next
+    mov rcx, [r10]
+    test r11, r11
+    jz .arena_head
+    mov [r11], rcx
+    jmp .arena_unlinked
+.arena_head:
+    mov [r8+24], rcx
+.arena_unlinked:
+    mov rdx, r9
+    add rdx, 16
+    cmp rax, rdx
+    jb .arena_return
+    lea rcx, [r10+r9]
+    sub rax, r9
+    mov [rcx+8], rax
+    mov rdx, [r8+24]
+    mov [rcx], rdx
+    mov [r8+24], rcx
+.arena_return:
+    mov qword ptr [r8+16], 0
+    mov rax, r10
+    ret
+.arena_next:
+    mov r11, r10
+    mov r10, [r10]
+    jmp .arena_search
+.arena_bump:
     mov rax, [r8]
     mov rcx, rax
-    add rcx, rdi
+    add rcx, r9
     cmp rcx, 0x3fffff8
-    ja .shared_err
-    lock cmpxchg [r8], rcx
-    jne .shared_alloc_retry
+    ja .arena_alloc_fail
+    mov [r8], rcx
     add rax, r8
-    add rax, 16
+    add rax, 32
+    mov qword ptr [r8+16], 0
+    ret
+.arena_alloc_fail:
+    mov qword ptr [r8+16], 0
+    jmp .shared_err
+
+# pl_arena_free(ptr, size): вернуть блок в small free-list с top-rewind.
+.p2align 4
+.global pl_arena_free
+pl_arena_free:
+    add rsi, 15
+    and rsi, -16
+    mov r8, qword ptr [ARENA_BASE]
+    test r8, r8
+    jz .arena_free_done
+    lea rax, [r8+32]
+    cmp rdi, rax
+    jb .arena_free_done
+    lea rax, [r8+0x4000000]
+    cmp rdi, rax
+    jae .arena_free_done
+.arena_free_lock:
+    mov eax, 1
+    lock xchg [r8+16], eax
+    test eax, eax
+    jz .arena_free_locked
+    pause
+    jmp .arena_free_lock
+.arena_free_locked:
+    mov rax, [r8]
+    add rax, r8
+    add rax, 32
+    lea rcx, [rdi+rsi]
+    cmp rcx, rax
+    jne .arena_free_push
+.arena_free_rewind:
+    mov rax, rdi
+    sub rax, r8
+    sub rax, 32
+    mov [r8], rax
+    mov r10, [r8+24]
+    xor r11d, r11d
+.arena_free_scan:
+    test r10, r10
+    jz .arena_free_unlock
+    mov rax, [r10+8]
+    lea rcx, [r10+rax]
+    cmp rcx, rdi
+    je .arena_free_merge
+    mov r11, r10
+    mov r10, [r10]
+    jmp .arena_free_scan
+.arena_free_merge:
+    mov rcx, [r10]
+    test r11, r11
+    jz .arena_free_merge_head
+    mov [r11], rcx
+    jmp .arena_free_merged
+.arena_free_merge_head:
+    mov [r8+24], rcx
+.arena_free_merged:
+    mov rdi, r10
+    mov rsi, [r10+8]
+    jmp .arena_free_rewind
+.arena_free_push:
+    mov rax, [r8+24]
+    mov [rdi], rax
+    mov [rdi+8], rsi
+    mov [r8+24], rdi
+.arena_free_unlock:
+    mov qword ptr [r8+16], 0
+.arena_free_done:
     ret
 
 # pl_shared_new(value) -> Shared*.
@@ -4530,7 +4670,7 @@ pl_chan_recv:
     ret
 
 .shared_err:
-    mov edi, 1
+    mov edi, 21
     mov eax, 60
     syscall
 
