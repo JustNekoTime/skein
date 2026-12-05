@@ -52,60 +52,6 @@
 - Осталось: handle, ушедшие в агрегат/функцию/задачу, живут до конца
   процесса (нужен refcount).
 
-### 13:46–14:27 — `ad91339` Native file handles
-- `open`/`create`/`read`/`write`/`append`/`read_line`/`read_bytes`/`seek`/`truncate`/`close`.
-- Дало: потоковый fs-stdlib в native, roundtrip на x86-64/ARM64.
-
-### 14:27–15:05 — `7a48326` Native nested lists and generic ADTs
-- `[[T]]`, `Type::NestedList`, generic ADT monomorphization.
-- Дало: матрицы, `Box[T]`/`Pair[A,B]`/`Maybe[T]` в native.
-
-### 15:05–15:10 — `0b7ac89` Native TCP, shared primitives, type_of
-- TCP на raw syscalls, `Chan`/`Shared`/`Mutex`/`RwLock`, `type_of` shapes.
-- Дало: `async_channel.pl`, `shared_state.pl`, TCP echo в native.
-
-### 15:10–15:32 — `4b91502` Native polish
-- `print`, вывод `T` для `chan()`, рекурсивные generic ADT, record-алиасы,
-  безопасные list-паттерны, общий main-heap, Float без хвостовых нулей.
-- Дало: native `calculator.pl`, `linear_record.pl`, `linear_loop.pl`.
-
-### 15:32–15:58 — `9521d3c` Native references and borrowing
-- `Type::Ref`, `BoxNew`/`LoadRef`/`StoreRef`, `&`/`&mut`/`*`,
-  borrow splitting по полям/индексам/строкам, ref-параметры/возвраты.
-- Дало: `borrow*.pl`, `nll.pl`, `return_ref.pl`, `elf_patch.pl` в native.
-
-### 15:58–16:21 — `d8723fd` Native generics, traits, modules, open records, stack effects
-- Мономорфизация generic-функций, trait-резолвинг, сбор из модулей,
-  row-полиморфные записи, stack-effect пайплайны, печать tuple/списков.
-- Дало: все `examples/*.pl` собираются и работают нативно.
-
-### 16:21–16:37 — `64c399f` Aggregate show/str, refs in aggregates, return-only generics
-- `show`/`str` для списков/tuple/записей/ADT, `println` ADT,
-  `ElemType::Ref`, вывод `T` из expected-типа.
-- Дало: `show([1,2])`, `show(Some(3))`, `[&Int]`, `fn empty[T]() -> [T]`.
-
-### 16:37–17:17 — `15fb08d` Shared arena: chunk free-list and deep-copy
-- Заголовок арены `[offset, free_list]`, task-чанки возвращаются и
-  переиспользуются, deep-copy результатов/shared-агрегатов.
-- Дало: 100 последовательных spawn/await, `Chan[[Int]]`, `Mutex[[Str]]`.
-
-### 17:17–17:38 — `08cf3ad` Native Drop and allocator free-list
-- Per-process free-list (`pl_alloc` first-fit/split, `pl_free` top-rewind),
-  автоматический Drop owned-локалей/параметров/биндингов, рекурсивное
-  освобождение Str/Bytes/списков/записей/ADT, read-only builtins
-  возвращают владение.
-- Дало: 5M циклов с аллокациями, `len(s)`, `consume(s)`, `s + "c"`,
-  `int(s)` без OOM.
-
-### 17:38–17:47 — copy-retaining builtins shallow-free
-- list-builtins (`map`/`where`/`fold`/`each`/`push`/`reverse`/`take`/
-  `drop`/`head`/`last`/`sum`/`join`) освобождают контейнер-источник.
-- Убран leak старого list-аккумулятора в `map`/`where` и `value_to_str`;
-  `int`/`float`/`read_file`/`write_file`/`str_bytes` и Str/Bytes-операции
-  возвращают владение.
-- Дало: 200k циклов map/push/reverse без OOM; тест drop расширен.
-- Осталось: shared-arena refcount/Drop и epoll-реактор.
-
 ### 17:47–18:01 — shared arena free-list и copy-out
 - Арена: 32-байтный заголовок (offset, chunk free-list, lock, small
   free-list); `pl_arena_alloc` first-fit/split, `pl_arena_free`
@@ -116,3 +62,56 @@
   shared-copy освобождаются.
 - Дало: 1M циклов mutex/chan с `[[Int]]` без OOM на x86-64/ARM64.
 - Осталось: immutable Shared-ячейки/handle-блоки и epoll.
+### 17:38–17:47 — copy-retaining builtins shallow-free
+- list-builtins (`map`/`where`/`fold`/`each`/`push`/`reverse`/`take`/
+  `drop`/`head`/`last`/`sum`/`join`) освобождают контейнер-источник.
+- Убран leak старого list-аккумулятора в `map`/`where` и `value_to_str`;
+  `int`/`float`/`read_file`/`write_file`/`str_bytes` и Str/Bytes-операции
+  возвращают владение.
+- Дало: 200k циклов map/push/reverse без OOM; тест drop расширен.
+- Осталось: shared-arena refcount/Drop и epoll-реактор.
+
+### 17:17–17:38 — `08cf3ad` Native Drop and allocator free-list
+- Per-process free-list (`pl_alloc` first-fit/split, `pl_free` top-rewind),
+  автоматический Drop owned-локалей/параметров/биндингов, рекурсивное
+  освобождение Str/Bytes/списков/записей/ADT, read-only builtins
+  возвращают владение.
+- Дало: 5M циклов с аллокациями, `len(s)`, `consume(s)`, `s + "c"`,
+  `int(s)` без OOM.
+
+### 16:37–17:17 — `15fb08d` Shared arena: chunk free-list and deep-copy
+- Заголовок арены `[offset, free_list]`, task-чанки возвращаются и
+  переиспользуются, deep-copy результатов/shared-агрегатов.
+- Дало: 100 последовательных spawn/await, `Chan[[Int]]`, `Mutex[[Str]]`.
+
+### 16:21–16:37 — `64c399f` Aggregate show/str, refs in aggregates, return-only generics
+- `show`/`str` для списков/tuple/записей/ADT, `println` ADT,
+  `ElemType::Ref`, вывод `T` из expected-типа.
+- Дало: `show([1,2])`, `show(Some(3))`, `[&Int]`, `fn empty[T]() -> [T]`.
+
+### 15:58–16:21 — `d8723fd` Native generics, traits, modules, open records, stack effects
+- Мономорфизация generic-функций, trait-резолвинг, сбор из модулей,
+  row-полиморфные записи, stack-effect пайплайны, печать tuple/списков.
+- Дало: все `examples/*.pl` собираются и работают нативно.
+
+### 15:32–15:58 — `9521d3c` Native references and borrowing
+- `Type::Ref`, `BoxNew`/`LoadRef`/`StoreRef`, `&`/`&mut`/`*`,
+  borrow splitting по полям/индексам/строкам, ref-параметры/возвраты.
+- Дало: `borrow*.pl`, `nll.pl`, `return_ref.pl`, `elf_patch.pl` в native.
+
+### 15:10–15:32 — `4b91502` Native polish
+- `print`, вывод `T` для `chan()`, рекурсивные generic ADT, record-алиасы,
+  безопасные list-паттерны, общий main-heap, Float без хвостовых нулей.
+- Дало: native `calculator.pl`, `linear_record.pl`, `linear_loop.pl`.
+
+### 15:05–15:10 — `0b7ac89` Native TCP, shared primitives, type_of
+- TCP на raw syscalls, `Chan`/`Shared`/`Mutex`/`RwLock`, `type_of` shapes.
+- Дало: `async_channel.pl`, `shared_state.pl`, TCP echo в native.
+
+### 14:27–15:05 — `7a48326` Native nested lists and generic ADTs
+- `[[T]]`, `Type::NestedList`, generic ADT monomorphization.
+- Дало: матрицы, `Box[T]`/`Pair[A,B]`/`Maybe[T]` в native.
+
+### 13:46–14:27 — `ad91339` Native file handles
+- `open`/`create`/`read`/`write`/`append`/`read_line`/`read_bytes`/`seek`/`truncate`/`close`.
+- Дало: потоковый fs-stdlib в native, roundtrip на x86-64/ARM64.
