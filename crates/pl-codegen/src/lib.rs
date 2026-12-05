@@ -105,6 +105,7 @@ fn cl_type(ty: Type) -> Option<cl::Type> {
         | Type::Char
         | Type::Bytes
         | Type::List(_)
+        | Type::NestedList(_)
         | Type::Record(_)
         | Type::Adt(_) => Some(cl::I64),
         Type::Float => Some(cl::F64),
@@ -1246,7 +1247,12 @@ fn compile_function(
                     Type::Unit => 0,
                     Type::Int | Type::Bool | Type::Char => 1,
                     Type::Float => 2,
-                    Type::Str | Type::Bytes | Type::List(_) | Type::Record(_) | Type::Adt(_) => 3,
+                    Type::Str
+                    | Type::Bytes
+                    | Type::List(_)
+                    | Type::NestedList(_)
+                    | Type::Record(_)
+                    | Type::Adt(_) => 3,
                 };
                 let kind = builder.ins().iconst(cl::I64, kind);
                 let callee = compiled
@@ -4540,6 +4546,97 @@ mod tests {
             let output = run_command(command);
             let _ = std::fs::remove_file(elf_path);
             let _ = std::fs::remove_file(&path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_nested_lists() {
+        let source = "fn grid() -> [[Int]] { [[1, 2], [3, 4]] }\n\
+             fn main() {\n\
+             \x20 println(len([[1, 2], [3, 4]]))\n\
+             \x20 println(len([[1, 2], [3, 4]][0]))\n\
+             \x20 println([[1, 2], [3, 4]][0][1])\n\
+             \x20 let g = grid()\n\
+             \x20 println(g[1][0])\n\
+             \x20 for row in g { for x in row { println(x) } }\n\
+             }";
+        let expected = "2\n2\n2\n3\n1\n2\n3\n4\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_nested_list_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_generic_adts() {
+        let source = "type Box[T] = Box(T)\n\
+             type Pair[A, B] = Pair(A, B)\n\
+             type Maybe[T] = Nothing | Just(T)\n\
+             type Wrap[T] = Wrap(Option[T])\n\
+             fn unbox(b: Box[Int]) -> Int { match b { Box(v) => v } }\n\
+             fn main() {\n\
+             \x20 println(unbox(Box(42)))\n\
+             \x20 match Pair(1, \"x\") { Pair(a, s) => println(a) }\n\
+             \x20 let m: Maybe[Int] = Just(7)\n\
+             \x20 match m { Nothing => println(\"nothing\"), Just(v) => println(v) }\n\
+             \x20 let n: Maybe[Int] = Nothing\n\
+             \x20 match n { Nothing => println(\"none\"), Just(v) => println(v) }\n\
+             \x20 match Wrap(Some(5)) { Wrap(o) => match o { None => println(0), Some(v) => println(v) } }\n\
+             }";
+        let expected = "42\n1\n7\nnone\n5\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_generic_adt_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
             assert_eq!(output.status.code(), Some(0));
         }

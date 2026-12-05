@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — list-of-list, generic ADT, TCP и Chan/Shared/Mutex в native, освобождение shared-арен.
+Дальше — TCP и Chan/Shared/Mutex в native, освобождение shared-арен.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -257,12 +257,11 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 ## Ограничения M4b
 
-- Нативно поддерживаются `Int`, `Bool`, `Char`, `Str`, `[Int]`/`[Bool]`/`[Str]`/`[Char]`,
-  закрытые записи из скалярных полей, мономорфные ADT, `match`,
-  `()` и прямые функции; пайплайны и generic ADT остаются
-  в интерпретаторе.
-- В native-`match` нет tuple-паттернов и вложенных ADT; list- и
-  or-паттерны поддержаны. Guard при неудаче уходит в fallback.
+- Нативно поддерживаются `Int`, `Bool`, `Char`, `Str`, `Bytes`, списки
+  (включая `[[T]]`), записи, мономорфные и generic ADT, tuple,
+  пайплайны/лямбды, `Option`/`Result`/`?`, file handles.
+- В native-`match` поддержаны ADT-, tuple-, list-, or- и литеральные
+  паттерны; guard при неудаче уходит в fallback.
 - `panic` даёт код 101, `exit(code)` — заданный код 0..255.
 - Аргументы `main` — `[Str]`; argv[0] отбрасывается, окружение не передаётся.
 - Вывод перед `exit`/`panic` теперь не теряется ни в интерпретаторе, ни в native.
@@ -375,8 +374,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   по 4 MiB (не освобождаются, ~16 задач).
 - Native `solve` вычисляется статически; non-ground `not` разрешён как
   negation-as-failure.
-- Native list-of-list, generic ADT, TCP и Chan/Shared/Mutex пока не
-  lowering'ятся; file handles уже есть.
+- Native TCP и Chan/Shared/Mutex пока не lowering'ятся; list-of-list,
+  generic ADT и file handles уже есть.
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и
   `split_whitespace` понимают Unicode whitespace; `split("")` и
   `replace("", ...)` совпадают с Rust.

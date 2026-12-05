@@ -22,6 +22,7 @@ pub enum ElemType {
     Str,
     Char,
     Bytes,
+    List(u32),
     Adt(AdtId),
     Record(RecordId),
 }
@@ -35,6 +36,7 @@ impl ElemType {
             ElemType::Str => Type::Str,
             ElemType::Char => Type::Char,
             ElemType::Bytes => Type::Bytes,
+            ElemType::List(id) => Type::NestedList(id),
             ElemType::Adt(id) => Type::Adt(id),
             ElemType::Record(id) => Type::Record(id),
         }
@@ -88,6 +90,7 @@ pub enum Type {
     List(ElemType),
     Record(RecordId),
     Adt(AdtId),
+    NestedList(u32),
 }
 
 impl Type {
@@ -103,6 +106,7 @@ impl Type {
             Type::List(elem) => format!("[{}]", elem.name()),
             Type::Record(id) => format!("record#{}", id.0),
             Type::Adt(id) => format!("adt#{}", id.0),
+            Type::NestedList(_) => "list".to_string(),
         }
     }
 }
@@ -591,7 +595,17 @@ struct Layouts {
     adts: Vec<AdtLayout>,
     adt_by_name: HashMap<String, AdtId>,
     builtin_adts: HashMap<(String, Vec<ElemType>), AdtId>,
+    list_elems: Vec<ElemType>,
+    generic_adts: HashMap<String, pl_ast::TypeDecl>,
+    generic_constructors: HashMap<String, GenericConstructor>,
     constructors: HashMap<String, ConstructorInfo>,
+}
+
+#[derive(Clone, Debug)]
+struct GenericConstructor {
+    adt_name: String,
+    variant: u32,
+    fields: Vec<TypeExpr>,
 }
 
 #[derive(Clone, Debug)]
@@ -621,6 +635,141 @@ impl Layouts {
                 .map(|(name, ty)| RecordField { name, ty })
                 .collect(),
         });
+        id
+    }
+
+    fn resolve_generic_type(
+        &mut self,
+        expr: &TypeExpr,
+        subst: &HashMap<String, Type>,
+    ) -> Result<Type, LowerError> {
+        match expr {
+            TypeExpr::Named { path, args, span } => {
+                let Some(name) = path.last() else {
+                    return Err(LowerError::new("пустой тип", *span));
+                };
+                if args.is_empty() {
+                    if let Some(ty) = subst.get(&name.name) {
+                        return Ok(*ty);
+                    }
+                }
+                let mut resolved = Vec::new();
+                for arg in args {
+                    resolved.push(self.resolve_generic_type(arg, subst)?);
+                }
+                if name.name == "Option" && resolved.len() == 1 {
+                    let elem = elem_type_from(resolved[0], *span, self)?;
+                    let id = self.intern_builtin_adt("Option", vec![elem]);
+                    return Ok(Type::Adt(id));
+                }
+                if name.name == "Result" && resolved.len() == 2 {
+                    let ok = elem_type_from(resolved[0], *span, self)?;
+                    let err = elem_type_from(resolved[1], *span, self)?;
+                    let id = self.intern_builtin_adt("Result", vec![ok, err]);
+                    return Ok(Type::Adt(id));
+                }
+                if name.name == "File" && resolved.is_empty() {
+                    return Ok(Type::Adt(self.intern_file_adt()));
+                }
+                if self.generic_adts.contains_key(&name.name) {
+                    return self.instantiate_generic(&name.name, resolved, *span);
+                }
+                if let Some(id) = self.adt_by_name.get(&name.name) {
+                    return Ok(Type::Adt(*id));
+                }
+                Err(LowerError::new(
+                    format!("неизвестный тип `{}`", name.name),
+                    *span,
+                ))
+            }
+            TypeExpr::List { inner, span } => {
+                let inner_ty = self.resolve_generic_type(inner, subst)?;
+                let elem = match inner_ty {
+                    Type::List(inner_elem) => ElemType::List(self.intern_list_elem(inner_elem)),
+                    Type::NestedList(id) => ElemType::List(id),
+                    other => elem_type_from(other, *span, self)?,
+                };
+                Ok(Type::List(elem))
+            }
+            other => type_from_expr(other, self),
+        }
+    }
+
+    fn instantiate_generic(
+        &mut self,
+        name: &str,
+        args: Vec<Type>,
+        span: Span,
+    ) -> Result<Type, LowerError> {
+        let decl =
+            self.generic_adts.get(name).cloned().ok_or_else(|| {
+                LowerError::new(format!("неизвестный generic ADT `{name}`"), span)
+            })?;
+        if decl.params.len() != args.len() {
+            return Err(LowerError::new(
+                format!("`{name}` ожидает {} type-аргументов", decl.params.len()),
+                span,
+            ));
+        }
+        let mut elems = Vec::new();
+        for arg in &args {
+            elems.push(elem_type_from(*arg, span, self)?);
+        }
+        if let Some(id) = self.builtin_adts.get(&(name.to_string(), elems.clone())) {
+            return Ok(Type::Adt(*id));
+        }
+        let subst: HashMap<String, Type> = decl
+            .params
+            .iter()
+            .zip(args.iter())
+            .map(|(param, ty)| (param.name.clone(), *ty))
+            .collect();
+        let variants = match &decl.value {
+            TypeExpr::Sum { variants, .. } => variants.clone(),
+            TypeExpr::Named { .. } => vec![decl.value.clone()],
+            _ => {
+                return Err(LowerError::new(format!("`{name}` не является ADT"), span));
+            }
+        };
+        let mut lowered = Vec::new();
+        for variant in &variants {
+            let TypeExpr::Named { path, args, span } = variant else {
+                return Err(LowerError::new("вариант ADT должен иметь имя", span));
+            };
+            let Some(variant_name) = path.last() else {
+                return Err(LowerError::new("пустое имя варианта", *span));
+            };
+            let mut fields = Vec::new();
+            for field in args {
+                let ty = self.resolve_generic_type(field, &subst)?;
+                fields.push(elem_type_from(ty, field.span(), self)?);
+            }
+            lowered.push(AdtVariant {
+                name: variant_name.name.clone(),
+                fields,
+            });
+        }
+        let max_fields = lowered
+            .iter()
+            .map(|variant| variant.fields.len() as u32)
+            .max()
+            .unwrap_or(0);
+        let id = AdtId(self.adts.len() as u32);
+        self.adts.push(AdtLayout {
+            name: name.to_string(),
+            variants: lowered,
+            max_fields,
+        });
+        self.builtin_adts.insert((name.to_string(), elems), id);
+        Ok(Type::Adt(id))
+    }
+
+    fn intern_list_elem(&mut self, elem: ElemType) -> u32 {
+        if let Some(index) = self.list_elems.iter().position(|item| *item == elem) {
+            return index as u32;
+        }
+        let id = self.list_elems.len() as u32;
+        self.list_elems.push(elem);
         id
     }
 
@@ -826,6 +975,14 @@ fn lower_function(
                         elem,
                         elems: Vec::new(),
                     }),
+                    Type::NestedList(id) => {
+                        let elem = lowerer.layouts.list_elems[id as usize];
+                        lowerer.emit(Inst::ListMake {
+                            dst: reg,
+                            elem,
+                            elems: Vec::new(),
+                        });
+                    }
                     Type::Record(_) | Type::Adt(_) => {
                         lowerer.emit(Inst::ConstInt { dst: reg, value: 0 });
                     }
@@ -846,6 +1003,9 @@ fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerErr
             continue;
         };
         if !decl.params.is_empty() {
+            layouts
+                .generic_adts
+                .insert(decl.name.name.clone(), decl.clone());
             continue;
         }
         let is_adt = matches!(decl.value, TypeExpr::Sum { .. } | TypeExpr::Named { .. });
@@ -890,7 +1050,7 @@ fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerErr
             let mut fields = Vec::new();
             for arg in args {
                 let ty = type_from_expr(arg, layouts)?;
-                let elem = elem_type_from(ty, arg.span())?;
+                let elem = elem_type_from(ty, arg.span(), layouts)?;
                 fields.push(elem);
             }
             lowered.push(AdtVariant {
@@ -919,10 +1079,38 @@ fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerErr
             );
         }
     }
+    let generic: Vec<(String, pl_ast::TypeDecl)> = layouts
+        .generic_adts
+        .iter()
+        .map(|(name, decl)| (name.clone(), decl.clone()))
+        .collect();
+    for (name, decl) in generic {
+        let variants = match &decl.value {
+            TypeExpr::Sum { variants, .. } => variants.clone(),
+            TypeExpr::Named { .. } => vec![decl.value.clone()],
+            _ => continue,
+        };
+        for (variant, expr) in variants.iter().enumerate() {
+            let TypeExpr::Named { path, args, .. } = expr else {
+                continue;
+            };
+            let Some(variant_name) = path.last() else {
+                continue;
+            };
+            layouts.generic_constructors.insert(
+                variant_name.name.clone(),
+                GenericConstructor {
+                    adt_name: name.clone(),
+                    variant: variant as u32,
+                    fields: args.clone(),
+                },
+            );
+        }
+    }
     Ok(())
 }
 
-fn elem_type_from(ty: Type, span: Span) -> Result<ElemType, LowerError> {
+fn elem_type_from(ty: Type, span: Span, layouts: &mut Layouts) -> Result<ElemType, LowerError> {
     match ty {
         Type::Int => Ok(ElemType::Int),
         Type::Float => Ok(ElemType::Float),
@@ -930,6 +1118,8 @@ fn elem_type_from(ty: Type, span: Span) -> Result<ElemType, LowerError> {
         Type::Str => Ok(ElemType::Str),
         Type::Char => Ok(ElemType::Char),
         Type::Bytes => Ok(ElemType::Bytes),
+        Type::List(elem) => Ok(ElemType::List(layouts.intern_list_elem(elem))),
+        Type::NestedList(id) => Ok(ElemType::List(id)),
         Type::Adt(id) => Ok(ElemType::Adt(id)),
         Type::Record(id) => Ok(ElemType::Record(id)),
         other => Err(LowerError::new(
@@ -953,17 +1143,24 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             }
             if name.name == "Option" && args.len() == 1 {
                 let inner = type_from_expr(&args[0], layouts)?;
-                let elem = elem_type_from(inner, args[0].span())?;
+                let elem = elem_type_from(inner, args[0].span(), layouts)?;
                 return Ok(Type::Adt(layouts.intern_builtin_adt("Option", vec![elem])));
             }
             if name.name == "Result" && args.len() == 2 {
                 let ok = type_from_expr(&args[0], layouts)?;
                 let err = type_from_expr(&args[1], layouts)?;
-                let ok = elem_type_from(ok, args[0].span())?;
-                let err = elem_type_from(err, args[1].span())?;
+                let ok = elem_type_from(ok, args[0].span(), layouts)?;
+                let err = elem_type_from(err, args[1].span(), layouts)?;
                 return Ok(Type::Adt(
                     layouts.intern_builtin_adt("Result", vec![ok, err]),
                 ));
+            }
+            if layouts.generic_adts.contains_key(&name.name) {
+                let mut resolved = Vec::new();
+                for arg in args {
+                    resolved.push(type_from_expr(arg, layouts)?);
+                }
+                return layouts.instantiate_generic(&name.name, resolved, *span);
             }
             if let Some(id) = layouts.adt_by_name.get(&name.name).copied() {
                 if !args.is_empty() {
@@ -1005,13 +1202,17 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             let mut fields = Vec::new();
             for (index, item) in items.iter().enumerate() {
                 let ty = type_from_expr(item, layouts)?;
-                fields.push((index.to_string(), elem_type_from(ty, item.span())?));
+                fields.push((index.to_string(), elem_type_from(ty, item.span(), layouts)?));
             }
             Ok(Type::Record(layouts.intern_record(fields)))
         }
         TypeExpr::List { inner, span } => {
-            let elem = type_from_expr(inner, layouts)?;
-            let elem = elem_type_from(elem, *span)?;
+            let inner_ty = type_from_expr(inner, layouts)?;
+            let elem = match inner_ty {
+                Type::List(inner_elem) => ElemType::List(layouts.intern_list_elem(inner_elem)),
+                Type::NestedList(id) => ElemType::List(id),
+                other => elem_type_from(other, *span, layouts)?,
+            };
             Ok(Type::List(elem))
         }
         TypeExpr::Record {
@@ -1026,7 +1227,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             let mut layout = Vec::new();
             for (name, ty) in fields {
                 let ty = type_from_expr(ty, layouts)?;
-                let elem = elem_type_from(ty, name.span)?;
+                let elem = elem_type_from(ty, name.span, layouts)?;
                 layout.push((name.name.clone(), elem));
             }
             let id = layouts.intern_record(layout);
@@ -2098,7 +2299,7 @@ impl<'a> FunctionLowerer<'a> {
                         self.emit(Inst::StrLen { dst, src });
                         return Ok(Value::scalar(Type::Int, dst));
                     }
-                    if matches!(value.ty, Type::List(_)) {
+                    if matches!(value.ty, Type::List(_) | Type::NestedList(_)) {
                         let Some(src) = value.reg else {
                             return Err(LowerError::new("список без регистра", args[0].span()));
                         };
@@ -2127,7 +2328,7 @@ impl<'a> FunctionLowerer<'a> {
                         return Err(LowerError::new("Some ожидает один аргумент", *span));
                     }
                     let value = self.lower_expr(&args[0])?;
-                    let elem = elem_type_from(value.ty, args[0].span())?;
+                    let elem = elem_type_from(value.ty, args[0].span(), self.layouts)?;
                     let id = self.layouts.intern_builtin_adt("Option", vec![elem]);
                     return self.lower_builtin_constructor(id, 1, vec![value], args, *span);
                 }
@@ -2139,6 +2340,9 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "None" {
                     return Err(LowerError::new("None требует контекста типа Option", *span));
+                }
+                if let Some(info) = self.layouts.generic_constructors.get(&name).cloned() {
+                    return self.lower_generic_constructor(&info, args, *span);
                 }
                 if let Some(info) = self.layouts.constructors.get(&name).cloned() {
                     return self.lower_constructor(&info, args, *span);
@@ -2902,7 +3106,7 @@ impl<'a> FunctionLowerer<'a> {
                     self.emit(Inst::BytesLen { dst, src });
                     Ok(Value::scalar(Type::Int, dst))
                 }
-                Type::List(_) => {
+                Type::List(_) | Type::NestedList(_) => {
                     let Some(src) = value.reg else {
                         return Err(LowerError::new("список без регистра", span));
                     };
@@ -3277,6 +3481,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::List(_) => {
                 return Err(LowerError::new("map: список списков не поддержан", span));
             }
+            Type::NestedList(id) => ElemType::List(id),
             Type::Unit => return Err(LowerError::new("map: лямбда вернула Unit", span)),
         };
         let out_ty = Type::List(out_elem);
@@ -4432,6 +4637,156 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn infer_generic_param(
+        &mut self,
+        field: &TypeExpr,
+        actual: Type,
+        params: &[String],
+        subst: &mut HashMap<String, Type>,
+        span: Span,
+    ) -> Result<(), LowerError> {
+        match field {
+            TypeExpr::Named { path, args, .. } if args.is_empty() => {
+                let Some(name) = path.last() else {
+                    return Ok(());
+                };
+                if !params.iter().any(|param| param == &name.name) {
+                    return Ok(());
+                }
+                match subst.get(&name.name) {
+                    Some(existing) if *existing != actual => Err(LowerError::new(
+                        format!(
+                            "type-параметр `{}` выведен как {} и {}",
+                            name.name,
+                            existing.name(),
+                            actual.name()
+                        ),
+                        span,
+                    )),
+                    Some(_) => Ok(()),
+                    None => {
+                        subst.insert(name.name.clone(), actual);
+                        Ok(())
+                    }
+                }
+            }
+            TypeExpr::List { inner, .. } => {
+                let inner_ty = match actual {
+                    Type::List(elem) => elem.ty(),
+                    Type::NestedList(id) => Type::List(self.layouts.list_elems[id as usize]),
+                    _ => return Ok(()),
+                };
+                self.infer_generic_param(inner, inner_ty, params, subst, span)
+            }
+            TypeExpr::Named { path, args, .. } if !args.is_empty() => {
+                let Type::Adt(id) = actual else {
+                    return Ok(());
+                };
+                let found = self
+                    .layouts
+                    .builtin_adts
+                    .iter()
+                    .find(|(_, value)| **value == id)
+                    .map(|(key, _)| (key.0.clone(), key.1.clone()));
+                let Some((name, elems)) = found else {
+                    return Ok(());
+                };
+                let Some(field_name) = path.last() else {
+                    return Ok(());
+                };
+                if field_name.name != name || args.len() != elems.len() {
+                    return Ok(());
+                }
+                for (arg, elem) in args.iter().zip(elems.iter()) {
+                    self.infer_generic_param(arg, elem.ty(), params, subst, span)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn lower_generic_constructor(
+        &mut self,
+        info: &GenericConstructor,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if args.len() != info.fields.len() {
+            return Err(LowerError::new(
+                format!(
+                    "конструктор ожидает {} аргументов, получено {}",
+                    info.fields.len(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        let params: Vec<String> = self
+            .layouts
+            .generic_adts
+            .get(&info.adt_name)
+            .map(|decl| decl.params.iter().map(|param| param.name.clone()).collect())
+            .ok_or_else(|| LowerError::new("неизвестный generic ADT", span))?;
+        let mut subst = HashMap::new();
+        let mut values = Vec::new();
+        for (arg, field) in args.iter().zip(info.fields.iter()) {
+            let value = self.lower_expr(arg)?;
+            self.infer_generic_param(field, value.ty, &params, &mut subst, arg.span())?;
+            values.push(value);
+        }
+        let mut resolved = Vec::new();
+        for param in &params {
+            let Some(ty) = subst.get(param) else {
+                return Err(LowerError::new(
+                    format!("не удалось вывести type-аргумент `{param}`"),
+                    span,
+                ));
+            };
+            resolved.push(*ty);
+        }
+        let ty = self
+            .layouts
+            .instantiate_generic(&info.adt_name, resolved, span)?;
+        let Type::Adt(adt) = ty else {
+            return Err(LowerError::new("generic ADT не является ADT", span));
+        };
+        let layout = self.layouts.adts[adt.0 as usize].clone();
+        let variant = layout
+            .variants
+            .get(info.variant as usize)
+            .ok_or_else(|| LowerError::new("неизвестный вариант generic ADT", span))?
+            .clone();
+        let mut regs = Vec::new();
+        for ((value, expected), arg) in values.iter().zip(variant.fields.iter()).zip(args.iter()) {
+            if value.ty != expected.ty() {
+                return Err(LowerError::new(
+                    format!(
+                        "аргумент конструктора ожидает {}, получено {}",
+                        expected.ty().name(),
+                        value.ty.name()
+                    ),
+                    arg.span(),
+                ));
+            }
+            let Some(reg) = value.reg else {
+                return Err(LowerError::new(
+                    "аргумент конструктора без регистра",
+                    arg.span(),
+                ));
+            };
+            regs.push(reg);
+        }
+        let dst = self.alloc_reg(Type::Adt(adt));
+        self.emit(Inst::AdtMake {
+            dst,
+            adt,
+            variant: info.variant,
+            values: regs,
+        });
+        Ok(Value::scalar(Type::Adt(adt), dst))
+    }
+
     fn lower_builtin_constructor(
         &mut self,
         adt: AdtId,
@@ -4562,6 +4917,14 @@ impl<'a> FunctionLowerer<'a> {
                 elem,
                 elems: Vec::new(),
             }),
+            Type::NestedList(id) => {
+                let elem = self.layouts.list_elems[id as usize];
+                self.emit(Inst::ListMake {
+                    dst,
+                    elem,
+                    elems: Vec::new(),
+                });
+            }
             Type::Record(_) | Type::Adt(_) => {
                 self.emit(Inst::ConstInt { dst, value: 0 });
             }
@@ -4652,6 +5015,28 @@ impl<'a> FunctionLowerer<'a> {
                                 ident.span,
                             );
                         }
+                    }
+                }
+                if let Type::Adt(adt) = source_ty {
+                    let layout = self.layouts.adts[adt.0 as usize].clone();
+                    if let Some((variant, _)) =
+                        layout.variants.iter().enumerate().find(|(_, variant)| {
+                            variant.name == ident.name && variant.fields.is_empty()
+                        })
+                    {
+                        let info = ConstructorInfo {
+                            adt,
+                            variant: variant as u32,
+                            fields: Vec::new(),
+                        };
+                        return self.lower_constructor_pattern(
+                            &info,
+                            &[],
+                            source,
+                            source_ty,
+                            cond,
+                            ident.span,
+                        );
                     }
                 }
                 if let Some(info) = self.layouts.constructors.get(&ident.name).cloned() {
@@ -4756,6 +5141,20 @@ impl<'a> FunctionLowerer<'a> {
                         adt,
                         variant,
                         fields: layout.variants[variant as usize].fields.clone(),
+                    };
+                    return self
+                        .lower_constructor_pattern(&info, args, source, source_ty, cond, *span);
+                }
+                if let Some((variant, variant_layout)) = layout
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, variant)| variant.name == name.name)
+                {
+                    let info = ConstructorInfo {
+                        adt,
+                        variant: variant as u32,
+                        fields: variant_layout.fields.clone(),
                     };
                     return self
                         .lower_constructor_pattern(&info, args, source, source_ty, cond, *span);
@@ -5286,6 +5685,55 @@ impl<'a> FunctionLowerer<'a> {
                 }
             }
         }
+        if let Type::Adt(id) = expected {
+            let layout = self.layouts.adts[id.0 as usize].clone();
+            let expr_name = match expr {
+                Expr::Ident(ident) => Some(ident.name.as_str()),
+                Expr::Path { segments, .. } => segments.last().map(|segment| segment.name.as_str()),
+                Expr::Call { callee, .. } => match callee.as_ref() {
+                    Expr::Ident(ident) => Some(ident.name.as_str()),
+                    Expr::Path { segments, .. } => {
+                        segments.last().map(|segment| segment.name.as_str())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(name) = expr_name {
+                if let Some((variant, variant_layout)) = layout
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, variant)| variant.name == name)
+                {
+                    let args: &[Expr] = match expr {
+                        Expr::Call { args, .. } => args,
+                        _ => &[],
+                    };
+                    if args.len() == variant_layout.fields.len() {
+                        let mut values = Vec::new();
+                        for (arg, field) in args.iter().zip(variant_layout.fields.iter()) {
+                            let value = self.lower_expr_expected(arg, field.ty())?;
+                            let Some(reg) = value.reg else {
+                                return Err(LowerError::new(
+                                    "аргумент конструктора без регистра",
+                                    arg.span(),
+                                ));
+                            };
+                            values.push(reg);
+                        }
+                        let dst = self.alloc_reg(Type::Adt(id));
+                        self.emit(Inst::AdtMake {
+                            dst,
+                            adt: id,
+                            variant: variant as u32,
+                            values,
+                        });
+                        return Ok(Value::scalar(Type::Adt(id), dst));
+                    }
+                }
+            }
+        }
         if let Expr::Tuple { items, span } = expr {
             let Type::Record(id) = expected else {
                 return Err(LowerError::new("кортеж требует record-layout", *span));
@@ -5353,6 +5801,8 @@ impl<'a> FunctionLowerer<'a> {
             Type::Str => ElemType::Str,
             Type::Char => ElemType::Char,
             Type::Bytes => ElemType::Bytes,
+            Type::List(inner) => ElemType::List(self.layouts.intern_list_elem(inner)),
+            Type::NestedList(id) => ElemType::List(id),
             Type::Adt(id) => ElemType::Adt(id),
             Type::Record(id) => ElemType::Record(id),
             other => {
@@ -5369,11 +5819,19 @@ impl<'a> FunctionLowerer<'a> {
         elems.push(reg);
         for item in &items[1..] {
             let value = self.lower_expr(item)?;
-            if value.ty != elem.ty() {
+            let matches = match elem {
+                ElemType::List(id) => match value.ty {
+                    Type::List(inner) => inner == self.layouts.list_elems[id as usize],
+                    Type::NestedList(value_id) => value_id == id,
+                    _ => false,
+                },
+                _ => value.ty == elem.ty(),
+            };
+            if !matches {
                 return Err(LowerError::new(
                     format!(
                         "элементы списка имеют разные типы: {} и {}",
-                        elem.ty().name(),
+                        elem.name(),
                         value.ty.name()
                     ),
                     item.span(),
@@ -5424,6 +5882,31 @@ impl<'a> FunctionLowerer<'a> {
                 ty: field.ty,
             });
             return Ok(Value::scalar(field.ty.ty(), dst));
+        }
+        if let Type::NestedList(id) = base.ty {
+            let elem = self.layouts.list_elems[id as usize];
+            let Some(list) = base.reg else {
+                return Err(LowerError::new("список без регистра", span));
+            };
+            let index_value = self.lower_expr(index)?;
+            if index_value.ty != Type::Int {
+                return Err(LowerError::new(
+                    "индекс списка должен быть Int",
+                    index.span(),
+                ));
+            }
+            let Some(index_reg) = index_value.reg else {
+                return Err(LowerError::new("индекс без регистра", index.span()));
+            };
+            let ty = elem.ty();
+            let dst = self.alloc_reg(ty);
+            self.emit(Inst::ListIndex {
+                dst,
+                list,
+                index: index_reg,
+                elem,
+            });
+            return Ok(Value::scalar(ty, dst));
         }
         if base.ty == Type::Bytes {
             let Some(src) = base.reg else {
@@ -5917,11 +6400,15 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<(), LowerError> {
         let iterable = self.lower_expr(iterable)?;
-        let Type::List(elem) = iterable.ty else {
-            return Err(LowerError::new(
-                "нативный `for` пока поддерживает только списки",
-                span,
-            ));
+        let elem = match iterable.ty {
+            Type::List(elem) => elem,
+            Type::NestedList(id) => self.layouts.list_elems[id as usize],
+            other => {
+                return Err(LowerError::new(
+                    format!("нативный `for` не поддерживает {}", other.name()),
+                    span,
+                ));
+            }
         };
         let Some(list) = iterable.reg else {
             return Err(LowerError::new("список без регистра", span));

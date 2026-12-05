@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **14:27–15:05 — native nested lists и generic ADTs.** `[[T]]` через
+  `ElemType::List`/`Type::NestedList` (литералы, индексы, `len`, `for`,
+  сигнатуры); мономорфизация `Box[T]`/`Pair[A,B]`/`Maybe[T]` с выводом
+  type-аргументов из конструкторов и expected-типа. Зачем: матрицы и
+  пользовательские generic-типы. Дало: вложенные списки и generic ADT на
+  x86-64/ARM64; тесты `runs_native_nested_lists`,
+  `runs_native_generic_adts`.
 - **13:46–14:27 — native file handles.** `File`-layout, `open`/`create`/
   `read`/`write`/`append`/`read_line`/`read_bytes`/`seek`/`truncate`/
   `close`; `FieldStore`/`StrFind` и `pl_str_find`. Зачем: потоковый
@@ -143,7 +150,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–14:27 — проверка.** 261 тест, clippy чист, все примеры,
+- **23:35–15:05 — проверка.** 263 теста, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).
