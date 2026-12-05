@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — язык-уровневый Drop/free и общий epoll-реактор для native TCP.
+Дальше — refcount/Drop для shared-arena значений и общий epoll-реактор для native TCP.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -283,8 +283,9 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - ARM64 поддержан для всего текущего нативного подмножества (проверяется
   через qemu-aarch64).
 - DWARF/line info, envp/auxv, статический TLS и фатальные обработчики сигналов уже есть.
-- Аллокатор — bump-only (heap в shared mmap-арене) без освобождения; `Drop`/free появятся
-  вместе с полноценным runtime.
+- Аллокатор — per-process free-list + bump; task-чанки переиспользуются
+  через арену, native Drop освобождает owned heap-значения. Shared-arena
+  deep-copy значения живут до конца процесса.
 - Рантайм — `_start`, `write`, `exit`, печать, heap, argv/envp/auxv,
   TLS, сигналы и `panic`; unwinding нет, panic-backtrace через shadow
   stack добавлен в M9.
@@ -373,15 +374,17 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
 - Native async fork-based: heap в общей mmap-арене, поэтому значения
-  видны между задачами; Task-метаданные — в per-process слотах. Арена
-  bump-only (чанки не освобождаются).
+  видны между задачами; Task-метаданные — в per-process слотах. Чанки
+  задач возвращаются в free-list и переиспользуются.
 - Native `solve` вычисляется статически; non-ground `not` разрешён как
   negation-as-failure.
-- Heap-чанки задач переиспользуются через free-list арены; долгоживущие
-  arena-аллокации (deep-copy shared-значений) не освобождаются, пока нет
-  язык-уровневого `Drop`/`free`. Native TCP использует блокирующие
-  syscalls на задачу и не имеет общего epoll-реактора (отмена через
-  `cancel` работает).
+- Native Drop освобождает owned-значения в per-process heap (строки,
+  списки, записи, ADT, параметры, неиспользованные локали). Shared-arena
+  значения (deep-copy для `Shared`/`Mutex`/`Chan`) живут до конца
+  процесса; операции, возвращающие новые агрегаты (`map`/`push`/
+  `reverse`/`head`), пока не освобождают источник. Native TCP использует
+  блокирующие syscalls на задачу и не имеет общего epoll-реактора
+  (отмена через `cancel` работает).
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и
   `split_whitespace` понимают Unicode whitespace; `split("")` и
   `replace("", ...)` совпадают с Rust.

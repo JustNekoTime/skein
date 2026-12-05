@@ -184,6 +184,7 @@ struct CompiledModule {
     task_release_id: FuncId,
     arena_alloc_id: FuncId,
     arena_clone_str_id: FuncId,
+    free_id: FuncId,
     list_reverse_id: FuncId,
     list_take_id: FuncId,
     list_drop_id: FuncId,
@@ -516,6 +517,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let arena_clone_str_id = object_module
         .declare_function("pl_arena_clone_str", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_arena_clone_str: {error}")))?;
+    let free_id = object_module
+        .declare_function("pl_free", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_free: {error}")))?;
     let list_reverse_id = object_module
         .declare_function("pl_list_reverse", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_list_reverse: {error}")))?;
@@ -800,6 +804,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         task_release_id,
         arena_alloc_id,
         arena_clone_str_id,
+        free_id,
         list_reverse_id,
         list_take_id,
         list_drop_id,
@@ -1428,6 +1433,14 @@ fn compile_function(
                 let call = builder.ins().call(callee, &[src]);
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::Free { ptr, size } => {
+                let ptr = builder.use_var(variables[ptr.0 as usize]);
+                let size = builder.use_var(variables[size.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.free_id, builder.func);
+                builder.ins().call(callee, &[ptr, size]);
             }
             Inst::ListReverse { dst, src } => {
                 let src = builder.use_var(variables[src.0 as usize]);
@@ -2515,6 +2528,7 @@ struct StubLayout {
     str_eq: Option<usize>,
     str_len: Option<usize>,
     alloc: Option<usize>,
+    free: usize,
     list_get: Option<usize>,
     list_concat: Option<usize>,
     args_list: Option<usize>,
@@ -2764,6 +2778,7 @@ fn link_object(
         ("pl_str_eq", stubs.str_eq),
         ("pl_str_len", stubs.str_len),
         ("pl_alloc", stubs.alloc),
+        ("pl_free", Some(stubs.free)),
         ("pl_list_get", stubs.list_get),
         ("pl_list_concat", stubs.list_concat),
         ("pl_list_slice", Some(stubs.list_slice)),
@@ -5653,6 +5668,82 @@ mod tests {
             let _ = std::fs::remove_file(path);
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
             assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_drop_reclaims_memory() {
+        fn exercise(programs: &[&str], target: Target) {
+            for source in programs {
+                let elf = compile_src_with(source, target);
+                let output = run_elf(&elf);
+                assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+                assert_eq!(output.status.code(), Some(0));
+            }
+        }
+        let programs = [
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let xs = [i, i + 1, i + 2]\n\
+             \x20   let s = \"a\" + \"b\"\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 200000 {\n\
+             \x20   let x = %{a: [i, i + 1], b: \"x\" + \"y\"}\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let s = \"a\" + \"b\"\n\
+             \x20   let n = len(s)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn consume(s: Str) -> Int { len(s) }\n\
+             fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let s = \"a\" + \"b\"\n\
+             \x20   let n = consume(s)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let s = \"a\" + \"b\"\n\
+             \x20   let t = s + \"c\"\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let s = \"42\" + \"\"\n\
+             \x20   let n = int(s)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+        ];
+        exercise(&programs, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(&programs, Target::Aarch64);
         }
     }
 

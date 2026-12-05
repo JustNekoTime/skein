@@ -16,6 +16,8 @@
 .set ARENA_BASE, 0x010080c0
 .set ARENA_OFFSET, 0x010080c8
 .set TASK_CUR, 0x010080d0
+.set HEAP_FREE, 0x010080d8
+.set HEAP_BASE, 0x010080e0
 .set TASK_SLOTS, 0x0100c100
 .set TASK_MAX, 256
 .set SIGACTION, 0x01008080
@@ -100,6 +102,8 @@ _start:
     lea rdx, [r8+16]
     add rdx, rax
     mov qword ptr [0x01000000], rdx
+    mov qword ptr [HEAP_BASE], rdx
+    mov qword ptr [HEAP_FREE], 0
     add rdx, 0x800000
     mov qword ptr [0x01000008], rdx
     jmp .arena_ready
@@ -164,14 +168,49 @@ pl_println_int:
     add rsp, 48
     ret
 
-# pl_alloc(size) -> ptr: bump-allocator в фиксированном heap-сегменте.
+# pl_alloc(size) -> ptr: free-list + bump в heap-чанке процесса.
 .global pl_alloc
 pl_alloc:
     add rdi, 15
     and rdi, -16
+    mov r8, rdi
+    mov r9, qword ptr [HEAP_FREE]
+    xor r10d, r10d
+.alloc_search:
+    test r9, r9
+    jz .alloc_bump
+    mov rax, [r9+8]
+    cmp rax, r8
+    jb .alloc_next
+    mov rcx, [r9]
+    test r10, r10
+    jz .alloc_head
+    mov [r10], rcx
+    jmp .alloc_unlinked
+.alloc_head:
+    mov qword ptr [HEAP_FREE], rcx
+.alloc_unlinked:
+    mov rdx, r8
+    add rdx, 16
+    cmp rax, rdx
+    jb .alloc_return
+    lea rcx, [r9+r8]
+    sub rax, r8
+    mov [rcx+8], rax
+    mov rdx, qword ptr [HEAP_FREE]
+    mov [rcx], rdx
+    mov qword ptr [HEAP_FREE], rcx
+.alloc_return:
+    mov rax, r9
+    ret
+.alloc_next:
+    mov r10, r9
+    mov r9, [r9]
+    jmp .alloc_search
+.alloc_bump:
     mov rax, qword ptr [HEAP_CUR]
     mov rcx, rax
-    add rcx, rdi
+    add rcx, r8
     cmp rcx, qword ptr [HEAP_END]
     ja .alloc_oom
     mov qword ptr [HEAP_CUR], rcx
@@ -180,6 +219,59 @@ pl_alloc:
     mov edi, 1
     mov eax, 60          # exit
     syscall
+
+# pl_free(ptr, size): вернуть блок в per-process free-list.
+.global pl_free
+pl_free:
+    mov rax, qword ptr [HEAP_BASE]
+    cmp rdi, rax
+    jb .free_done
+    mov rcx, qword ptr [HEAP_END]
+    cmp rdi, rcx
+    jae .free_done
+    add rsi, 15
+    and rsi, -16
+    cmp rsi, 16
+    jae .free_size
+    mov rsi, 16
+.free_size:
+    mov rax, qword ptr [HEAP_CUR]
+    lea rcx, [rdi+rsi]
+    cmp rcx, rax
+    jne .free_push
+.free_rewind:
+    mov qword ptr [HEAP_CUR], rdi
+    mov r10, qword ptr [HEAP_FREE]
+    xor r11d, r11d
+.free_scan:
+    test r10, r10
+    jz .free_done
+    mov rax, [r10+8]
+    lea rcx, [r10+rax]
+    cmp rcx, rdi
+    je .free_merge
+    mov r11, r10
+    mov r10, [r10]
+    jmp .free_scan
+.free_merge:
+    mov rcx, [r10]
+    test r11, r11
+    jz .free_merge_head
+    mov [r11], rcx
+    jmp .free_merged
+.free_merge_head:
+    mov qword ptr [HEAP_FREE], rcx
+.free_merged:
+    mov rdi, r10
+    mov rsi, [r10+8]
+    jmp .free_rewind
+.free_push:
+    mov rax, qword ptr [HEAP_FREE]
+    mov [rdi], rax
+    mov [rdi+8], rsi
+    mov qword ptr [HEAP_FREE], rdi
+.free_done:
+    ret
 
 # pl_println_str(Str*): len в [ptr], байты с ptr+8, затем '\n'.
 .global pl_println_str
@@ -3257,6 +3349,8 @@ pl_spawn_begin:
     jnz .spawn_parent
     mov rax, [rsp+32]
     mov qword ptr [0x01000000], rax
+    mov qword ptr [HEAP_BASE], rax
+    mov qword ptr [HEAP_FREE], 0
     add rax, 0x400000
     mov qword ptr [0x01000008], rax
     mov edi, [rsp]

@@ -99,6 +99,12 @@ _start:
     add x13, x13, x12
     movz x14, #0x0100, lsl #16
     str x13, [x14]
+    movz x15, #0x80e0
+    add x15, x14, x15
+    str x13, [x15]
+    movz x15, #0x80d8
+    add x15, x14, x15
+    str xzr, [x15]
     add x13, x13, x11
     str x13, [x14, #8]
     b .arena_ready_a
@@ -199,9 +205,44 @@ pl_panic:
 pl_alloc:
     add x0, x0, #15
     and x0, x0, #-16
+    mov x14, x0
+    movz x9, #0x0100, lsl #16
+    movz x10, #0x80d8
+    add x9, x9, x10
+    ldr x10, [x9]
+    mov x11, #0
+.alloc_search_a:
+    cbz x10, .alloc_bump_a
+    ldr x12, [x10, #8]
+    cmp x12, x14
+    b.lo .alloc_next_a
+    ldr x13, [x10]
+    cbz x11, .alloc_head_a
+    str x13, [x11]
+    b .alloc_unlinked_a
+.alloc_head_a:
+    str x13, [x9]
+.alloc_unlinked_a:
+    add x15, x14, #16
+    cmp x12, x15
+    b.lo .alloc_return_a
+    add x13, x10, x14
+    sub x12, x12, x14
+    str x12, [x13, #8]
+    ldr x15, [x9]
+    str x15, [x13]
+    str x13, [x9]
+.alloc_return_a:
+    mov x0, x10
+    ret
+.alloc_next_a:
+    mov x11, x10
+    ldr x10, [x10]
+    b .alloc_search_a
+.alloc_bump_a:
     movz x9, #0x0100, lsl #16
     ldr x10, [x9]
-    add x11, x10, x0
+    add x11, x10, x14
     ldr x12, [x9, #8]
     cmp x11, x12
     b.hi .alloc_oom
@@ -212,6 +253,68 @@ pl_alloc:
     mov x0, #1
     mov x8, #93
     svc #0
+
+# pl_free(ptr, size): вернуть блок в per-process free-list.
+.global pl_free
+pl_free:
+    movz x9, #0x0100, lsl #16
+    movz x10, #0x80e0
+    add x9, x9, x10
+    ldr x10, [x9]
+    cmp x0, x10
+    b.lo .free_done_a
+    movz x9, #0x0100, lsl #16
+    ldr x11, [x9, #8]
+    cmp x0, x11
+    b.hs .free_done_a
+    add x1, x1, #15
+    and x1, x1, #-16
+    cmp x1, #16
+    b.hs .free_size_a
+    mov x1, #16
+.free_size_a:
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x0, x1
+    cmp x11, x10
+    b.ne .free_push_a
+.free_rewind_a:
+    str x0, [x9]
+    movz x10, #0x80d8
+    add x10, x9, x10
+    ldr x10, [x10]
+    mov x11, #0
+.free_scan_a:
+    cbz x10, .free_done_a
+    ldr x12, [x10, #8]
+    add x13, x10, x12
+    cmp x13, x0
+    b.eq .free_merge_a
+    mov x11, x10
+    ldr x10, [x10]
+    b .free_scan_a
+.free_merge_a:
+    ldr x13, [x10]
+    cbz x11, .free_merge_head_a
+    str x13, [x11]
+    b .free_merged_a
+.free_merge_head_a:
+    movz x14, #0x80d8
+    add x14, x9, x14
+    str x13, [x14]
+.free_merged_a:
+    mov x0, x10
+    ldr x1, [x10, #8]
+    b .free_rewind_a
+.free_push_a:
+    movz x10, #0x80d8
+    add x10, x9, x10
+    ldr x11, [x10]
+    str x11, [x0]
+    str x1, [x0, #8]
+    str x0, [x10]
+.free_done_a:
+    ret
 
 # pl_str_len(Str*) -> i64
 .global pl_str_len
@@ -3492,6 +3595,12 @@ pl_spawn_begin:
     ldr x9, [sp, #32]
     movz x10, #0x0100, lsl #16
     str x9, [x10]
+    movz x11, #0x80e0
+    add x11, x10, x11
+    str x9, [x11]
+    movz x11, #0x80d8
+    add x11, x10, x11
+    str xzr, [x11]
     add x9, x9, #0x400000
     str x9, [x10, #8]
     ldr w0, [sp]

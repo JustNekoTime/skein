@@ -23,6 +23,7 @@ FIELDS = [
     ("str_eq", "pl_str_eq"),
     ("str_len", "pl_str_len"),
     ("alloc", "pl_alloc"),
+    ("free", "pl_free"),
     ("list_get", "pl_list_get"),
     ("list_concat", "pl_list_concat"),
     ("args_list", "pl_args_list"),
