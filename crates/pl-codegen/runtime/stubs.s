@@ -3380,3 +3380,381 @@ pl_task_cancel:
     syscall
     add rsp, 32
     ret
+
+
+# pl_list_reverse(list) -> list.
+.p2align 4
+.global pl_list_reverse
+pl_list_reverse:
+    mov r8, [rdi]
+    mov r9, r8
+    shl r9, 3
+    add r9, 8
+    add r9, 15
+    and r9, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r9
+    cmp rcx, qword ptr [HEAP_END]
+    ja .list_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r8
+    xor ecx, ecx
+.list_reverse_loop:
+    cmp rcx, r8
+    jae .list_reverse_done
+    mov rdx, r8
+    sub rdx, rcx
+    dec rdx
+    mov rsi, [rdi+rdx*8+8]
+    mov [rax+rcx*8+8], rsi
+    inc rcx
+    jmp .list_reverse_loop
+.list_reverse_done:
+    ret
+
+# pl_list_take(list, n) -> list.
+.p2align 4
+.global pl_list_take
+pl_list_take:
+    mov r8, [rdi]
+    mov r9, rsi
+    test r9, r9
+    jns .list_take_nonneg
+    xor r9d, r9d
+.list_take_nonneg:
+    cmp r9, r8
+    jbe .list_take_ready
+    mov r9, r8
+.list_take_ready:
+    mov r10, r9
+    shl r10, 3
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .list_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r9
+    lea rsi, [rdi+8]
+    lea rdi, [rax+8]
+    mov rcx, r9
+    rep movsq
+    ret
+
+# pl_list_drop(list, n) -> list.
+.p2align 4
+.global pl_list_drop
+pl_list_drop:
+    mov r8, [rdi]
+    mov r9, rsi
+    test r9, r9
+    jns .list_drop_nonneg
+    xor r9d, r9d
+.list_drop_nonneg:
+    cmp r9, r8
+    jbe .list_drop_ready
+    mov r9, r8
+.list_drop_ready:
+    mov r10, r8
+    sub r10, r9
+    mov r11, r10
+    shl r11, 3
+    add r11, 8
+    add r11, 15
+    and r11, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r11
+    cmp rcx, qword ptr [HEAP_END]
+    ja .list_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r10
+    lea rsi, [rdi+r9*8+8]
+    lea rdi, [rax+8]
+    mov rcx, r10
+    rep movsq
+    ret
+
+# pl_list_push(list, value) -> list.
+.p2align 4
+.global pl_list_push
+pl_list_push:
+    mov r8, [rdi]
+    mov r9, rsi
+    mov r10, r8
+    inc r10
+    mov r11, r10
+    shl r11, 3
+    add r11, 8
+    add r11, 15
+    and r11, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r11
+    cmp rcx, qword ptr [HEAP_END]
+    ja .list_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r10
+    lea rsi, [rdi+8]
+    lea rdi, [rax+8]
+    mov rcx, r8
+    rep movsq
+    mov [rdi], r9
+    ret
+
+# pl_list_range(start, end) -> list.
+.p2align 4
+.global pl_list_range
+pl_list_range:
+    mov r8, rsi
+    sub r8, rdi
+    jns .list_range_positive
+    xor r8d, r8d
+.list_range_positive:
+    mov r9, r8
+    shl r9, 3
+    add r9, 8
+    add r9, 15
+    and r9, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r9
+    cmp rcx, qword ptr [HEAP_END]
+    ja .list_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r8
+    xor ecx, ecx
+.list_range_loop:
+    cmp rcx, r8
+    jae .list_range_done
+    mov rdx, rdi
+    add rdx, rcx
+    mov [rax+rcx*8+8], rdx
+    inc rcx
+    jmp .list_range_loop
+.list_range_done:
+    ret
+
+# pl_list_sum_int(list) -> i64.
+.p2align 4
+.global pl_list_sum_int
+pl_list_sum_int:
+    mov rcx, [rdi]
+    xor eax, eax
+    xor edx, edx
+.list_sum_int_loop:
+    cmp rdx, rcx
+    jae .list_sum_int_done
+    add rax, [rdi+rdx*8+8]
+    inc rdx
+    jmp .list_sum_int_loop
+.list_sum_int_done:
+    ret
+
+# pl_list_sum_float(list) -> f64.
+.p2align 4
+.global pl_list_sum_float
+pl_list_sum_float:
+    mov rcx, [rdi]
+    xorpd xmm0, xmm0
+    xor edx, edx
+.list_sum_float_loop:
+    cmp rdx, rcx
+    jae .list_sum_float_done
+    movsd xmm1, qword ptr [rdi+rdx*8+8]
+    addsd xmm0, xmm1
+    inc rdx
+    jmp .list_sum_float_loop
+.list_sum_float_done:
+    ret
+
+# pl_str_cmp(a, b) -> -1/0/1.
+.p2align 4
+.global pl_str_cmp
+pl_str_cmp:
+    mov r8, [rdi]
+    mov r9, [rsi]
+    xor rcx, rcx
+.list_str_cmp_loop:
+    cmp rcx, r8
+    jae .list_str_cmp_a_end
+    cmp rcx, r9
+    jae .list_str_cmp_greater
+    mov al, [rdi+rcx+8]
+    cmp al, [rsi+rcx+8]
+    jb .list_str_cmp_less
+    ja .list_str_cmp_greater
+    inc rcx
+    jmp .list_str_cmp_loop
+.list_str_cmp_a_end:
+    cmp rcx, r9
+    jb .list_str_cmp_less
+    xor eax, eax
+    ret
+.list_str_cmp_less:
+    mov eax, -1
+    ret
+.list_str_cmp_greater:
+    mov eax, 1
+    ret
+
+# pl_str_chars(Str*) -> [Char].
+.p2align 4
+.global pl_str_chars
+pl_str_chars:
+    mov r8, [rdi]
+    lea r9, [rdi+8]
+    mov r10, r8
+    shl r10, 3
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .list_oom
+    mov qword ptr [HEAP_CUR], rcx
+    xor r10d, r10d
+    xor r11d, r11d
+.list_chars_loop:
+    cmp r10, r8
+    jae .list_chars_done
+    movzx ecx, byte ptr [r9+r10]
+    cmp cl, 0x80
+    jb .list_chars_one
+    cmp cl, 0xE0
+    jb .list_chars_two
+    cmp cl, 0xF0
+    jb .list_chars_three
+    mov edx, ecx
+    and edx, 7
+    shl edx, 18
+    movzx esi, byte ptr [r9+r10+1]
+    and esi, 0x3F
+    shl esi, 12
+    or edx, esi
+    movzx esi, byte ptr [r9+r10+2]
+    and esi, 0x3F
+    shl esi, 6
+    or edx, esi
+    movzx esi, byte ptr [r9+r10+3]
+    and esi, 0x3F
+    or edx, esi
+    mov [rax+r11*8+8], rdx
+    inc r11
+    add r10, 4
+    jmp .list_chars_loop
+.list_chars_three:
+    mov edx, ecx
+    and edx, 0x0F
+    shl edx, 12
+    movzx esi, byte ptr [r9+r10+1]
+    and esi, 0x3F
+    shl esi, 6
+    or edx, esi
+    movzx esi, byte ptr [r9+r10+2]
+    and esi, 0x3F
+    or edx, esi
+    mov [rax+r11*8+8], rdx
+    inc r11
+    add r10, 3
+    jmp .list_chars_loop
+.list_chars_two:
+    mov edx, ecx
+    and edx, 0x1F
+    shl edx, 6
+    movzx esi, byte ptr [r9+r10+1]
+    and esi, 0x3F
+    or edx, esi
+    mov [rax+r11*8+8], rdx
+    inc r11
+    add r10, 2
+    jmp .list_chars_loop
+.list_chars_one:
+    mov [rax+r11*8+8], rcx
+    inc r11
+    inc r10
+    jmp .list_chars_loop
+.list_chars_done:
+    mov [rax], r11
+    ret
+
+# pl_str_join([Str], Str*) -> Str*.
+.p2align 4
+.global pl_str_join
+pl_str_join:
+    sub rsp, 64
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    mov rax, [rdi]
+    mov [rsp+16], rax
+    mov rax, [rsi]
+    mov [rsp+24], rax
+    xor r8d, r8d
+    xor r9d, r9d
+.list_join_size:
+    cmp r8, [rsp+16]
+    jae .list_join_size_done
+    mov rax, [rsp]
+    mov rcx, [rax+r8*8+8]
+    add r9, [rcx]
+    inc r8
+    jmp .list_join_size
+.list_join_size_done:
+    mov rcx, [rsp+16]
+    test rcx, rcx
+    jz .list_join_alloc
+    dec rcx
+    imul rcx, [rsp+24]
+    add r9, rcx
+.list_join_alloc:
+    mov r10, r9
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .list_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rsp+32], rax
+    mov [rax], r9
+    lea rcx, [rax+8]
+    mov [rsp+40], rcx
+    xor r8d, r8d
+.list_join_copy:
+    cmp r8, [rsp+16]
+    jae .list_join_done
+    test r8, r8
+    jz .list_join_item
+    mov rsi, [rsp+8]
+    add rsi, 8
+    mov rcx, [rsp+24]
+    mov rdi, [rsp+40]
+    rep movsb
+    mov [rsp+40], rdi
+.list_join_item:
+    mov rax, [rsp]
+    mov rax, [rax+r8*8+8]
+    mov rcx, [rax]
+    lea rsi, [rax+8]
+    mov rdi, [rsp+40]
+    rep movsb
+    mov [rsp+40], rdi
+    inc r8
+    jmp .list_join_copy
+.list_join_done:
+    mov rax, [rsp+32]
+    add rsp, 64
+    ret
+
+.list_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall

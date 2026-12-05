@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f завершён (modules, epoll reactor, DWARF, native Float/Char/Bytes/fs/env/TLS/signals/logic/parallel async/text/ELF, SLG-подобная таблизация); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — полировка: освобождение shared-арен, Unicode-регистр text и остальные мелкие ограничения.
+Дальше — list-of-list, generic ADT, file handles/TCP/Chan/Shared в native и освобождение shared-арен.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -375,6 +375,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   по 4 MiB (не освобождаются, ~16 задач).
 - Native `solve` вычисляется статически; non-ground `not` разрешён как
   negation-as-failure.
+- Native list-of-list, generic ADT, file handles/TCP и Chan/Shared/Mutex
+  пока не lowering'ятся.
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и
   `split_whitespace` понимают Unicode whitespace; `split("")` и
   `replace("", ...)` совпадают с Rust.

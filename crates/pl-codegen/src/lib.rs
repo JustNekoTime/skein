@@ -179,6 +179,16 @@ struct CompiledModule {
     task_return_id: FuncId,
     task_await_id: FuncId,
     task_cancel_id: FuncId,
+    list_reverse_id: FuncId,
+    list_take_id: FuncId,
+    list_drop_id: FuncId,
+    list_push_id: FuncId,
+    list_range_id: FuncId,
+    list_sum_int_id: FuncId,
+    list_sum_float_id: FuncId,
+    str_cmp_id: FuncId,
+    str_chars_id: FuncId,
+    str_join_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -470,6 +480,42 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let task_cancel_id = object_module
         .declare_function("pl_task_cancel", Linkage::Import, &println_str_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_task_cancel: {error}")))?;
+    let list_reverse_id = object_module
+        .declare_function("pl_list_reverse", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_reverse: {error}")))?;
+    let list_take_id = object_module
+        .declare_function("pl_list_take", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_take: {error}")))?;
+    let list_drop_id = object_module
+        .declare_function("pl_list_drop", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_drop: {error}")))?;
+    let list_push_id = object_module
+        .declare_function("pl_list_push", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_push: {error}")))?;
+    let list_range_id = object_module
+        .declare_function("pl_list_range", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_range: {error}")))?;
+    let list_sum_int_id = object_module
+        .declare_function("pl_list_sum_int", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_sum_int: {error}")))?;
+    let list_sum_float_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::F64));
+        sig
+    };
+    let list_sum_float_id = object_module
+        .declare_function("pl_list_sum_float", Linkage::Import, &list_sum_float_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_list_sum_float: {error}")))?;
+    let str_cmp_id = object_module
+        .declare_function("pl_str_cmp", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_cmp: {error}")))?;
+    let str_chars_id = object_module
+        .declare_function("pl_str_chars", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_chars: {error}")))?;
+    let str_join_id = object_module
+        .declare_function("pl_str_join", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_join: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -641,6 +687,16 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         task_return_id,
         task_await_id,
         task_cancel_id,
+        list_reverse_id,
+        list_take_id,
+        list_drop_id,
+        list_push_id,
+        list_range_id,
+        list_sum_int_id,
+        list_sum_float_id,
+        str_cmp_id,
+        str_chars_id,
+        str_join_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -1207,6 +1263,123 @@ fn compile_function(
                     .module
                     .declare_func_in_func(compiled.task_cancel_id, builder.func);
                 builder.ins().call(callee, &[task]);
+            }
+            Inst::ListReverse { dst, src } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.list_reverse_id, builder.func);
+                let call = builder.ins().call(callee, &[src]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ListTake { dst, src, count } | Inst::ListDrop { dst, src, count } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let count = builder.use_var(variables[count.0 as usize]);
+                let id = if matches!(inst, Inst::ListTake { .. }) {
+                    compiled.list_take_id
+                } else {
+                    compiled.list_drop_id
+                };
+                let callee = compiled.module.declare_func_in_func(id, builder.func);
+                let call = builder.ins().call(callee, &[src, count]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ListPush {
+                dst,
+                list,
+                value,
+                elem,
+            } => {
+                let list = builder.use_var(variables[list.0 as usize]);
+                let mut value = builder.use_var(variables[value.0 as usize]);
+                if *elem == ElemType::Bool {
+                    value = builder.ins().uextend(cl::I64, value);
+                } else if *elem == ElemType::Float {
+                    value = builder.ins().bitcast(cl::I64, MemFlags::new(), value);
+                }
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.list_push_id, builder.func);
+                let call = builder.ins().call(callee, &[list, value]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ListRange { dst, start, end } => {
+                let start = builder.use_var(variables[start.0 as usize]);
+                let end = builder.use_var(variables[end.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.list_range_id, builder.func);
+                let call = builder.ins().call(callee, &[start, end]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ListSumInt { dst, src } | Inst::ListSumFloat { dst, src } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let id = if matches!(inst, Inst::ListSumInt { .. }) {
+                    compiled.list_sum_int_id
+                } else {
+                    compiled.list_sum_float_id
+                };
+                let callee = compiled.module.declare_func_in_func(id, builder.func);
+                let call = builder.ins().call(callee, &[src]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrCmp { dst, lhs, rhs } => {
+                let lhs = builder.use_var(variables[lhs.0 as usize]);
+                let rhs = builder.use_var(variables[rhs.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_cmp_id, builder.func);
+                let call = builder.ins().call(callee, &[lhs, rhs]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrChars { dst, src } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_chars_id, builder.func);
+                let call = builder.ins().call(callee, &[src]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::IntToFloat { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let value = builder.ins().fcvt_from_sint(cl::F64, value);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::FloatToInt { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let value = builder.ins().fcvt_to_sint(cl::I64, value);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::BoolToInt { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let value = builder.ins().uextend(cl::I64, value);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::FloatAbs { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let value = builder.ins().fabs(value);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrJoin {
+                dst,
+                list,
+                separator,
+            } => {
+                let list = builder.use_var(variables[list.0 as usize]);
+                let separator = builder.use_var(variables[separator.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_join_id, builder.func);
+                let call = builder.ins().call(callee, &[list, separator]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::StrStartsWith { dst, text, pattern } => {
                 let text = builder.use_var(variables[text.0 as usize]);
@@ -1915,6 +2088,16 @@ struct StubLayout {
     task_return: usize,
     task_await: usize,
     task_cancel: usize,
+    list_reverse: usize,
+    list_take: usize,
+    list_drop: usize,
+    list_push: usize,
+    list_range: usize,
+    list_sum_int: usize,
+    list_sum_float: usize,
+    str_cmp: usize,
+    str_chars: usize,
+    str_join: usize,
     list_get_safe: usize,
 }
 
@@ -2125,6 +2308,16 @@ fn link_object(
         ("pl_task_return", Some(stubs.task_return)),
         ("pl_task_await", Some(stubs.task_await)),
         ("pl_task_cancel", Some(stubs.task_cancel)),
+        ("pl_list_reverse", Some(stubs.list_reverse)),
+        ("pl_list_take", Some(stubs.list_take)),
+        ("pl_list_drop", Some(stubs.list_drop)),
+        ("pl_list_push", Some(stubs.list_push)),
+        ("pl_list_range", Some(stubs.list_range)),
+        ("pl_list_sum_int", Some(stubs.list_sum_int)),
+        ("pl_list_sum_float", Some(stubs.list_sum_float)),
+        ("pl_str_cmp", Some(stubs.str_cmp)),
+        ("pl_str_chars", Some(stubs.str_chars)),
+        ("pl_str_join", Some(stubs.str_join)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -4130,6 +4323,117 @@ mod tests {
             let _ = std::fs::remove_file(path);
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
             assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_stdlib_pipelines_option_and_tuples() {
+        let programs: Vec<(&str, &str)> = vec![
+            (
+                "fn main() {\n\
+                 \x20 println(head([1, 2, 3]))\n\
+                 \x20 println(last([1, 2, 3]))\n\
+                 \x20 for x in reverse([1, 2, 3]) { println(x) }\n\
+                 \x20 for x in take([1, 2, 3], 2) { println(x) }\n\
+                 \x20 for x in drop([1, 2, 3], 1) { println(x) }\n\
+                 \x20 for x in push([1, 2], 3) { println(x) }\n\
+                 \x20 for x in range(2, 5) { println(x) }\n\
+                 \x20 println(sum([1, 2, 3]))\n\
+                 \x20 println(sum([1.5, 2.5]))\n\
+                 \x20 println(odd(3))\n\
+                 \x20 println(even(4))\n\
+                 \x20 println(int(2.9))\n\
+                 \x20 println(float(3))\n\
+                 \x20 println(str(42))\n\
+                 \x20 println(show(true))\n\
+                 \x20 println(min(3, 5))\n\
+                 \x20 println(max(2.5, 1.5))\n\
+                 \x20 println(abs(-7))\n\
+                 \x20 println(abs(-2.5))\n\
+                 \x20 println(type_of(1))\n\
+                 \x20 for c in chars(&\"é\") { println(c) }\n\
+                 \x20 println(join([\"a\", \"b\"], \"-\"))\n\
+                 }",
+                "1\n3\n3\n2\n1\n1\n2\n2\n3\n1\n2\n3\n2\n3\n4\n6\n4.000000\ntrue\ntrue\n2\n3.000000\n42\ntrue\n3\n2.500000\n7\n2.500000\nInt\né\na-b\n",
+            ),
+            (
+                "fn main() {\n\
+                 \x20 println([1, 2, 3, 4] | where \\odd | map (2 *) | sum)\n\
+                 \x20 println([1, 2, 3] | fold(0, \\add))\n\
+                 \x20 [10, 20] | each (x -> println(x))\n\
+                 }",
+                "8\n6\n10\n20\n",
+            ),
+            (
+                "fn find(x: Int) -> Option[Int] {\n\
+                 \x20 if x > 0 { Some(x) } else { None }\n\
+                 }\n\
+                 fn parse(x: Int) -> Result[Int, Str] {\n\
+                 \x20 if x > 0 { Ok(x) } else { Err(\"bad\") }\n\
+                 }\n\
+                 fn twice(x: Int) -> Result[Int, Str] {\n\
+                 \x20 let v = parse(x)?\n\
+                 \x20 Ok(v * 2)\n\
+                 }\n\
+                 fn main() {\n\
+                 \x20 match find(3) { Some(v) => println(v), None => println(0) }\n\
+                 \x20 match find(-1) { Some(v) => println(v), None => println(\"none\") }\n\
+                 \x20 match twice(5) { Ok(v) => println(v), Err(e) => println(e) }\n\
+                 \x20 match twice(-5) { Ok(v) => println(v), Err(e) => println(e) }\n\
+                 }",
+                "3\nnone\n10\nbad\n",
+            ),
+            (
+                "fn pair() -> (Int, Str) { (1, \"a\") }\n\
+                 fn main() {\n\
+                 \x20 let p = pair()\n\
+                 \x20 println(p[0])\n\
+                 \x20 println(p[1])\n\
+                 \x20 match (2, \"b\") { (x, y) => { println(x); println(y) } }\n\
+                 }",
+                "1\na\n2\nb\n",
+            ),
+        ];
+        for &(source, expected) in &programs {
+            let elf = compile_src(source);
+            let output = run_elf(&elf);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "x86 program failed"
+            );
+            assert_eq!(output.status.code(), Some(0));
+        }
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            for &(source, expected) in &programs {
+                let elf = compile_src_with(source, Target::Aarch64);
+                let path = std::env::temp_dir().join(format!(
+                    "pl_native_arm_parity_{}_{}.elf",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                std::fs::write(&path, &elf).expect("write elf");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                        .expect("chmod");
+                }
+                let mut command = Command::new("qemu-aarch64-static");
+                command.arg(&path);
+                let output = run_command(command);
+                let _ = std::fs::remove_file(path);
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout),
+                    expected,
+                    "ARM program failed"
+                );
+                assert_eq!(output.status.code(), Some(0));
+            }
         }
     }
 

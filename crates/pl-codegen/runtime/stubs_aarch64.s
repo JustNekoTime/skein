@@ -3614,3 +3614,429 @@ pl_task_cancel:
     add sp, sp, #32
     ldp x19, x20, [sp], #16
     ret
+
+
+# pl_list_reverse(list) -> list.
+.balign 4
+.global pl_list_reverse
+pl_list_reverse:
+    ldr x9, [x0]
+    add x10, x9, #1
+    lsl x10, x10, #3
+    add x10, x10, #15
+    and x10, x10, #-16
+    movz x11, #0x0100, lsl #16
+    ldr x12, [x11]
+    add x13, x12, x10
+    ldr x14, [x11, #8]
+    cmp x13, x14
+    b.hi .list_oom_a
+    str x13, [x11]
+    mov x11, x12
+    str x9, [x11]
+    mov x13, #0
+    add x15, x0, #8
+.list_reverse_loop_a:
+    cmp x13, x9
+    b.hs .list_reverse_done_a
+    sub x14, x9, x13
+    sub x14, x14, #1
+    ldr x12, [x15, x14, lsl #3]
+    add x16, x11, #8
+    str x12, [x16, x13, lsl #3]
+    add x13, x13, #1
+    b .list_reverse_loop_a
+.list_reverse_done_a:
+    mov x0, x11
+    ret
+
+# pl_list_take(list, n) -> list.
+.balign 4
+.global pl_list_take
+pl_list_take:
+    ldr x9, [x0]
+    mov x10, x1
+    cmp x10, #0
+    b.ge .list_take_nonneg_a
+    mov x10, #0
+.list_take_nonneg_a:
+    cmp x10, x9
+    b.ls .list_take_ready_a
+    mov x10, x9
+.list_take_ready_a:
+    add x11, x10, #1
+    lsl x11, x11, #3
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .list_oom_a
+    str x14, [x12]
+    str x10, [x13]
+    add x14, x0, #8
+    add x15, x13, #8
+    mov x16, #0
+.list_take_copy_a:
+    cmp x16, x10
+    b.hs .list_take_done_a
+    ldr x17, [x14, x16, lsl #3]
+    str x17, [x15, x16, lsl #3]
+    add x16, x16, #1
+    b .list_take_copy_a
+.list_take_done_a:
+    mov x0, x13
+    ret
+
+# pl_list_drop(list, n) -> list.
+.balign 4
+.global pl_list_drop
+pl_list_drop:
+    ldr x9, [x0]
+    mov x10, x1
+    cmp x10, #0
+    b.ge .list_drop_nonneg_a
+    mov x10, #0
+.list_drop_nonneg_a:
+    cmp x10, x9
+    b.ls .list_drop_ready_a
+    mov x10, x9
+.list_drop_ready_a:
+    sub x11, x9, x10
+    add x12, x11, #1
+    lsl x12, x12, #3
+    add x12, x12, #15
+    and x12, x12, #-16
+    movz x13, #0x0100, lsl #16
+    ldr x14, [x13]
+    add x15, x14, x12
+    ldr x16, [x13, #8]
+    cmp x15, x16
+    b.hi .list_oom_a
+    str x15, [x13]
+    str x11, [x14]
+    add x15, x0, #8
+    add x15, x15, x10, lsl #3
+    add x16, x14, #8
+    mov x17, #0
+.list_drop_copy_a:
+    cmp x17, x11
+    b.hs .list_drop_done_a
+    ldr x12, [x15, x17, lsl #3]
+    str x12, [x16, x17, lsl #3]
+    add x17, x17, #1
+    b .list_drop_copy_a
+.list_drop_done_a:
+    mov x0, x14
+    ret
+
+# pl_list_push(list, value) -> list.
+.balign 4
+.global pl_list_push
+pl_list_push:
+    ldr x9, [x0]
+    add x10, x9, #1
+    add x11, x10, #1
+    lsl x11, x11, #3
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .list_oom_a
+    str x14, [x12]
+    str x10, [x13]
+    add x14, x0, #8
+    add x15, x13, #8
+    mov x16, #0
+.list_push_copy_a:
+    cmp x16, x9
+    b.hs .list_push_done_a
+    ldr x17, [x14, x16, lsl #3]
+    str x17, [x15, x16, lsl #3]
+    add x16, x16, #1
+    b .list_push_copy_a
+.list_push_done_a:
+    str x1, [x15, x16, lsl #3]
+    mov x0, x13
+    ret
+
+# pl_list_range(start, end) -> list.
+.balign 4
+.global pl_list_range
+pl_list_range:
+    sub x9, x1, x0
+    cmp x9, #0
+    b.ge .list_range_positive_a
+    mov x9, #0
+.list_range_positive_a:
+    add x10, x9, #1
+    lsl x10, x10, #3
+    add x10, x10, #15
+    and x10, x10, #-16
+    movz x11, #0x0100, lsl #16
+    ldr x12, [x11]
+    add x13, x12, x10
+    ldr x14, [x11, #8]
+    cmp x13, x14
+    b.hi .list_oom_a
+    str x13, [x11]
+    str x9, [x12]
+    mov x13, #0
+.list_range_loop_a:
+    cmp x13, x9
+    b.hs .list_range_done_a
+    add x14, x0, x13
+    add x15, x12, #8
+    str x14, [x15, x13, lsl #3]
+    add x13, x13, #1
+    b .list_range_loop_a
+.list_range_done_a:
+    mov x0, x12
+    ret
+
+# pl_list_sum_int(list) -> i64.
+.balign 4
+.global pl_list_sum_int
+pl_list_sum_int:
+    ldr x9, [x0]
+    mov x10, #0
+    mov x11, #0
+.list_sum_int_loop_a:
+    cmp x10, x9
+    b.hs .list_sum_int_done_a
+    add x12, x0, #8
+    ldr x13, [x12, x10, lsl #3]
+    add x11, x11, x13
+    add x10, x10, #1
+    b .list_sum_int_loop_a
+.list_sum_int_done_a:
+    mov x0, x11
+    ret
+
+# pl_list_sum_float(list) -> f64.
+.balign 4
+.global pl_list_sum_float
+pl_list_sum_float:
+    ldr x9, [x0]
+    fmov d0, #0.0
+    mov x10, #0
+.list_sum_float_loop_a:
+    cmp x10, x9
+    b.hs .list_sum_float_done_a
+    add x12, x0, #8
+    ldr d1, [x12, x10, lsl #3]
+    fadd d0, d0, d1
+    add x10, x10, #1
+    b .list_sum_float_loop_a
+.list_sum_float_done_a:
+    ret
+
+# pl_str_cmp(a, b) -> -1/0/1.
+.balign 4
+.global pl_str_cmp
+pl_str_cmp:
+    ldr x9, [x0]
+    ldr x10, [x1]
+    mov x11, #0
+    add x12, x0, #8
+    add x13, x1, #8
+.list_str_cmp_loop_a:
+    cmp x11, x9
+    b.hs .list_str_cmp_a_end_a
+    cmp x11, x10
+    b.hs .list_str_cmp_greater_a
+    ldrb w14, [x12, x11]
+    ldrb w15, [x13, x11]
+    cmp w14, w15
+    b.lo .list_str_cmp_less_a
+    b.hi .list_str_cmp_greater_a
+    add x11, x11, #1
+    b .list_str_cmp_loop_a
+.list_str_cmp_a_end_a:
+    cmp x11, x10
+    b.lo .list_str_cmp_less_a
+    mov x0, #0
+    ret
+.list_str_cmp_less_a:
+    mov x0, #-1
+    ret
+.list_str_cmp_greater_a:
+    mov x0, #1
+    ret
+
+# pl_str_chars(Str*) -> [Char].
+.balign 4
+.global pl_str_chars
+pl_str_chars:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    mov x19, x0
+    ldr x20, [x0]
+    add x19, x19, #8
+    add x21, x20, #1
+    lsl x21, x21, #3
+    add x21, x21, #15
+    and x21, x21, #-16
+    movz x22, #0x0100, lsl #16
+    ldr x23, [x22]
+    add x24, x23, x21
+    ldr x9, [x22, #8]
+    cmp x24, x9
+    b.hi .list_oom_a
+    str x24, [x22]
+    add x24, x23, #8
+    mov x21, #0
+    mov x22, #0
+.list_chars_loop_a:
+    cmp x22, x20
+    b.hs .list_chars_done_a
+    add x12, x19, x22
+    ldrb w9, [x12]
+    cmp w9, #0x80
+    b.lo .list_chars_one_a
+    cmp w9, #0xE0
+    b.lo .list_chars_two_a
+    cmp w9, #0xF0
+    b.lo .list_chars_three_a
+    and w10, w9, #7
+    lsl w10, w10, #18
+    ldrb w11, [x12, #1]
+    and w11, w11, #0x3F
+    lsl w11, w11, #12
+    orr w10, w10, w11
+    ldrb w11, [x12, #2]
+    and w11, w11, #0x3F
+    lsl w11, w11, #6
+    orr w10, w10, w11
+    ldrb w11, [x12, #3]
+    and w11, w11, #0x3F
+    orr w10, w10, w11
+    str x10, [x24, x21, lsl #3]
+    add x21, x21, #1
+    add x22, x22, #4
+    b .list_chars_loop_a
+.list_chars_three_a:
+    and w10, w9, #0x0F
+    lsl w10, w10, #12
+    ldrb w11, [x12, #1]
+    and w11, w11, #0x3F
+    lsl w11, w11, #6
+    orr w10, w10, w11
+    ldrb w11, [x12, #2]
+    and w11, w11, #0x3F
+    orr w10, w10, w11
+    str x10, [x24, x21, lsl #3]
+    add x21, x21, #1
+    add x22, x22, #3
+    b .list_chars_loop_a
+.list_chars_two_a:
+    and w10, w9, #0x1F
+    lsl w10, w10, #6
+    ldrb w11, [x12, #1]
+    and w11, w11, #0x3F
+    orr w10, w10, w11
+    str x10, [x24, x21, lsl #3]
+    add x21, x21, #1
+    add x22, x22, #2
+    b .list_chars_loop_a
+.list_chars_one_a:
+    str x9, [x24, x21, lsl #3]
+    add x21, x21, #1
+    add x22, x22, #1
+    b .list_chars_loop_a
+.list_chars_done_a:
+    str x21, [x23]
+    mov x0, x23
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+
+
+# pl_str_join([Str], Str*) -> Str*.
+.balign 4
+.global pl_str_join
+pl_str_join:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    ldr x21, [x1]
+    add x20, x20, #8
+    ldr x22, [x19]
+    mov x23, #0
+    mov x24, #0
+.str_join_size_a:
+    cmp x24, x22
+    b.hs .str_join_size_done_a
+    add x9, x19, #8
+    ldr x10, [x9, x24, lsl #3]
+    ldr x11, [x10]
+    add x23, x23, x11
+    add x24, x24, #1
+    b .str_join_size_a
+.str_join_size_done_a:
+    cbz x22, .str_join_alloc_a
+    sub x9, x22, #1
+    mul x9, x9, x21
+    add x23, x23, x9
+.str_join_alloc_a:
+    add x10, x23, #8
+    add x10, x10, #15
+    and x10, x10, #-16
+    movz x11, #0x0100, lsl #16
+    ldr x24, [x11]
+    add x12, x24, x10
+    ldr x13, [x11, #8]
+    cmp x12, x13
+    b.hi .list_oom_a
+    str x12, [x11]
+    str x23, [x24]
+    add x25, x24, #8
+    mov x26, #0
+.str_join_copy_a:
+    cmp x26, x22
+    b.hs .str_join_done_a
+    cbz x26, .str_join_item_a
+    mov x10, x20
+    mov x11, x25
+    mov x9, x21
+.str_join_sep_a:
+    cbz x9, .str_join_sep_done_a
+    ldrb w12, [x10], #1
+    strb w12, [x11], #1
+    sub x9, x9, #1
+    b .str_join_sep_a
+.str_join_sep_done_a:
+    mov x25, x11
+.str_join_item_a:
+    add x9, x19, #8
+    ldr x10, [x9, x26, lsl #3]
+    ldr x9, [x10]
+    add x10, x10, #8
+    mov x11, x25
+.str_join_item_loop_a:
+    cbz x9, .str_join_item_done_a
+    ldrb w12, [x10], #1
+    strb w12, [x11], #1
+    sub x9, x9, #1
+    b .str_join_item_loop_a
+.str_join_item_done_a:
+    mov x25, x11
+    add x26, x26, #1
+    b .str_join_copy_a
+.str_join_done_a:
+    mov x0, x24
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret

@@ -70,6 +70,16 @@ FIELDS = [
     ("task_return", "pl_task_return"),
     ("task_await", "pl_task_await"),
     ("task_cancel", "pl_task_cancel"),
+    ("list_reverse", "pl_list_reverse"),
+    ("list_take", "pl_list_take"),
+    ("list_drop", "pl_list_drop"),
+    ("list_push", "pl_list_push"),
+    ("list_range", "pl_list_range"),
+    ("list_sum_int", "pl_list_sum_int"),
+    ("list_sum_float", "pl_list_sum_float"),
+    ("str_cmp", "pl_str_cmp"),
+    ("str_chars", "pl_str_chars"),
+    ("str_join", "pl_str_join"),
     ("list_get_safe", "pl_list_get_safe"),
 ]
 

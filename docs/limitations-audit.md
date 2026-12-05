@@ -46,7 +46,7 @@
 
 ## M10 — прогресс
 
-M10a–f.22 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.23 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -59,11 +59,12 @@ M10a–f.22 закрыты (см. [m10-log.md](m10-log.md)):
 - SLG-подобная дельта-таблицация со стратификацией;
 - native endian-операции, ELF magic и ELF-секции;
 - native text remainder (`slice`/`replace`/`parse_float`/`fmt_fixed`/`split*`);
-- native logic, параллельный fork-based async, blocking pool.
+- native logic, параллельный fork-based async, blocking pool;
+- native stdlib, pipelines/lambdas, Option/Result/`?`, tuples.
 
-M10f закрыт. Остаточные ограничения: shared-арена структурированного
-spawn не освобождает чанки, Unicode-регистр text не реализован, native
-`solve` статический.
+M10f закрыт. Остаточные ограничения: list-of-list, generic ADT,
+file handles/TCP/Chan/Shared/Mutex в native, shared-арена не освобождает
+чанки, Unicode-регистр text.
 
 ## Итог
 

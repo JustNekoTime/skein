@@ -14,7 +14,7 @@ use pl_ast::{
 use pl_lexer::Span;
 
 /// Скалярный тип элемента списка.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ElemType {
     Int,
     Float,
@@ -319,6 +319,69 @@ pub enum Inst {
     TaskCancel {
         task: Reg,
     },
+    ListReverse {
+        dst: Reg,
+        src: Reg,
+    },
+    ListTake {
+        dst: Reg,
+        src: Reg,
+        count: Reg,
+    },
+    ListDrop {
+        dst: Reg,
+        src: Reg,
+        count: Reg,
+    },
+    ListPush {
+        dst: Reg,
+        list: Reg,
+        value: Reg,
+        elem: ElemType,
+    },
+    ListRange {
+        dst: Reg,
+        start: Reg,
+        end: Reg,
+    },
+    ListSumInt {
+        dst: Reg,
+        src: Reg,
+    },
+    ListSumFloat {
+        dst: Reg,
+        src: Reg,
+    },
+    StrCmp {
+        dst: Reg,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    StrChars {
+        dst: Reg,
+        src: Reg,
+    },
+    StrJoin {
+        dst: Reg,
+        list: Reg,
+        separator: Reg,
+    },
+    IntToFloat {
+        dst: Reg,
+        src: Reg,
+    },
+    FloatToInt {
+        dst: Reg,
+        src: Reg,
+    },
+    BoolToInt {
+        dst: Reg,
+        src: Reg,
+    },
+    FloatAbs {
+        dst: Reg,
+        src: Reg,
+    },
     ReadU32Le {
         dst: Reg,
         src: Reg,
@@ -515,6 +578,7 @@ struct Layouts {
     records: Vec<RecordLayout>,
     adts: Vec<AdtLayout>,
     adt_by_name: HashMap<String, AdtId>,
+    builtin_adts: HashMap<(String, Vec<ElemType>), AdtId>,
     constructors: HashMap<String, ConstructorInfo>,
 }
 
@@ -545,6 +609,43 @@ impl Layouts {
                 .map(|(name, ty)| RecordField { name, ty })
                 .collect(),
         });
+        id
+    }
+
+    fn intern_builtin_adt(&mut self, name: &str, params: Vec<ElemType>) -> AdtId {
+        if let Some(id) = self.builtin_adts.get(&(name.to_string(), params.clone())) {
+            return *id;
+        }
+        let id = AdtId(self.adts.len() as u32);
+        let variants = match name {
+            "Option" => vec![
+                AdtVariant {
+                    name: "None".into(),
+                    fields: Vec::new(),
+                },
+                AdtVariant {
+                    name: "Some".into(),
+                    fields: vec![params[0]],
+                },
+            ],
+            "Result" => vec![
+                AdtVariant {
+                    name: "Ok".into(),
+                    fields: vec![params[0]],
+                },
+                AdtVariant {
+                    name: "Err".into(),
+                    fields: vec![params[1]],
+                },
+            ],
+            _ => unreachable!("builtin ADT"),
+        };
+        self.adts.push(AdtLayout {
+            name: name.to_string(),
+            variants,
+            max_fields: 1,
+        });
+        self.builtin_adts.insert((name.to_string(), params), id);
         id
     }
 }
@@ -817,6 +918,20 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             let Some(name) = path.last() else {
                 return Err(LowerError::new("пустой тип", *span));
             };
+            if name.name == "Option" && args.len() == 1 {
+                let inner = type_from_expr(&args[0], layouts)?;
+                let elem = elem_type_from(inner, args[0].span())?;
+                return Ok(Type::Adt(layouts.intern_builtin_adt("Option", vec![elem])));
+            }
+            if name.name == "Result" && args.len() == 2 {
+                let ok = type_from_expr(&args[0], layouts)?;
+                let err = type_from_expr(&args[1], layouts)?;
+                let ok = elem_type_from(ok, args[0].span())?;
+                let err = elem_type_from(err, args[1].span())?;
+                return Ok(Type::Adt(
+                    layouts.intern_builtin_adt("Result", vec![ok, err]),
+                ));
+            }
             if let Some(id) = layouts.adt_by_name.get(&name.name).copied() {
                 if !args.is_empty() {
                     return Err(LowerError::new(
@@ -853,6 +968,14 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
         }
         TypeExpr::Unit { .. } => Ok(Type::Unit),
         TypeExpr::Tuple { items, .. } if items.is_empty() => Ok(Type::Unit),
+        TypeExpr::Tuple { items, .. } => {
+            let mut fields = Vec::new();
+            for (index, item) in items.iter().enumerate() {
+                let ty = type_from_expr(item, layouts)?;
+                fields.push((index.to_string(), elem_type_from(ty, item.span())?));
+            }
+            Ok(Type::Record(layouts.intern_record(fields)))
+        }
         TypeExpr::List { inner, span } => {
             let elem = type_from_expr(inner, layouts)?;
             let elem = elem_type_from(elem, *span)?;
@@ -1259,6 +1382,7 @@ impl<'a> FunctionLowerer<'a> {
                 });
                 Ok(Value::scalar(Type::Char, dst))
             }
+            Expr::Tuple { items, span } => self.lower_tuple(items, *span),
             Expr::Unit { .. } => Ok(Value::unit()),
             Expr::Str { value, span } => {
                 let parts = parse_interpolation(value, *span)?;
@@ -1379,6 +1503,8 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 result.ok_or_else(|| LowerError::new("пустая интерполяция", *span))
             }
+            Expr::Pipeline { stages, span } => self.lower_pipeline(stages, *span),
+            Expr::Question { expr, span } => self.lower_question(expr, *span),
             Expr::Solve { goal, span } => self.lower_solve(goal, *span),
             Expr::Ref { expr, .. } => self.lower_expr(expr),
             Expr::Spawn { block, .. } => self.lower_spawn(block),
@@ -1491,6 +1617,9 @@ impl<'a> FunctionLowerer<'a> {
                         ));
                     }
                 };
+                if let Some(value) = self.lower_stdlib_builtin(&name, args, *span)? {
+                    return Ok(value);
+                }
                 if name == "println" {
                     return self.lower_println(args, *span);
                 }
@@ -1957,6 +2086,24 @@ impl<'a> FunctionLowerer<'a> {
                 if let Some(value) = self.lower_bytes_builtin(&name, args, *span)? {
                     return Ok(value);
                 }
+                if name == "Some" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("Some ожидает один аргумент", *span));
+                    }
+                    let value = self.lower_expr(&args[0])?;
+                    let elem = elem_type_from(value.ty, args[0].span())?;
+                    let id = self.layouts.intern_builtin_adt("Option", vec![elem]);
+                    return self.lower_builtin_constructor(id, 1, vec![value], args, *span);
+                }
+                if name == "Ok" || name == "Err" {
+                    return Err(LowerError::new(
+                        format!("{name} требует контекста типа Result"),
+                        *span,
+                    ));
+                }
+                if name == "None" {
+                    return Err(LowerError::new("None требует контекста типа Option", *span));
+                }
                 if let Some(info) = self.layouts.constructors.get(&name).cloned() {
                     return self.lower_constructor(&info, args, *span);
                 }
@@ -2037,6 +2184,1374 @@ impl<'a> FunctionLowerer<'a> {
                 "нативный бэкенд M4a пока не поддерживает это выражение",
                 other.span(),
             )),
+        }
+    }
+
+    fn lower_list_arg(&mut self, expr: &Expr) -> Result<(Reg, ElemType), LowerError> {
+        let value = self.lower_expr(expr)?;
+        let Type::List(elem) = value.ty else {
+            return Err(LowerError::new(
+                format!("ожидался список, получено {}", value.ty.name()),
+                expr.span(),
+            ));
+        };
+        let Some(reg) = value.reg else {
+            return Err(LowerError::new("список без регистра", expr.span()));
+        };
+        Ok((reg, elem))
+    }
+
+    fn type_display(&self, ty: Type) -> String {
+        match ty {
+            Type::List(elem) => format!("[{}]", elem.name()),
+            Type::Adt(id) => self
+                .layouts
+                .adts
+                .get(id.0 as usize)
+                .map(|layout| layout.name.clone())
+                .unwrap_or_else(|| ty.name()),
+            Type::Record(_) => "record".to_string(),
+            other => other.name(),
+        }
+    }
+
+    fn lower_question(&mut self, expr: &Expr, span: Span) -> Result<Value, LowerError> {
+        let value = self.lower_expr(expr)?;
+        let Type::Adt(id) = value.ty else {
+            return Err(LowerError::new("`?` ожидает Option или Result", span));
+        };
+        let Some(source) = value.reg else {
+            return Err(LowerError::new("значение без регистра", span));
+        };
+        let layout = self.layouts.adts[id.0 as usize].clone();
+        let (error_variant, success_variant) = match layout.name.as_str() {
+            "Option" => (0u32, 1u32),
+            "Result" => (1u32, 0u32),
+            _ => return Err(LowerError::new("`?` ожидает Option или Result", span)),
+        };
+        let tag = self.alloc_reg(Type::Int);
+        self.emit(Inst::AdtTag {
+            dst: tag,
+            src: source,
+        });
+        let error_tag = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: error_tag,
+            value: i64::from(error_variant),
+        });
+        let cond = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: cond,
+            op: BinaryOp::Eq,
+            lhs: tag,
+            rhs: error_tag,
+        });
+        let fail = self.fresh_label();
+        let ok = self.fresh_label();
+        let end = self.fresh_label();
+        self.emit(Inst::BrIf {
+            cond,
+            then_label: fail,
+            else_label: ok,
+        });
+        self.emit(Inst::Label(fail));
+        let Type::Adt(ret_id) = self.function.ret else {
+            return Err(LowerError::new(
+                "`?` требует, чтобы функция возвращала Option/Result",
+                span,
+            ));
+        };
+        let ret_layout = self.layouts.adts[ret_id.0 as usize].clone();
+        if ret_layout.name != layout.name {
+            return Err(LowerError::new(
+                "`?` и тип возврата функции несовместимы",
+                span,
+            ));
+        }
+        let mut values = Vec::new();
+        if layout.name == "Result" {
+            let field = layout.variants[error_variant as usize].fields[0];
+            let payload = self.alloc_reg(field.ty());
+            self.emit(Inst::FieldLoad {
+                dst: payload,
+                base: source,
+                offset: 8,
+                ty: field,
+            });
+            values.push(payload);
+        }
+        let returned = self.alloc_reg(Type::Adt(ret_id));
+        self.emit(Inst::AdtMake {
+            dst: returned,
+            adt: ret_id,
+            variant: error_variant,
+            values,
+        });
+        self.emit(Inst::Return(Some(returned)));
+        self.emit(Inst::Jump(end));
+        self.emit(Inst::Label(ok));
+        let success_field = layout.variants[success_variant as usize].fields[0];
+        let payload_ty = success_field.ty();
+        let payload = self.alloc_reg(payload_ty);
+        self.emit(Inst::FieldLoad {
+            dst: payload,
+            base: source,
+            offset: 8,
+            ty: success_field,
+        });
+        self.emit(Inst::Jump(end));
+        self.emit(Inst::Label(end));
+        Ok(Value::scalar(payload_ty, payload))
+    }
+
+    fn lower_pipeline(&mut self, stages: &[Expr], span: Span) -> Result<Value, LowerError> {
+        let Some((first, rest)) = stages.split_first() else {
+            return Err(LowerError::new("пустой пайплайн", span));
+        };
+        let mut value = self.lower_expr(first)?;
+        for stage in rest {
+            value = self.lower_pipeline_stage(stage, value, span)?;
+        }
+        Ok(value)
+    }
+
+    fn call_name(callee: &Expr) -> Option<String> {
+        match callee {
+            Expr::Ident(ident) => Some(ident.name.clone()),
+            Expr::Path { segments, .. } => segments.last().map(|s| s.name.clone()),
+            _ => None,
+        }
+    }
+
+    fn lower_pipeline_stage(
+        &mut self,
+        stage: &Expr,
+        previous: Value,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        match stage {
+            Expr::Call { callee, args, .. } => {
+                let Some(name) = Self::call_name(callee) else {
+                    return Err(LowerError::new(
+                        "пайплайн поддерживает только прямые вызовы",
+                        span,
+                    ));
+                };
+                match name.as_str() {
+                    "each" => self.lower_each(previous, args, span),
+                    "map" => self.lower_map(previous, args, span),
+                    "where" | "filter" => self.lower_where(previous, args, span),
+                    "fold" => self.lower_fold(previous, args, span),
+                    _ => self.lower_named_pipeline_call(&name, previous, args, span),
+                }
+            }
+            Expr::Ident(ident) => self.lower_named_pipeline_call(&ident.name, previous, &[], span),
+            Expr::Path { segments, .. } => {
+                let name = segments
+                    .last()
+                    .map(|s| s.name.clone())
+                    .ok_or_else(|| LowerError::new("пустой путь", span))?;
+                self.lower_named_pipeline_call(&name, previous, &[], span)
+            }
+            Expr::Quote { name, .. } => {
+                self.lower_named_pipeline_call(&name.name, previous, &[], span)
+            }
+            _ => Err(LowerError::new(
+                "стадия пайплайна должна быть вызовом или именем",
+                span,
+            )),
+        }
+    }
+
+    fn lower_named_pipeline_call(
+        &mut self,
+        name: &str,
+        previous: Value,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if let Some(signature) = self.signatures.get(name).cloned() {
+            let mut values = vec![previous];
+            for arg in args {
+                values.push(self.lower_expr(arg)?);
+            }
+            return self.lower_user_call_values(name, &signature, values, span);
+        }
+        if !args.is_empty() {
+            return Err(LowerError::new(
+                format!("пайплайн: {name} с аргументами пока не поддерживается"),
+                span,
+            ));
+        }
+        self.lower_unary_builtin_value(name, previous, span)
+    }
+
+    fn lower_user_call_values(
+        &mut self,
+        name: &str,
+        signature: &Signature,
+        values: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if values.len() != signature.params.len() {
+            return Err(LowerError::new(
+                format!(
+                    "`{name}` ожидает {} аргументов, получено {}",
+                    signature.params.len(),
+                    values.len()
+                ),
+                span,
+            ));
+        }
+        let mut regs = Vec::new();
+        for (value, expected) in values.into_iter().zip(signature.params.iter()) {
+            if value.ty != *expected {
+                return Err(LowerError::new(
+                    format!(
+                        "аргумент `{name}` ожидает {}, получено {}",
+                        expected.name(),
+                        value.ty.name()
+                    ),
+                    span,
+                ));
+            }
+            let Some(reg) = value.reg else {
+                return Err(LowerError::new("аргумент без регистра", span));
+            };
+            regs.push(reg);
+        }
+        let dst = if signature.ret == Type::Unit {
+            None
+        } else {
+            Some(self.alloc_reg(signature.ret))
+        };
+        self.emit(Inst::Call {
+            dst,
+            function: name.to_string(),
+            args: regs,
+        });
+        Ok(match dst {
+            Some(reg) => Value::scalar(signature.ret, reg),
+            None => Value::unit(),
+        })
+    }
+
+    fn lower_unary_builtin_value(
+        &mut self,
+        name: &str,
+        value: Value,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        match name {
+            "len" => match value.ty {
+                Type::Str => {
+                    let Some(src) = value.reg else {
+                        return Err(LowerError::new("Str без регистра", span));
+                    };
+                    let dst = self.alloc_reg(Type::Int);
+                    self.emit(Inst::StrLen { dst, src });
+                    Ok(Value::scalar(Type::Int, dst))
+                }
+                Type::Bytes => {
+                    let Some(src) = value.reg else {
+                        return Err(LowerError::new("Bytes без регистра", span));
+                    };
+                    let dst = self.alloc_reg(Type::Int);
+                    self.emit(Inst::BytesLen { dst, src });
+                    Ok(Value::scalar(Type::Int, dst))
+                }
+                Type::List(_) => {
+                    let Some(src) = value.reg else {
+                        return Err(LowerError::new("список без регистра", span));
+                    };
+                    let dst = self.alloc_reg(Type::Int);
+                    self.emit(Inst::ListLen { dst, src });
+                    Ok(Value::scalar(Type::Int, dst))
+                }
+                other => Err(LowerError::new(
+                    format!("len не поддерживает {}", other.name()),
+                    span,
+                )),
+            },
+            "reverse" => {
+                let Type::List(elem) = value.ty else {
+                    return Err(LowerError::new("reverse ожидает список", span));
+                };
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("список без регистра", span));
+                };
+                let ty = Type::List(elem);
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::ListReverse { dst, src });
+                Ok(Value::scalar(ty, dst))
+            }
+            "head" | "last" => {
+                let Type::List(elem) = value.ty else {
+                    return Err(LowerError::new(format!("{name} ожидает список"), span));
+                };
+                let Some(list) = value.reg else {
+                    return Err(LowerError::new("список без регистра", span));
+                };
+                let index = if name == "head" {
+                    let reg = self.alloc_reg(Type::Int);
+                    self.emit(Inst::ConstInt { dst: reg, value: 0 });
+                    reg
+                } else {
+                    let len = self.alloc_reg(Type::Int);
+                    self.emit(Inst::ListLen {
+                        dst: len,
+                        src: list,
+                    });
+                    let one = self.alloc_reg(Type::Int);
+                    self.emit(Inst::ConstInt { dst: one, value: 1 });
+                    let index = self.alloc_reg(Type::Int);
+                    self.emit(Inst::Binary {
+                        dst: index,
+                        op: BinaryOp::Sub,
+                        lhs: len,
+                        rhs: one,
+                    });
+                    index
+                };
+                let ty = elem.ty();
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::ListIndex {
+                    dst,
+                    list,
+                    index,
+                    elem,
+                });
+                Ok(Value::scalar(ty, dst))
+            }
+            "sum" => {
+                let Type::List(elem) = value.ty else {
+                    return Err(LowerError::new("sum ожидает список", span));
+                };
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("список без регистра", span));
+                };
+                let ty = elem.ty();
+                let dst = self.alloc_reg(ty);
+                match elem {
+                    ElemType::Int => self.emit(Inst::ListSumInt { dst, src }),
+                    ElemType::Float => self.emit(Inst::ListSumFloat { dst, src }),
+                    _ => {
+                        return Err(LowerError::new(
+                            format!("sum не поддерживает {}", elem.name()),
+                            span,
+                        ));
+                    }
+                }
+                Ok(Value::scalar(ty, dst))
+            }
+            "odd" | "even" => {
+                if value.ty != Type::Int {
+                    return Err(LowerError::new(format!("{name} ожидает Int"), span));
+                }
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("Int без регистра", span));
+                };
+                let one = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt { dst: one, value: 1 });
+                let masked = self.alloc_reg(Type::Int);
+                self.emit(Inst::Binary {
+                    dst: masked,
+                    op: BinaryOp::BitAnd,
+                    lhs: src,
+                    rhs: one,
+                });
+                let dst = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst,
+                    op: if name == "odd" {
+                        BinaryOp::Eq
+                    } else {
+                        BinaryOp::NotEq
+                    },
+                    lhs: masked,
+                    rhs: one,
+                });
+                Ok(Value::scalar(Type::Bool, dst))
+            }
+            "str" | "show" => self.lower_show_value(value, span),
+            "int" => self.lower_int_value(value, span),
+            "float" => self.lower_float_value(value, span),
+            "type_of" => {
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::ConstStr {
+                    dst,
+                    value: self.type_display(value.ty),
+                });
+                Ok(Value::scalar(Type::Str, dst))
+            }
+            _ => Err(LowerError::new(
+                format!("пайплайн: {name} пока не поддерживается"),
+                span,
+            )),
+        }
+    }
+
+    fn lower_show_value(&mut self, value: Value, span: Span) -> Result<Value, LowerError> {
+        if value.ty == Type::Str {
+            return Ok(value);
+        }
+        let Some(src) = value.reg else {
+            return Err(LowerError::new("значение без регистра", span));
+        };
+        let dst = self.alloc_reg(Type::Str);
+        match value.ty {
+            Type::Int => self.emit(Inst::IntToStr { dst, src }),
+            Type::Float => self.emit(Inst::FloatToStr { dst, src }),
+            Type::Bool => self.emit(Inst::BoolToStr { dst, src }),
+            Type::Char => self.emit(Inst::CharToStr { dst, src }),
+            Type::Bytes => self.emit(Inst::BytesToDisplayStr { dst, src }),
+            other => {
+                return Err(LowerError::new(
+                    format!("str не поддерживает {}", other.name()),
+                    span,
+                ));
+            }
+        }
+        Ok(Value::scalar(Type::Str, dst))
+    }
+
+    fn lower_int_value(&mut self, value: Value, span: Span) -> Result<Value, LowerError> {
+        if value.ty == Type::Int {
+            return Ok(value);
+        }
+        let Some(src) = value.reg else {
+            return Err(LowerError::new("значение без регистра", span));
+        };
+        let dst = self.alloc_reg(Type::Int);
+        match value.ty {
+            Type::Float => self.emit(Inst::FloatToInt { dst, src }),
+            Type::Bool => self.emit(Inst::BoolToInt { dst, src }),
+            Type::Str => self.emit(Inst::ParseInt { dst, src }),
+            other => {
+                return Err(LowerError::new(
+                    format!("int не поддерживает {}", other.name()),
+                    span,
+                ));
+            }
+        }
+        Ok(Value::scalar(Type::Int, dst))
+    }
+
+    fn lower_float_value(&mut self, value: Value, span: Span) -> Result<Value, LowerError> {
+        if value.ty == Type::Float {
+            return Ok(value);
+        }
+        let Some(src) = value.reg else {
+            return Err(LowerError::new("значение без регистра", span));
+        };
+        let dst = self.alloc_reg(Type::Float);
+        match value.ty {
+            Type::Int => self.emit(Inst::IntToFloat { dst, src }),
+            Type::Str => self.emit(Inst::ParseFloat { dst, src }),
+            other => {
+                return Err(LowerError::new(
+                    format!("float не поддерживает {}", other.name()),
+                    span,
+                ));
+            }
+        }
+        Ok(Value::scalar(Type::Float, dst))
+    }
+
+    fn lower_lambda_apply(
+        &mut self,
+        lambda: &Expr,
+        args: &[Value],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        match lambda {
+            Expr::Lambda { params, body, .. } => {
+                if params.len() != args.len() {
+                    return Err(LowerError::new(
+                        format!(
+                            "лямбда ожидает {} аргументов, получено {}",
+                            params.len(),
+                            args.len()
+                        ),
+                        span,
+                    ));
+                }
+                self.locals.push(HashMap::new());
+                for (param, value) in params.iter().zip(args.iter()) {
+                    self.locals
+                        .last_mut()
+                        .expect("scope")
+                        .insert(param.name.clone(), *value);
+                }
+                let result = self.lower_expr(body);
+                self.locals.pop();
+                result
+            }
+            Expr::SectionLeft { op, lhs, .. } => {
+                if args.len() != 1 {
+                    return Err(LowerError::new("секция ожидает один аргумент", span));
+                }
+                let left = self.lower_expr(lhs)?;
+                let Some(right) = args[0].reg else {
+                    return Err(LowerError::new("аргумент без регистра", span));
+                };
+                let Some(left_reg) = left.reg else {
+                    return Err(LowerError::new("секция без регистра", span));
+                };
+                let (op, ty) = binary_type(*op, left.ty, args[0].ty, span)?;
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::Binary {
+                    dst,
+                    op,
+                    lhs: left_reg,
+                    rhs: right,
+                });
+                Ok(Value::scalar(ty, dst))
+            }
+            Expr::SectionRight { op, rhs, .. } => {
+                if args.len() != 1 {
+                    return Err(LowerError::new("секция ожидает один аргумент", span));
+                }
+                let right = self.lower_expr(rhs)?;
+                let Some(left) = args[0].reg else {
+                    return Err(LowerError::new("аргумент без регистра", span));
+                };
+                let Some(right_reg) = right.reg else {
+                    return Err(LowerError::new("секция без регистра", span));
+                };
+                let (op, ty) = binary_type(*op, args[0].ty, right.ty, span)?;
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::Binary {
+                    dst,
+                    op,
+                    lhs: left,
+                    rhs: right_reg,
+                });
+                Ok(Value::scalar(ty, dst))
+            }
+            Expr::Quote { name, .. } => {
+                if let Some(signature) = self.signatures.get(&name.name).cloned() {
+                    return self.lower_user_call_values(
+                        &name.name,
+                        &signature,
+                        args.to_vec(),
+                        span,
+                    );
+                }
+                if args.len() == 2 {
+                    let op = match name.name.as_str() {
+                        "add" => Some(AstBinOp::Add),
+                        "sub" => Some(AstBinOp::Sub),
+                        "mul" => Some(AstBinOp::Mul),
+                        "div" => Some(AstBinOp::Div),
+                        _ => None,
+                    };
+                    if let Some(op) = op {
+                        let (Some(lhs), Some(rhs)) = (args[0].reg, args[1].reg) else {
+                            return Err(LowerError::new("аргумент без регистра", span));
+                        };
+                        let (op, ty) = binary_type(op, args[0].ty, args[1].ty, span)?;
+                        let dst = self.alloc_reg(ty);
+                        self.emit(Inst::Binary { dst, op, lhs, rhs });
+                        return Ok(Value::scalar(ty, dst));
+                    }
+                }
+                if args.len() != 1 {
+                    return Err(LowerError::new(
+                        format!("\\{}: неподдерживаемая арность", name.name),
+                        span,
+                    ));
+                }
+                self.lower_unary_builtin_value(&name.name, args[0], span)
+            }
+            Expr::Ident(ident) => {
+                let signature = self.signatures.get(&ident.name).cloned().ok_or_else(|| {
+                    LowerError::new(format!("неизвестная функция `{}`", ident.name), span)
+                })?;
+                self.lower_user_call_values(&ident.name, &signature, args.to_vec(), span)
+            }
+            _ => Err(LowerError::new("неподдерживаемая лямбда", span)),
+        }
+    }
+
+    fn lower_list_loop_setup(
+        &mut self,
+        list: Reg,
+        elem: ElemType,
+    ) -> (Reg, Reg, Reg, Label, Label, Label) {
+        let len = self.alloc_reg(Type::Int);
+        self.emit(Inst::ListLen {
+            dst: len,
+            src: list,
+        });
+        let index = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: index,
+            value: 0,
+        });
+        let one = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt { dst: one, value: 1 });
+        let _ = elem;
+        let head = self.fresh_label();
+        let body = self.fresh_label();
+        let end = self.fresh_label();
+        self.emit(Inst::Jump(head));
+        (len, index, one, head, body, end)
+    }
+
+    fn lower_map(
+        &mut self,
+        previous: Value,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if args.len() != 1 {
+            return Err(LowerError::new("map ожидает лямбду", span));
+        }
+        let Type::List(elem) = previous.ty else {
+            return Err(LowerError::new("map ожидает список", span));
+        };
+        let Some(list) = previous.reg else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        let arg_reg = self.alloc_reg(elem.ty());
+        let start = self.function.body.len();
+        let mapped =
+            self.lower_lambda_apply(&args[0], &[Value::scalar(elem.ty(), arg_reg)], span)?;
+        let insts: Vec<Inst> = self.function.body.drain(start..).collect();
+        let mapped_ty = mapped.ty;
+        let Some(mapped_reg) = mapped.reg else {
+            return Err(LowerError::new("map: лямбда вернула Unit", span));
+        };
+        let out_elem = match mapped_ty {
+            Type::Int => ElemType::Int,
+            Type::Float => ElemType::Float,
+            Type::Bool => ElemType::Bool,
+            Type::Str => ElemType::Str,
+            Type::Char => ElemType::Char,
+            Type::Bytes => ElemType::Bytes,
+            Type::Adt(id) => ElemType::Adt(id),
+            Type::Record(id) => ElemType::Record(id),
+            Type::List(_) => {
+                return Err(LowerError::new("map: список списков не поддержан", span));
+            }
+            Type::Unit => return Err(LowerError::new("map: лямбда вернула Unit", span)),
+        };
+        let out_ty = Type::List(out_elem);
+        let dst = self.alloc_reg(out_ty);
+        self.emit(Inst::ListMake {
+            dst,
+            elem: out_elem,
+            elems: Vec::new(),
+        });
+        let (len, index, one, head, body, end) = self.lower_list_loop_setup(list, elem);
+        self.emit(Inst::Label(head));
+        let cond = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: cond,
+            op: BinaryOp::Lt,
+            lhs: index,
+            rhs: len,
+        });
+        self.emit(Inst::BrIf {
+            cond,
+            then_label: body,
+            else_label: end,
+        });
+        self.emit(Inst::Label(body));
+        let item = self.alloc_reg(elem.ty());
+        self.emit(Inst::ListIndex {
+            dst: item,
+            list,
+            index,
+            elem,
+        });
+        self.emit(Inst::Copy {
+            dst: arg_reg,
+            src: item,
+        });
+        self.function.body.extend(insts);
+        let pushed = self.alloc_reg(out_ty);
+        self.emit(Inst::ListPush {
+            dst: pushed,
+            list: dst,
+            value: mapped_reg,
+            elem: out_elem,
+        });
+        self.emit(Inst::Copy { dst, src: pushed });
+        self.emit(Inst::Binary {
+            dst: index,
+            op: BinaryOp::Add,
+            lhs: index,
+            rhs: one,
+        });
+        self.emit(Inst::Jump(head));
+        self.emit(Inst::Label(end));
+        Ok(Value::scalar(out_ty, dst))
+    }
+
+    fn lower_each(
+        &mut self,
+        previous: Value,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if args.len() != 1 {
+            return Err(LowerError::new("each ожидает лямбду", span));
+        }
+        let Type::List(elem) = previous.ty else {
+            return Err(LowerError::new("each ожидает список", span));
+        };
+        let Some(list) = previous.reg else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        let arg_reg = self.alloc_reg(elem.ty());
+        let start = self.function.body.len();
+        let _ = self.lower_lambda_apply(&args[0], &[Value::scalar(elem.ty(), arg_reg)], span)?;
+        let insts: Vec<Inst> = self.function.body.drain(start..).collect();
+        let (len, index, one, head, body, end) = self.lower_list_loop_setup(list, elem);
+        self.emit(Inst::Label(head));
+        let cond = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: cond,
+            op: BinaryOp::Lt,
+            lhs: index,
+            rhs: len,
+        });
+        self.emit(Inst::BrIf {
+            cond,
+            then_label: body,
+            else_label: end,
+        });
+        self.emit(Inst::Label(body));
+        let item = self.alloc_reg(elem.ty());
+        self.emit(Inst::ListIndex {
+            dst: item,
+            list,
+            index,
+            elem,
+        });
+        self.emit(Inst::Copy {
+            dst: arg_reg,
+            src: item,
+        });
+        self.function.body.extend(insts);
+        self.emit(Inst::Binary {
+            dst: index,
+            op: BinaryOp::Add,
+            lhs: index,
+            rhs: one,
+        });
+        self.emit(Inst::Jump(head));
+        self.emit(Inst::Label(end));
+        Ok(Value::unit())
+    }
+
+    fn lower_where(
+        &mut self,
+        previous: Value,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if args.len() != 1 {
+            return Err(LowerError::new("where ожидает предикат", span));
+        }
+        let Type::List(elem) = previous.ty else {
+            return Err(LowerError::new("where ожидает список", span));
+        };
+        let Some(list) = previous.reg else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        let arg_reg = self.alloc_reg(elem.ty());
+        let start = self.function.body.len();
+        let predicate =
+            self.lower_lambda_apply(&args[0], &[Value::scalar(elem.ty(), arg_reg)], span)?;
+        let insts: Vec<Inst> = self.function.body.drain(start..).collect();
+        if predicate.ty != Type::Bool {
+            return Err(LowerError::new("where: предикат должен вернуть Bool", span));
+        }
+        let Some(predicate) = predicate.reg else {
+            return Err(LowerError::new("where: предикат без регистра", span));
+        };
+        let out_ty = Type::List(elem);
+        let dst = self.alloc_reg(out_ty);
+        self.emit(Inst::ListMake {
+            dst,
+            elem,
+            elems: Vec::new(),
+        });
+        let (len, index, one, head, body, end) = self.lower_list_loop_setup(list, elem);
+        let push_label = self.fresh_label();
+        let next_label = self.fresh_label();
+        self.emit(Inst::Label(head));
+        let cond = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: cond,
+            op: BinaryOp::Lt,
+            lhs: index,
+            rhs: len,
+        });
+        self.emit(Inst::BrIf {
+            cond,
+            then_label: body,
+            else_label: end,
+        });
+        self.emit(Inst::Label(body));
+        let item = self.alloc_reg(elem.ty());
+        self.emit(Inst::ListIndex {
+            dst: item,
+            list,
+            index,
+            elem,
+        });
+        self.emit(Inst::Copy {
+            dst: arg_reg,
+            src: item,
+        });
+        self.function.body.extend(insts);
+        self.emit(Inst::BrIf {
+            cond: predicate,
+            then_label: push_label,
+            else_label: next_label,
+        });
+        self.emit(Inst::Label(push_label));
+        let pushed = self.alloc_reg(out_ty);
+        self.emit(Inst::ListPush {
+            dst: pushed,
+            list: dst,
+            value: item,
+            elem,
+        });
+        self.emit(Inst::Copy { dst, src: pushed });
+        self.emit(Inst::Label(next_label));
+        self.emit(Inst::Binary {
+            dst: index,
+            op: BinaryOp::Add,
+            lhs: index,
+            rhs: one,
+        });
+        self.emit(Inst::Jump(head));
+        self.emit(Inst::Label(end));
+        Ok(Value::scalar(out_ty, dst))
+    }
+
+    fn lower_fold(
+        &mut self,
+        previous: Value,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if args.len() != 2 {
+            return Err(LowerError::new("fold ожидает init и лямбду", span));
+        }
+        let Type::List(elem) = previous.ty else {
+            return Err(LowerError::new("fold ожидает список", span));
+        };
+        let Some(list) = previous.reg else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        let init = self.lower_expr(&args[0])?;
+        let Some(init_reg) = init.reg else {
+            return Err(LowerError::new("fold: init без регистра", span));
+        };
+        let acc = self.alloc_reg(init.ty);
+        self.emit(Inst::Copy {
+            dst: acc,
+            src: init_reg,
+        });
+        let acc_arg = self.alloc_reg(init.ty);
+        let item_arg = self.alloc_reg(elem.ty());
+        let start = self.function.body.len();
+        let folded = self.lower_lambda_apply(
+            &args[1],
+            &[
+                Value::scalar(init.ty, acc_arg),
+                Value::scalar(elem.ty(), item_arg),
+            ],
+            span,
+        )?;
+        let insts: Vec<Inst> = self.function.body.drain(start..).collect();
+        if folded.ty != init.ty {
+            return Err(LowerError::new("fold: тип аккумулятора изменился", span));
+        }
+        let Some(folded_reg) = folded.reg else {
+            return Err(LowerError::new("fold: лямбда вернула Unit", span));
+        };
+        let (len, index, one, head, body, end) = self.lower_list_loop_setup(list, elem);
+        self.emit(Inst::Label(head));
+        let cond = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: cond,
+            op: BinaryOp::Lt,
+            lhs: index,
+            rhs: len,
+        });
+        self.emit(Inst::BrIf {
+            cond,
+            then_label: body,
+            else_label: end,
+        });
+        self.emit(Inst::Label(body));
+        let item = self.alloc_reg(elem.ty());
+        self.emit(Inst::ListIndex {
+            dst: item,
+            list,
+            index,
+            elem,
+        });
+        self.emit(Inst::Copy {
+            dst: acc_arg,
+            src: acc,
+        });
+        self.emit(Inst::Copy {
+            dst: item_arg,
+            src: item,
+        });
+        self.function.body.extend(insts);
+        self.emit(Inst::Copy {
+            dst: acc,
+            src: folded_reg,
+        });
+        self.emit(Inst::Binary {
+            dst: index,
+            op: BinaryOp::Add,
+            lhs: index,
+            rhs: one,
+        });
+        self.emit(Inst::Jump(head));
+        self.emit(Inst::Label(end));
+        Ok(Value::scalar(init.ty, acc))
+    }
+
+    fn lower_stdlib_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Value>, LowerError> {
+        if self.signatures.contains_key(name) {
+            return Ok(None);
+        }
+        let arity = |count: usize| {
+            if args.len() != count {
+                Err(LowerError::new(
+                    format!("{name} ожидает {count} аргументов, получено {}", args.len()),
+                    span,
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        match name {
+            "head" | "last" => {
+                arity(1)?;
+                let (list, elem) = self.lower_list_arg(&args[0])?;
+                let index = if name == "head" {
+                    let reg = self.alloc_reg(Type::Int);
+                    self.emit(Inst::ConstInt { dst: reg, value: 0 });
+                    reg
+                } else {
+                    let len = self.alloc_reg(Type::Int);
+                    self.emit(Inst::ListLen {
+                        dst: len,
+                        src: list,
+                    });
+                    let one = self.alloc_reg(Type::Int);
+                    self.emit(Inst::ConstInt { dst: one, value: 1 });
+                    let index = self.alloc_reg(Type::Int);
+                    self.emit(Inst::Binary {
+                        dst: index,
+                        op: BinaryOp::Sub,
+                        lhs: len,
+                        rhs: one,
+                    });
+                    index
+                };
+                let ty = elem.ty();
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::ListIndex {
+                    dst,
+                    list,
+                    index,
+                    elem,
+                });
+                Ok(Some(Value::scalar(ty, dst)))
+            }
+            "reverse" => {
+                arity(1)?;
+                let (list, elem) = self.lower_list_arg(&args[0])?;
+                let ty = Type::List(elem);
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::ListReverse { dst, src: list });
+                Ok(Some(Value::scalar(ty, dst)))
+            }
+            "take" | "drop" => {
+                arity(2)?;
+                let (list, elem) = self.lower_list_arg(&args[0])?;
+                let count = self.lower_expr(&args[1])?;
+                if count.ty != Type::Int {
+                    return Err(LowerError::new(
+                        format!("{name} ожидает Int"),
+                        args[1].span(),
+                    ));
+                }
+                let Some(count) = count.reg else {
+                    return Err(LowerError::new("счётчик без регистра", args[1].span()));
+                };
+                let ty = Type::List(elem);
+                let dst = self.alloc_reg(ty);
+                if name == "take" {
+                    self.emit(Inst::ListTake {
+                        dst,
+                        src: list,
+                        count,
+                    });
+                } else {
+                    self.emit(Inst::ListDrop {
+                        dst,
+                        src: list,
+                        count,
+                    });
+                }
+                Ok(Some(Value::scalar(ty, dst)))
+            }
+            "push" => {
+                arity(2)?;
+                let (list, elem) = self.lower_list_arg(&args[0])?;
+                let value = self.lower_expr(&args[1])?;
+                if value.ty != elem.ty() {
+                    return Err(LowerError::new(
+                        format!("push ожидает {}", elem.name()),
+                        args[1].span(),
+                    ));
+                }
+                let Some(value) = value.reg else {
+                    return Err(LowerError::new("значение без регистра", args[1].span()));
+                };
+                let ty = Type::List(elem);
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::ListPush {
+                    dst,
+                    list,
+                    value,
+                    elem,
+                });
+                Ok(Some(Value::scalar(ty, dst)))
+            }
+            "range" => {
+                arity(2)?;
+                let start = self.lower_expr(&args[0])?;
+                let end = self.lower_expr(&args[1])?;
+                if start.ty != Type::Int || end.ty != Type::Int {
+                    return Err(LowerError::new("range ожидает Int и Int", span));
+                }
+                let (Some(start), Some(end)) = (start.reg, end.reg) else {
+                    return Err(LowerError::new("range без регистра", span));
+                };
+                let ty = Type::List(ElemType::Int);
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::ListRange { dst, start, end });
+                Ok(Some(Value::scalar(ty, dst)))
+            }
+            "sum" => {
+                arity(1)?;
+                let (list, elem) = self.lower_list_arg(&args[0])?;
+                let ty = elem.ty();
+                let dst = self.alloc_reg(ty);
+                match elem {
+                    ElemType::Int => self.emit(Inst::ListSumInt { dst, src: list }),
+                    ElemType::Float => self.emit(Inst::ListSumFloat { dst, src: list }),
+                    _ => {
+                        return Err(LowerError::new(
+                            format!("sum не поддерживает {}", elem.name()),
+                            span,
+                        ));
+                    }
+                }
+                Ok(Some(Value::scalar(ty, dst)))
+            }
+            "odd" | "even" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                if value.ty != Type::Int {
+                    return Err(LowerError::new(format!("{name} ожидает Int"), span));
+                }
+                let Some(value) = value.reg else {
+                    return Err(LowerError::new("Int без регистра", span));
+                };
+                let one = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt { dst: one, value: 1 });
+                let masked = self.alloc_reg(Type::Int);
+                self.emit(Inst::Binary {
+                    dst: masked,
+                    op: BinaryOp::BitAnd,
+                    lhs: value,
+                    rhs: one,
+                });
+                let dst = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst,
+                    op: if name == "odd" {
+                        BinaryOp::Eq
+                    } else {
+                        BinaryOp::NotEq
+                    },
+                    lhs: masked,
+                    rhs: one,
+                });
+                Ok(Some(Value::scalar(Type::Bool, dst)))
+            }
+            "int" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                let dst = self.alloc_reg(Type::Int);
+                match value.ty {
+                    Type::Int => return Ok(Some(value)),
+                    Type::Float => {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("Float без регистра", span));
+                        };
+                        self.emit(Inst::FloatToInt { dst, src });
+                    }
+                    Type::Bool => {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("Bool без регистра", span));
+                        };
+                        self.emit(Inst::BoolToInt { dst, src });
+                    }
+                    Type::Str => {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("Str без регистра", span));
+                        };
+                        self.emit(Inst::ParseInt { dst, src });
+                    }
+                    other => {
+                        return Err(LowerError::new(
+                            format!("int не поддерживает {}", other.name()),
+                            span,
+                        ));
+                    }
+                }
+                Ok(Some(Value::scalar(Type::Int, dst)))
+            }
+            "float" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                let dst = self.alloc_reg(Type::Float);
+                match value.ty {
+                    Type::Float => return Ok(Some(value)),
+                    Type::Int => {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("Int без регистра", span));
+                        };
+                        self.emit(Inst::IntToFloat { dst, src });
+                    }
+                    Type::Str => {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("Str без регистра", span));
+                        };
+                        self.emit(Inst::ParseFloat { dst, src });
+                    }
+                    other => {
+                        return Err(LowerError::new(
+                            format!("float не поддерживает {}", other.name()),
+                            span,
+                        ));
+                    }
+                }
+                Ok(Some(Value::scalar(Type::Float, dst)))
+            }
+            "str" | "show" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                if value.ty == Type::Str {
+                    return Ok(Some(value));
+                }
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("значение без регистра", span));
+                };
+                let dst = self.alloc_reg(Type::Str);
+                match value.ty {
+                    Type::Int => self.emit(Inst::IntToStr { dst, src }),
+                    Type::Float => self.emit(Inst::FloatToStr { dst, src }),
+                    Type::Bool => self.emit(Inst::BoolToStr { dst, src }),
+                    Type::Char => self.emit(Inst::CharToStr { dst, src }),
+                    Type::Bytes => self.emit(Inst::BytesToDisplayStr { dst, src }),
+                    other => {
+                        return Err(LowerError::new(
+                            format!("{name} не поддерживает {}", other.name()),
+                            span,
+                        ));
+                    }
+                }
+                Ok(Some(Value::scalar(Type::Str, dst)))
+            }
+            "min" | "max" => {
+                arity(2)?;
+                let left = self.lower_expr(&args[0])?;
+                let right = self.lower_expr(&args[1])?;
+                if left.ty != right.ty {
+                    return Err(LowerError::new("min/max ожидают одинаковые типы", span));
+                }
+                let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+                    return Err(LowerError::new("min/max без регистра", span));
+                };
+                let cond = self.alloc_reg(Type::Bool);
+                match left.ty {
+                    Type::Str => {
+                        let cmp = self.alloc_reg(Type::Int);
+                        self.emit(Inst::StrCmp { dst: cmp, lhs, rhs });
+                        let zero = self.alloc_reg(Type::Int);
+                        self.emit(Inst::ConstInt {
+                            dst: zero,
+                            value: 0,
+                        });
+                        self.emit(Inst::Binary {
+                            dst: cond,
+                            op: if name == "min" {
+                                BinaryOp::Lt
+                            } else {
+                                BinaryOp::Gt
+                            },
+                            lhs: cmp,
+                            rhs: zero,
+                        });
+                    }
+                    Type::Int | Type::Float | Type::Char => {
+                        self.emit(Inst::Binary {
+                            dst: cond,
+                            op: if name == "min" {
+                                BinaryOp::Lt
+                            } else {
+                                BinaryOp::Gt
+                            },
+                            lhs,
+                            rhs,
+                        });
+                    }
+                    other => {
+                        return Err(LowerError::new(
+                            format!("{name} не поддерживает {}", other.name()),
+                            span,
+                        ));
+                    }
+                }
+                let dst = self.alloc_reg(left.ty);
+                let left_label = self.fresh_label();
+                let right_label = self.fresh_label();
+                let end_label = self.fresh_label();
+                self.emit(Inst::BrIf {
+                    cond,
+                    then_label: left_label,
+                    else_label: right_label,
+                });
+                self.emit(Inst::Label(left_label));
+                self.emit(Inst::Copy { dst, src: lhs });
+                self.emit(Inst::Jump(end_label));
+                self.emit(Inst::Label(right_label));
+                self.emit(Inst::Copy { dst, src: rhs });
+                self.emit(Inst::Jump(end_label));
+                self.emit(Inst::Label(end_label));
+                Ok(Some(Value::scalar(left.ty, dst)))
+            }
+            "abs" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("abs без регистра", span));
+                };
+                let dst = self.alloc_reg(value.ty);
+                match value.ty {
+                    Type::Int => {
+                        let zero = self.alloc_reg(Type::Int);
+                        self.emit(Inst::ConstInt {
+                            dst: zero,
+                            value: 0,
+                        });
+                        let cond = self.alloc_reg(Type::Bool);
+                        self.emit(Inst::Binary {
+                            dst: cond,
+                            op: BinaryOp::Lt,
+                            lhs: src,
+                            rhs: zero,
+                        });
+                        let neg_label = self.fresh_label();
+                        let pos_label = self.fresh_label();
+                        let end_label = self.fresh_label();
+                        self.emit(Inst::BrIf {
+                            cond,
+                            then_label: neg_label,
+                            else_label: pos_label,
+                        });
+                        self.emit(Inst::Label(neg_label));
+                        self.emit(Inst::Unary {
+                            dst,
+                            op: UnaryOp::Neg,
+                            src,
+                        });
+                        self.emit(Inst::Jump(end_label));
+                        self.emit(Inst::Label(pos_label));
+                        self.emit(Inst::Copy { dst, src });
+                        self.emit(Inst::Label(end_label));
+                    }
+                    Type::Float => {
+                        self.emit(Inst::FloatAbs { dst, src });
+                    }
+                    other => {
+                        return Err(LowerError::new(
+                            format!("abs не поддерживает {}", other.name()),
+                            span,
+                        ));
+                    }
+                }
+                Ok(Some(Value::scalar(value.ty, dst)))
+            }
+            "type_of" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::ConstStr {
+                    dst,
+                    value: self.type_display(value.ty),
+                });
+                Ok(Some(Value::scalar(Type::Str, dst)))
+            }
+            "chars" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                if value.ty != Type::Str {
+                    return Err(LowerError::new("chars ожидает Str", span));
+                }
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("Str без регистра", span));
+                };
+                let ty = Type::List(ElemType::Char);
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::StrChars { dst, src });
+                Ok(Some(Value::scalar(ty, dst)))
+            }
+            "join" => {
+                arity(2)?;
+                let (list, elem) = self.lower_list_arg(&args[0])?;
+                if elem != ElemType::Str {
+                    return Err(LowerError::new("join ожидает [Str]", span));
+                }
+                let separator = self.lower_expr(&args[1])?;
+                if separator.ty != Type::Str {
+                    return Err(LowerError::new("join ожидает Str-разделитель", span));
+                }
+                let Some(separator) = separator.reg else {
+                    return Err(LowerError::new("разделитель без регистра", span));
+                };
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::StrJoin {
+                    dst,
+                    list,
+                    separator,
+                });
+                Ok(Some(Value::scalar(Type::Str, dst)))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -2325,6 +3840,60 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn lower_if_expected(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_branch: Option<&Expr>,
+        expected: Type,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let cond = self.lower_expr(cond)?;
+        if cond.ty != Type::Bool {
+            return Err(LowerError::new("условие if должно быть Bool", span));
+        }
+        let Some(cond) = cond.reg else {
+            return Err(LowerError::new("условие if без регистра", span));
+        };
+        let then_label = self.fresh_label();
+        let else_label = self.fresh_label();
+        let end_label = self.fresh_label();
+        self.emit(Inst::BrIf {
+            cond,
+            then_label,
+            else_label,
+        });
+        let result = self.alloc_reg(expected);
+        self.emit(Inst::Label(then_label));
+        let then_value = self.lower_block_expected(then_block, Some(expected))?;
+        let Some(then_reg) = then_value.reg else {
+            return Err(LowerError::new("ветвь if без значения", span));
+        };
+        self.emit(Inst::Copy {
+            dst: result,
+            src: then_reg,
+        });
+        self.emit(Inst::Jump(end_label));
+        self.emit(Inst::Label(else_label));
+        let Some(branch) = else_branch else {
+            return Err(LowerError::new(
+                "if без else не может возвращать значение",
+                span,
+            ));
+        };
+        let else_value = self.lower_expr_expected(branch, expected)?;
+        let Some(else_reg) = else_value.reg else {
+            return Err(LowerError::new("ветвь if без значения", branch.span()));
+        };
+        self.emit(Inst::Copy {
+            dst: result,
+            src: else_reg,
+        });
+        self.emit(Inst::Jump(end_label));
+        self.emit(Inst::Label(end_label));
+        Ok(Value::scalar(expected, result))
+    }
+
     fn lower_if(
         &mut self,
         cond: &Expr,
@@ -2419,6 +3988,53 @@ impl<'a> FunctionLowerer<'a> {
                 span,
             )),
         }
+    }
+
+    fn lower_builtin_constructor(
+        &mut self,
+        adt: AdtId,
+        variant: u32,
+        values: Vec<Value>,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let layout = self.layouts.adts[adt.0 as usize].clone();
+        let variant_layout = layout
+            .variants
+            .get(variant as usize)
+            .ok_or_else(|| LowerError::new("неизвестный вариант builtin ADT", span))?;
+        if values.len() != variant_layout.fields.len() {
+            return Err(LowerError::new("несовпадение полей builtin ADT", span));
+        }
+        let mut regs = Vec::new();
+        for ((value, expected), arg) in values
+            .iter()
+            .zip(variant_layout.fields.iter())
+            .zip(args.iter())
+        {
+            if value.ty != expected.ty() {
+                return Err(LowerError::new(
+                    format!(
+                        "аргумент ожидает {}, получено {}",
+                        expected.ty().name(),
+                        value.ty.name()
+                    ),
+                    arg.span(),
+                ));
+            }
+            let Some(reg) = value.reg else {
+                return Err(LowerError::new("аргумент без регистра", arg.span()));
+            };
+            regs.push(reg);
+        }
+        let dst = self.alloc_reg(Type::Adt(adt));
+        self.emit(Inst::AdtMake {
+            dst,
+            adt,
+            variant,
+            values: regs,
+        });
+        Ok(Value::scalar(Type::Adt(adt), dst))
     }
 
     fn lower_constructor(
@@ -2576,6 +4192,26 @@ impl<'a> FunctionLowerer<'a> {
         match pattern {
             Pattern::Wildcard { .. } => Ok(()),
             Pattern::Ident(ident) => {
+                if ident.name == "None" {
+                    if let Type::Adt(adt) = source_ty {
+                        let layout = self.layouts.adts[adt.0 as usize].clone();
+                        if layout.name == "Option" {
+                            let info = ConstructorInfo {
+                                adt,
+                                variant: 0,
+                                fields: Vec::new(),
+                            };
+                            return self.lower_constructor_pattern(
+                                &info,
+                                &[],
+                                source,
+                                source_ty,
+                                cond,
+                                ident.span,
+                            );
+                        }
+                    }
+                }
                 if let Some(info) = self.layouts.constructors.get(&ident.name).cloned() {
                     if info.fields.is_empty() {
                         return self.lower_constructor_pattern(
@@ -2662,6 +4298,26 @@ impl<'a> FunctionLowerer<'a> {
                 let Some(name) = path.last() else {
                     return Err(LowerError::new("пустой конструктор в паттерне", *span));
                 };
+                let Type::Adt(adt) = source_ty else {
+                    return Err(LowerError::new("конструкторный паттерн ожидает ADT", *span));
+                };
+                let layout = self.layouts.adts[adt.0 as usize].clone();
+                let variant = match (layout.name.as_str(), name.name.as_str()) {
+                    ("Option", "None") => Some(0),
+                    ("Option", "Some") => Some(1),
+                    ("Result", "Ok") => Some(0),
+                    ("Result", "Err") => Some(1),
+                    _ => None,
+                };
+                if let Some(variant) = variant {
+                    let info = ConstructorInfo {
+                        adt,
+                        variant,
+                        fields: layout.variants[variant as usize].fields.clone(),
+                    };
+                    return self
+                        .lower_constructor_pattern(&info, args, source, source_ty, cond, *span);
+                }
                 let Some(info) = self.layouts.constructors.get(&name.name).cloned() else {
                     return Err(LowerError::new(
                         format!("неизвестный конструктор `{}`", name.name),
@@ -2778,10 +4434,35 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 Ok(())
             }
-            Pattern::Tuple { span, .. } => Err(LowerError::new(
-                "tuple-паттерны в native пока не поддерживаются",
-                *span,
-            )),
+            Pattern::Tuple { items, span } => {
+                let Type::Record(id) = source_ty else {
+                    return Err(LowerError::new("tuple-паттерн ожидает кортеж", *span));
+                };
+                let layout = self.layouts.records[id.0 as usize].clone();
+                if items.len() != layout.fields.len() {
+                    return Err(LowerError::new("несовпадение длины tuple-паттерна", *span));
+                }
+                for (index, item) in items.iter().enumerate() {
+                    let name = index.to_string();
+                    let Some((field_index, field)) = layout
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .find(|(_, field)| field.name == name)
+                    else {
+                        return Err(LowerError::new("tuple-поле потеряно", *span));
+                    };
+                    let field_reg = self.alloc_reg(field.ty.ty());
+                    self.emit(Inst::FieldLoad {
+                        dst: field_reg,
+                        base: source,
+                        offset: (field_index as u32) * 8,
+                        ty: field.ty,
+                    });
+                    self.lower_pattern(item, field_reg, field.ty.ty(), cond)?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -2959,6 +4640,39 @@ impl<'a> FunctionLowerer<'a> {
         })
     }
 
+    fn lower_tuple(&mut self, items: &[Expr], span: Span) -> Result<Value, LowerError> {
+        let mut lowered = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let value = self.lower_expr(item)?;
+            let elem = Self::elem_type(value.ty, item.span())?;
+            let Some(reg) = value.reg else {
+                return Err(LowerError::new("элемент кортежа без регистра", span));
+            };
+            lowered.push((index.to_string(), elem, reg));
+        }
+        let id = self.layouts.intern_record(
+            lowered
+                .iter()
+                .map(|(name, elem, _)| (name.clone(), *elem))
+                .collect(),
+        );
+        let layout = self.layouts.records[id.0 as usize].clone();
+        let mut values = Vec::with_capacity(layout.fields.len());
+        for field in &layout.fields {
+            let Some((_, _, reg)) = lowered.iter().find(|(name, _, _)| name == &field.name) else {
+                return Err(LowerError::new("кортеж: потеряно поле", span));
+            };
+            values.push(*reg);
+        }
+        let dst = self.alloc_reg(Type::Record(id));
+        self.emit(Inst::RecordMake {
+            dst,
+            record: id,
+            values,
+        });
+        Ok(Value::scalar(Type::Record(id), dst))
+    }
+
     fn lower_record(
         &mut self,
         fields: &[(pl_ast::Ident, Expr)],
@@ -3039,6 +4753,121 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_expr_expected(&mut self, expr: &Expr, expected: Type) -> Result<Value, LowerError> {
+        if let Expr::Block(block) = expr {
+            return self.lower_block_expected(block, Some(expected));
+        }
+        if let Expr::If {
+            cond,
+            then_block,
+            else_branch,
+            span,
+        } = expr
+        {
+            return self.lower_if_expected(
+                cond,
+                then_block,
+                else_branch.as_deref(),
+                expected,
+                *span,
+            );
+        }
+        if let Type::Adt(id) = expected {
+            let layout = self.layouts.adts[id.0 as usize].clone();
+            if layout.name == "Option" || layout.name == "Result" {
+                match expr {
+                    Expr::Ident(ident) if ident.name == "None" && layout.name == "Option" => {
+                        let dst = self.alloc_reg(Type::Adt(id));
+                        self.emit(Inst::AdtMake {
+                            dst,
+                            adt: id,
+                            variant: 0,
+                            values: Vec::new(),
+                        });
+                        return Ok(Value::scalar(Type::Adt(id), dst));
+                    }
+                    Expr::Path { segments, .. }
+                        if layout.name == "Option"
+                            && segments
+                                .last()
+                                .is_some_and(|segment| segment.name == "None") =>
+                    {
+                        let dst = self.alloc_reg(Type::Adt(id));
+                        self.emit(Inst::AdtMake {
+                            dst,
+                            adt: id,
+                            variant: 0,
+                            values: Vec::new(),
+                        });
+                        return Ok(Value::scalar(Type::Adt(id), dst));
+                    }
+                    Expr::Call { callee, args, .. } => {
+                        let name = match callee.as_ref() {
+                            Expr::Ident(ident) => Some(ident.name.as_str()),
+                            Expr::Path { segments, .. } => {
+                                segments.last().map(|segment| segment.name.as_str())
+                            }
+                            _ => None,
+                        };
+                        if let Some(name) = name {
+                            let variant = match (layout.name.as_str(), name) {
+                                ("Option", "Some") => Some(1),
+                                ("Result", "Ok") => Some(0),
+                                ("Result", "Err") => Some(1),
+                                ("Option", "None") => None,
+                                _ => None,
+                            };
+                            if name == "None" && layout.name == "Option" && args.is_empty() {
+                                let dst = self.alloc_reg(Type::Adt(id));
+                                self.emit(Inst::AdtMake {
+                                    dst,
+                                    adt: id,
+                                    variant: 0,
+                                    values: Vec::new(),
+                                });
+                                return Ok(Value::scalar(Type::Adt(id), dst));
+                            }
+                            if let Some(variant) = variant {
+                                if args.len() == 1 {
+                                    let value = self.lower_expr(&args[0])?;
+                                    return self.lower_builtin_constructor(
+                                        id,
+                                        variant,
+                                        vec![value],
+                                        args,
+                                        expr.span(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Expr::Tuple { items, span } = expr {
+            let Type::Record(id) = expected else {
+                return Err(LowerError::new("кортеж требует record-layout", *span));
+            };
+            let layout = self.layouts.records[id.0 as usize].clone();
+            if items.len() != layout.fields.len() {
+                return Err(LowerError::new("несовпадение длины кортежа", *span));
+            }
+            let mut values = Vec::new();
+            for (item, field) in items.iter().zip(layout.fields.iter()) {
+                let value = self.lower_expr_expected(item, field.ty.ty())?;
+                let Some(reg) = value.reg else {
+                    return Err(LowerError::new("элемент кортежа без регистра", item.span()));
+                };
+                values.push(reg);
+            }
+            let dst = self.alloc_reg(Type::Record(id));
+            self.emit(Inst::RecordMake {
+                dst,
+                record: id,
+                values,
+            });
+            return Ok(Value::scalar(Type::Record(id), dst));
+        }
         if let Expr::List { items, span } = expr {
             if items.is_empty() {
                 let Type::List(elem) = expected else {
@@ -3120,6 +4949,40 @@ impl<'a> FunctionLowerer<'a> {
 
     fn lower_index(&mut self, base: &Expr, index: &Expr, span: Span) -> Result<Value, LowerError> {
         let base = self.lower_expr(base)?;
+        if let Type::Record(id) = base.ty {
+            let Expr::Int {
+                value,
+                span: index_span,
+                ..
+            } = index
+            else {
+                return Err(LowerError::new(
+                    "индекс кортежа должен быть литералом",
+                    index.span(),
+                ));
+            };
+            let layout = self.layouts.records[id.0 as usize].clone();
+            let name = value.to_string();
+            let Some((field_index, field)) = layout
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, field)| field.name == name)
+            else {
+                return Err(LowerError::new("индекс кортежа вне диапазона", *index_span));
+            };
+            let Some(base_reg) = base.reg else {
+                return Err(LowerError::new("кортеж без регистра", span));
+            };
+            let dst = self.alloc_reg(field.ty.ty());
+            self.emit(Inst::FieldLoad {
+                dst,
+                base: base_reg,
+                offset: (field_index as u32) * 8,
+                ty: field.ty,
+            });
+            return Ok(Value::scalar(field.ty.ty(), dst));
+        }
         if base.ty == Type::Bytes {
             let Some(src) = base.reg else {
                 return Err(LowerError::new("Bytes без регистра", span));

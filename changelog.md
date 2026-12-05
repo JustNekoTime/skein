@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **13:00–13:46 — native parity: stdlib, pipelines, Option/Result, tuples.**
+  list-хелперы, преобразования, `chars`/`join`; пайплайны с inline
+  лямбдами (`each`/`map`/`where`/`fold`), секции и `\name`;
+  `Option`/`Result` с `?`; tuple-выражения/индексы/паттерны. Зачем:
+  закрыть основной разрыв native/интерпретатор. Дало: пайплайны,
+  `Some`/`Ok`/`Err`, tuple-match на x86-64/ARM64; тест
+  `runs_native_stdlib_pipelines_option_and_tuples`.
 - **12:05–12:53 — остаточные ограничения.** non-ground `not` как NAF;
   структурированный `spawn` (список/запись/ADT) теперь параллелен через
   глобальную shared mmap-арену 64 MiB (чанки 4 MiB, вложенный spawn
@@ -131,7 +138,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–12:53 — проверка.** 259 тестов, clippy чист, все примеры,
+- **23:35–13:46 — проверка.** 260 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).
