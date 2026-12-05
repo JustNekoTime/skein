@@ -5787,6 +5787,7 @@ impl<'a> FunctionLowerer<'a> {
         let Some(list) = previous.reg else {
             return Err(LowerError::new("список без регистра", span));
         };
+        let borrowed = self.borrowed_regs.contains(&list);
         let arg_reg = self.alloc_reg(elem.ty());
         self.borrowed_regs.insert(arg_reg);
         let start = self.function.body.len();
@@ -5860,7 +5861,7 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.shallow_free_list(dst)?;
         self.emit(Inst::Copy { dst, src: pushed });
-        if Self::owns_memory(elem.ty()) {
+        if !borrowed && Self::owns_memory(elem.ty()) {
             self.deep_free(Value::scalar(elem.ty(), item), 0, false)?;
         }
         self.emit(Inst::Binary {
@@ -5871,7 +5872,9 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.emit(Inst::Jump(head));
         self.emit(Inst::Label(end));
-        self.shallow_free_list(list)?;
+        if !borrowed {
+            self.shallow_free_list(list)?;
+        }
         Ok(Value::scalar(out_ty, dst))
     }
 
@@ -5955,6 +5958,7 @@ impl<'a> FunctionLowerer<'a> {
         let Some(list) = previous.reg else {
             return Err(LowerError::new("список без регистра", span));
         };
+        let borrowed = self.borrowed_regs.contains(&list);
         let arg_reg = self.alloc_reg(elem.ty());
         self.borrowed_regs.insert(arg_reg);
         let start = self.function.body.len();
@@ -6010,19 +6014,22 @@ impl<'a> FunctionLowerer<'a> {
             else_label: drop_label,
         });
         self.emit(Inst::Label(push_label));
+        let kept = self.aggregate_value_reg(Value::scalar(elem.ty(), item), None, span)?;
         let pushed = self.alloc_reg(out_ty);
         self.emit(Inst::ListPush {
             dst: pushed,
             list: dst,
-            value: item,
+            value: kept,
             elem,
         });
         self.shallow_free_list(dst)?;
         self.emit(Inst::Copy { dst, src: pushed });
         self.emit(Inst::Jump(next_label));
         self.emit(Inst::Label(drop_label));
-        self.deep_free(Value::scalar(elem.ty(), item), 0, false)?;
         self.emit(Inst::Label(next_label));
+        if !borrowed && Self::owns_memory(elem.ty()) {
+            self.deep_free(Value::scalar(elem.ty(), item), 0, false)?;
+        }
         self.emit(Inst::Binary {
             dst: index,
             op: BinaryOp::Add,
@@ -6031,7 +6038,9 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.emit(Inst::Jump(head));
         self.emit(Inst::Label(end));
-        self.shallow_free_list(list)?;
+        if !borrowed {
+            self.shallow_free_list(list)?;
+        }
         Ok(Value::scalar(out_ty, dst))
     }
 
