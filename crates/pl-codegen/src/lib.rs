@@ -191,6 +191,26 @@ struct CompiledModule {
     str_chars_id: FuncId,
     str_join_id: FuncId,
     str_find_id: FuncId,
+    tcp_listen_id: FuncId,
+    tcp_accept_id: FuncId,
+    tcp_read_id: FuncId,
+    tcp_read_line_id: FuncId,
+    tcp_write_id: FuncId,
+    tcp_local_addr_id: FuncId,
+    tcp_close_id: FuncId,
+    tcp_nonblocking_id: FuncId,
+    tcp_accept_opt_id: FuncId,
+    tcp_read_opt_id: FuncId,
+    shared_new_id: FuncId,
+    shared_get_id: FuncId,
+    mutex_new_id: FuncId,
+    mutex_get_id: FuncId,
+    mutex_set_id: FuncId,
+    mutex_lock_id: FuncId,
+    mutex_unlock_id: FuncId,
+    chan_new_id: FuncId,
+    chan_send_id: FuncId,
+    chan_recv_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -529,6 +549,66 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let str_find_id = object_module
         .declare_function("pl_str_find", Linkage::Import, &str_find_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_str_find: {error}")))?;
+    let tcp_listen_id = object_module
+        .declare_function("pl_tcp_listen", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_listen: {error}")))?;
+    let tcp_accept_id = object_module
+        .declare_function("pl_tcp_accept", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_accept: {error}")))?;
+    let tcp_read_id = object_module
+        .declare_function("pl_tcp_read", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_read: {error}")))?;
+    let tcp_read_line_id = object_module
+        .declare_function("pl_tcp_read_line", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_read_line: {error}")))?;
+    let tcp_write_id = object_module
+        .declare_function("pl_tcp_write", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_write: {error}")))?;
+    let tcp_local_addr_id = object_module
+        .declare_function("pl_tcp_local_addr", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_local_addr: {error}")))?;
+    let tcp_close_id = object_module
+        .declare_function("pl_tcp_close", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_close: {error}")))?;
+    let tcp_nonblocking_id = object_module
+        .declare_function("pl_tcp_nonblocking", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_nonblocking: {error}")))?;
+    let tcp_accept_opt_id = object_module
+        .declare_function("pl_tcp_accept_opt", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_accept_opt: {error}")))?;
+    let tcp_read_opt_id = object_module
+        .declare_function("pl_tcp_read_opt", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_tcp_read_opt: {error}")))?;
+    let shared_new_id = object_module
+        .declare_function("pl_shared_new", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_shared_new: {error}")))?;
+    let shared_get_id = object_module
+        .declare_function("pl_shared_get", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_shared_get: {error}")))?;
+    let mutex_new_id = object_module
+        .declare_function("pl_mutex_new", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_mutex_new: {error}")))?;
+    let mutex_get_id = object_module
+        .declare_function("pl_mutex_get", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_mutex_get: {error}")))?;
+    let mutex_set_id = object_module
+        .declare_function("pl_mutex_set", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_mutex_set: {error}")))?;
+    let mutex_lock_id = object_module
+        .declare_function("pl_mutex_lock", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_mutex_lock: {error}")))?;
+    let mutex_unlock_id = object_module
+        .declare_function("pl_mutex_unlock", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_mutex_unlock: {error}")))?;
+    let chan_new_id = object_module
+        .declare_function("pl_chan_new", Linkage::Import, &spawn_begin_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_chan_new: {error}")))?;
+    let chan_send_id = object_module
+        .declare_function("pl_chan_send", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_chan_send: {error}")))?;
+    let chan_recv_id = object_module
+        .declare_function("pl_chan_recv", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_chan_recv: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -711,6 +791,26 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         str_chars_id,
         str_join_id,
         str_find_id,
+        tcp_listen_id,
+        tcp_accept_id,
+        tcp_read_id,
+        tcp_read_line_id,
+        tcp_write_id,
+        tcp_local_addr_id,
+        tcp_close_id,
+        tcp_nonblocking_id,
+        tcp_accept_opt_id,
+        tcp_read_opt_id,
+        shared_new_id,
+        shared_get_id,
+        mutex_new_id,
+        mutex_get_id,
+        mutex_set_id,
+        mutex_lock_id,
+        mutex_unlock_id,
+        chan_new_id,
+        chan_send_id,
+        chan_recv_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -1419,6 +1519,205 @@ fn compile_function(
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
+            Inst::TcpListen { dst, addr } => {
+                let addr = builder.use_var(variables[addr.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_listen_id, builder.func);
+                let call = builder.ins().call(callee, &[addr]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::TcpAccept { dst, listener } => {
+                let listener = builder.use_var(variables[listener.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_accept_id, builder.func);
+                let call = builder.ins().call(callee, &[listener]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::TcpRead { dst, stream } => {
+                let stream = builder.use_var(variables[stream.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_read_id, builder.func);
+                let call = builder.ins().call(callee, &[stream]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::TcpReadLine { dst, stream } => {
+                let stream = builder.use_var(variables[stream.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_read_line_id, builder.func);
+                let call = builder.ins().call(callee, &[stream]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::TcpWrite { stream, data } => {
+                let stream = builder.use_var(variables[stream.0 as usize]);
+                let data = builder.use_var(variables[data.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_write_id, builder.func);
+                builder.ins().call(callee, &[stream, data]);
+            }
+            Inst::TcpLocalAddr { dst, listener } => {
+                let listener = builder.use_var(variables[listener.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_local_addr_id, builder.func);
+                let call = builder.ins().call(callee, &[listener]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::TcpClose { handle } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_close_id, builder.func);
+                builder.ins().call(callee, &[handle]);
+            }
+            Inst::TcpNonblocking { handle, flag } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let mut flag = builder.use_var(variables[flag.0 as usize]);
+                flag = builder.ins().uextend(cl::I64, flag);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_nonblocking_id, builder.func);
+                builder.ins().call(callee, &[handle, flag]);
+            }
+            Inst::TcpAcceptOpt { dst, listener } => {
+                let listener = builder.use_var(variables[listener.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_accept_opt_id, builder.func);
+                let call = builder.ins().call(callee, &[listener]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::TcpReadOpt { dst, stream } => {
+                let stream = builder.use_var(variables[stream.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.tcp_read_opt_id, builder.func);
+                let call = builder.ins().call(callee, &[stream]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::HandleNew { dst, value, kind } => {
+                let value = value.map(|value| builder.use_var(variables[value.0 as usize]));
+                let id = match kind {
+                    0 => compiled.shared_new_id,
+                    1 | 2 => compiled.mutex_new_id,
+                    3 => compiled.chan_new_id,
+                    _ => unreachable!("handle kind"),
+                };
+                let callee = compiled.module.declare_func_in_func(id, builder.func);
+                let call = if let Some(value) = value {
+                    builder.ins().call(callee, &[value])
+                } else {
+                    builder.ins().call(callee, &[])
+                };
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::HandleGet {
+                dst,
+                handle,
+                elem,
+                kind,
+            } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let id = if *kind == 0 {
+                    compiled.shared_get_id
+                } else {
+                    compiled.mutex_get_id
+                };
+                let callee = compiled.module.declare_func_in_func(id, builder.func);
+                let call = builder.ins().call(callee, &[handle]);
+                let raw = builder.inst_results(call)[0];
+                let _ = elem;
+                builder.def_var(variables[dst.0 as usize], raw);
+            }
+            Inst::HandleSet {
+                handle,
+                value,
+                elem: _,
+                kind: _,
+            } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let value = builder.use_var(variables[value.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.mutex_set_id, builder.func);
+                builder.ins().call(callee, &[handle, value]);
+            }
+            Inst::HandleLock { handle } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.mutex_lock_id, builder.func);
+                builder.ins().call(callee, &[handle]);
+            }
+            Inst::HandleUnlock { handle } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.mutex_unlock_id, builder.func);
+                builder.ins().call(callee, &[handle]);
+            }
+            Inst::HandleReadRaw { dst, handle } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let value = builder.ins().load(cl::I64, MemFlags::new(), handle, 8);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::HandleWriteRaw { handle, value } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let value = builder.use_var(variables[value.0 as usize]);
+                builder.ins().store(MemFlags::new(), value, handle, 8);
+            }
+            Inst::ChanSend {
+                chan,
+                value,
+                elem: _,
+            } => {
+                let chan = builder.use_var(variables[chan.0 as usize]);
+                let value = builder.use_var(variables[value.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.chan_send_id, builder.func);
+                builder.ins().call(callee, &[chan, value]);
+            }
+            Inst::ChanRecv { dst, chan, elem } => {
+                let chan = builder.use_var(variables[chan.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.chan_recv_id, builder.func);
+                let call = builder.ins().call(callee, &[chan]);
+                let raw = builder.inst_results(call)[0];
+                let _ = elem;
+                builder.def_var(variables[dst.0 as usize], raw);
+            }
+            Inst::ToRaw { dst, src, ty } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let value = match ty {
+                    ElemType::Float => builder.ins().bitcast(cl::I64, MemFlags::new(), src),
+                    ElemType::Bool => builder.ins().uextend(cl::I64, src),
+                    _ => src,
+                };
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::FromRaw { dst, src, ty } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let value = match ty {
+                    ElemType::Float => builder.ins().bitcast(cl::F64, MemFlags::new(), src),
+                    ElemType::Bool => builder.ins().ireduce(cl::I8, src),
+                    _ => src,
+                };
+                builder.def_var(variables[dst.0 as usize], value);
+            }
             Inst::StrJoin {
                 dst,
                 list,
@@ -2078,7 +2377,7 @@ fn emit_binary(
 const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
 const RUNTIME_BASE: u64 = 0x0100_0000;
-const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256;
+const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256 + 4096;
 const HEAP_SIZE: u64 = 16 * 1024 * 1024;
 
 const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
@@ -2151,6 +2450,26 @@ struct StubLayout {
     str_chars: usize,
     str_join: usize,
     str_find: usize,
+    tcp_listen: usize,
+    tcp_accept: usize,
+    tcp_read: usize,
+    tcp_read_line: usize,
+    tcp_write: usize,
+    tcp_local_addr: usize,
+    tcp_close: usize,
+    tcp_nonblocking: usize,
+    tcp_accept_opt: usize,
+    tcp_read_opt: usize,
+    shared_new: usize,
+    shared_get: usize,
+    mutex_new: usize,
+    mutex_get: usize,
+    mutex_set: usize,
+    mutex_lock: usize,
+    mutex_unlock: usize,
+    chan_new: usize,
+    chan_send: usize,
+    chan_recv: usize,
     list_get_safe: usize,
 }
 
@@ -2372,6 +2691,26 @@ fn link_object(
         ("pl_str_chars", Some(stubs.str_chars)),
         ("pl_str_join", Some(stubs.str_join)),
         ("pl_str_find", Some(stubs.str_find)),
+        ("pl_tcp_listen", Some(stubs.tcp_listen)),
+        ("pl_tcp_accept", Some(stubs.tcp_accept)),
+        ("pl_tcp_read", Some(stubs.tcp_read)),
+        ("pl_tcp_read_line", Some(stubs.tcp_read_line)),
+        ("pl_tcp_write", Some(stubs.tcp_write)),
+        ("pl_tcp_local_addr", Some(stubs.tcp_local_addr)),
+        ("pl_tcp_close", Some(stubs.tcp_close)),
+        ("pl_tcp_nonblocking", Some(stubs.tcp_nonblocking)),
+        ("pl_tcp_accept_opt", Some(stubs.tcp_accept_opt)),
+        ("pl_tcp_read_opt", Some(stubs.tcp_read_opt)),
+        ("pl_shared_new", Some(stubs.shared_new)),
+        ("pl_shared_get", Some(stubs.shared_get)),
+        ("pl_mutex_new", Some(stubs.mutex_new)),
+        ("pl_mutex_get", Some(stubs.mutex_get)),
+        ("pl_mutex_set", Some(stubs.mutex_set)),
+        ("pl_mutex_lock", Some(stubs.mutex_lock)),
+        ("pl_mutex_unlock", Some(stubs.mutex_unlock)),
+        ("pl_chan_new", Some(stubs.chan_new)),
+        ("pl_chan_send", Some(stubs.chan_send)),
+        ("pl_chan_recv", Some(stubs.chan_recv)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -4639,6 +4978,179 @@ mod tests {
             let _ = std::fs::remove_file(path);
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
             assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_shared_primitives() {
+        let source = "fn main() {\n\
+             \x20 let m: Mutex[Int] = mutex(0)\n\
+             \x20 let t = spawn { mutex_update(m, (x -> x + 1)); 0 }\n\
+             \x20 await t\n\
+             \x20 mutex_update(m, (x -> x + 1))\n\
+             \x20 println(mutex_get(m))\n\
+             \x20 let rw: RwLock[Str] = rwlock(\"a\")\n\
+             \x20 rw_write(rw, \"b\")\n\
+             \x20 println(rw_read(rw))\n\
+             \x20 let s: Shared[Str] = shared(\"c\")\n\
+             \x20 println(shared_get(s))\n\
+             \x20 let mf: Mutex[Float] = mutex(1.5)\n\
+             \x20 mutex_update(mf, (x -> x + 0.5))\n\
+             \x20 println(mutex_get(mf))\n\
+             \x20 let ch: Chan[Int] = chan()\n\
+             \x20 let worker = spawn { send(ch, 41); send(ch, 1); 0 }\n\
+             \x20 println(recv(ch) + recv(ch) + await worker)\n\
+             }";
+        let expected = "2\nb\nc\n2.000000\n42\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_shared_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_type_of_shapes() {
+        let source = "fn main() {\n\
+             \x20 println(type_of([1, 2]))\n\
+             \x20 println(type_of([[1], [2]]))\n\
+             \x20 println(type_of((1, \"a\")))\n\
+             \x20 println(type_of(%{name: \"Ada\"}))\n\
+             \x20 println(type_of(Some(1)))\n\
+             \x20 println(type_of(mutex(1)))\n\
+             }";
+        let expected = "List\nList\nTuple\nRecord\nVariant\nMutex\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_type_of_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_tcp() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::process::Stdio;
+
+        fn exercise(mut command: Command) {
+            let mut child = command
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("spawn tcp server");
+            let stdout = child.stdout.take().expect("stdout");
+            let mut reader = BufReader::new(stdout);
+            let mut address = String::new();
+            reader.read_line(&mut address).expect("local addr");
+            let address = address.trim();
+            assert!(address.contains(':'), "bad address: {address}");
+            let mut stream = std::net::TcpStream::connect(address).expect("connect");
+            stream.write_all(b"ping\n").expect("write");
+            let mut response = [0u8; 5];
+            stream.read_exact(&mut response).expect("read response");
+            assert_eq!(&response, b"pong\n");
+            drop(stream);
+            let mut rest = String::new();
+            reader.read_to_string(&mut rest).expect("rest");
+            let status = child.wait().expect("wait");
+            assert_eq!(status.code(), Some(0));
+            assert!(rest.contains("ping"), "server output: {rest:?}");
+        }
+
+        let source = "fn main() {\n\
+             \x20 let listener = tcp_listen(\"127.0.0.1:0\")\n\
+             \x20 println(tcp_local_addr(listener))\n\
+             \x20 let stream = tcp_accept(listener)\n\
+             \x20 let line = tcp_read_line(stream)\n\
+             \x20 println(line)\n\
+             \x20 tcp_write(stream, \"pong\\n\")\n\
+             \x20 tcp_close(stream)\n\
+             \x20 tcp_close(listener)\n\
+             }";
+        let elf = compile_src(source);
+        let path = std::env::temp_dir().join(format!(
+            "pl_native_tcp_{}_{}.elf",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, &elf).expect("write elf");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        exercise(Command::new(&path));
+        let _ = std::fs::remove_file(&path);
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_tcp_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            exercise(command);
+            let _ = std::fs::remove_file(path);
         }
     }
 

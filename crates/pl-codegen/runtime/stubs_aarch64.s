@@ -175,7 +175,7 @@ pl_panic:
     mov x8, #64
     svc #0
     add sp, sp, #16
-    bl pl_trace_dump
+    bl .Ltrace_dump_a
     mov x0, #101
     mov x8, #93
     svc #0
@@ -492,6 +492,7 @@ pl_trace_leave:
 
 .local pl_trace_dump
 pl_trace_dump:
+.Ltrace_dump_a:
     movz x9, #0x0100, lsl #16
     ldr x12, [x9, #0x10]
     add x13, x9, #0x18
@@ -3428,13 +3429,18 @@ pl_spawn_begin:
     b.lt .spawn_err_a
     mov x19, x0
     movz x9, #0x0100, lsl #16
+    movz x10, #0x80d0
+    add x9, x9, x10
     ldr x10, [x9]
-    add x11, x10, #16
-    ldr x12, [x9, #8]
-    cmp x11, x12
-    b.hi .spawn_err_a
-    str x11, [x9]
-    mov x20, x10
+    cmp x10, #256
+    b.hs .spawn_err_a
+    lsl x11, x10, #4
+    movz x12, #0x0100, lsl #16
+    movz x13, #0xc100
+    add x12, x12, x13
+    add x20, x12, x11
+    add x10, x10, #1
+    str x10, [x9]
     str x19, [x20]
     cbnz x19, .spawn_parent_a
     ldr x9, [sp, #32]
@@ -4067,3 +4073,614 @@ pl_str_find:
 .str_find_done_a:
     ret
     ret
+
+
+# ---- TCP (Linux syscalls, IPv4) ----
+
+# pl_tcp_listen(Str* "a.b.c.d:port") -> fd.
+.balign 4
+.global pl_tcp_listen
+pl_tcp_listen:
+    sub sp, sp, #64
+    str xzr, [sp]
+    str xzr, [sp, #8]
+    mov w9, #2
+    strh w9, [sp]
+    ldr x1, [x0]
+    add x2, x0, #8
+    mov x3, #0
+.tcp_listen_colon_a:
+    cmp x3, x1
+    b.hs .tcp_err_a
+    ldrb w4, [x2, x3]
+    cmp w4, #58
+    b.eq .tcp_listen_host_a
+    add x3, x3, #1
+    b .tcp_listen_colon_a
+.tcp_listen_host_a:
+    cbz x3, .tcp_listen_port_a
+    mov w10, #0
+    mov w4, #0
+    mov w5, #0
+    mov x6, #0
+.tcp_host_loop_a:
+    cmp x6, x3
+    b.hs .tcp_host_end_a
+    ldrb w7, [x2, x6]
+    cmp w7, #46
+    b.eq .tcp_host_dot_a
+    sub w7, w7, #48
+    cmp w7, #9
+    b.hi .tcp_err_a
+    mov w9, #10
+    mul w4, w4, w9
+    add w4, w4, w7
+    add x6, x6, #1
+    b .tcp_host_loop_a
+.tcp_host_dot_a:
+    cmp w5, #3
+    b.hs .tcp_err_a
+    lsl w9, w5, #3
+    lsl w4, w4, w9
+    orr w10, w10, w4
+    mov w4, #0
+    add w5, w5, #1
+    add x6, x6, #1
+    b .tcp_host_loop_a
+.tcp_host_end_a:
+    cmp w5, #3
+    b.ne .tcp_err_a
+    lsl w4, w4, #24
+    orr w10, w10, w4
+    str w10, [sp, #4]
+.tcp_listen_port_a:
+    add x6, x3, #1
+    mov w4, #0
+.tcp_port_loop_a:
+    cmp x6, x1
+    b.hs .tcp_port_end_a
+    ldrb w7, [x2, x6]
+    sub w7, w7, #48
+    cmp w7, #9
+    b.hi .tcp_err_a
+    mov w9, #10
+    mul w4, w4, w9
+    add w4, w4, w7
+    mov w9, #65535
+    cmp w4, w9
+    b.hi .tcp_err_a
+    add x6, x6, #1
+    b .tcp_port_loop_a
+.tcp_port_end_a:
+    rev16 w4, w4
+    strh w4, [sp, #2]
+    mov x0, #2
+    mov x1, #1
+    mov x2, #0
+    mov x8, #198
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    str x0, [sp, #16]
+    mov w9, #1
+    str w9, [sp, #24]
+    mov x0, x0
+    mov x1, #1
+    mov x2, #2
+    add x3, sp, #24
+    mov x4, #4
+    mov x8, #208
+    svc #0
+    ldr x0, [sp, #16]
+    mov x1, sp
+    mov x2, #16
+    mov x8, #200
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    ldr x0, [sp, #16]
+    mov x1, #128
+    mov x8, #201
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    ldr x0, [sp, #16]
+    add sp, sp, #64
+    ret
+
+# pl_tcp_accept(fd) -> stream fd.
+.balign 4
+.global pl_tcp_accept
+pl_tcp_accept:
+    mov x1, #0
+    mov x2, #0
+    mov x8, #202
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    ret
+
+# pl_tcp_accept_opt(fd) -> fd или -1 при EAGAIN.
+.balign 4
+.global pl_tcp_accept_opt
+pl_tcp_accept_opt:
+    mov x1, #0
+    mov x2, #0
+    mov x8, #202
+    svc #0
+    cmp x0, #0
+    b.ge .tcp_accept_opt_done_a
+    cmp x0, #-11
+    b.eq .tcp_accept_opt_none_a
+    b .tcp_err_a
+.tcp_accept_opt_none_a:
+    mov x0, #-1
+.tcp_accept_opt_done_a:
+    ret
+
+# .tcp_make_str_a(src=x1, len=x2) -> Str*.
+.balign 4
+.tcp_make_str_a:
+    add x3, x2, #8
+    add x3, x3, #15
+    and x3, x3, #-16
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x3
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .tcp_oom_a
+    str x11, [x9]
+    str x2, [x10]
+    add x4, x10, #8
+    mov x5, x2
+.tcp_copy_loop_a:
+    cbz x5, .tcp_copy_done_a
+    ldrb w6, [x1], #1
+    strb w6, [x4], #1
+    sub x5, x5, #1
+    b .tcp_copy_loop_a
+.tcp_copy_done_a:
+    mov x0, x10
+    ret
+.tcp_oom_a:
+    adr x1, .tcp_oom_msg_a
+    mov x2, #20
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_tcp_read(fd) -> Str* (до 4096 байт).
+.balign 4
+.global pl_tcp_read
+pl_tcp_read:
+    sub sp, sp, #4096
+    sub sp, sp, #64
+    str x30, [sp, #4104]
+    mov x1, sp
+    mov x2, #4096
+    mov x8, #63
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    mov x2, x0
+    mov x1, sp
+    bl .tcp_make_str_a
+    ldr x30, [sp, #4104]
+    add sp, sp, #4096
+    add sp, sp, #64
+    ret
+
+# pl_tcp_read_opt(fd) -> Str* или 0 при EAGAIN.
+.balign 4
+.global pl_tcp_read_opt
+pl_tcp_read_opt:
+    sub sp, sp, #4096
+    sub sp, sp, #64
+    str x30, [sp, #4096]
+    mov x1, sp
+    mov x2, #4096
+    mov x8, #63
+    svc #0
+    cmp x0, #0
+    b.ge .tcp_read_opt_ok_a
+    cmp x0, #-11
+    b.eq .tcp_read_opt_none_a
+    b .tcp_err_a
+.tcp_read_opt_none_a:
+    mov x0, #0
+    add sp, sp, #4096
+    add sp, sp, #64
+    ret
+.tcp_read_opt_ok_a:
+    mov x2, x0
+    mov x1, sp
+    bl .tcp_make_str_a
+    ldr x30, [sp, #4096]
+    add sp, sp, #4096
+    add sp, sp, #64
+    ret
+
+# pl_tcp_read_line(fd) -> Str* (до '\n' или EOF).
+.balign 4
+.global pl_tcp_read_line
+pl_tcp_read_line:
+    sub sp, sp, #4096
+    sub sp, sp, #64
+    str x30, [sp, #4104]
+    str x0, [sp, #4096]
+    mov x10, #0
+.tcp_line_loop_a:
+    cmp x10, #4096
+    b.hs .tcp_line_done_a
+    ldr x0, [sp, #4096]
+    add x1, sp, x10
+    mov x2, #1
+    mov x8, #63
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    b.eq .tcp_line_done_a
+    ldrb w9, [sp, x10]
+    add x10, x10, #1
+    cmp w9, #10
+    b.ne .tcp_line_loop_a
+.tcp_line_done_a:
+    mov x2, x10
+    mov x1, sp
+    bl .tcp_make_str_a
+    ldr x30, [sp, #4104]
+    add sp, sp, #4096
+    add sp, sp, #64
+    ret
+
+# pl_tcp_write(fd, Str*).
+.balign 4
+.global pl_tcp_write
+pl_tcp_write:
+    sub sp, sp, #64
+    str x0, [sp]
+    ldr x9, [x1]
+    add x10, x1, #8
+    str x10, [sp, #8]
+    str x9, [sp, #16]
+.tcp_write_loop_a:
+    ldr x2, [sp, #16]
+    cbz x2, .tcp_write_done_a
+    ldr x0, [sp]
+    ldr x1, [sp, #8]
+    mov x8, #64
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    ldr x9, [sp, #8]
+    add x9, x9, x0
+    str x9, [sp, #8]
+    ldr x9, [sp, #16]
+    sub x9, x9, x0
+    str x9, [sp, #16]
+    b .tcp_write_loop_a
+.tcp_write_done_a:
+    add sp, sp, #64
+    ret
+
+# .tcp_append_num_a(w0=value, x1=dest) -> x1 advanced.
+.balign 4
+.tcp_append_num_a:
+    sub sp, sp, #32
+    mov w2, #10
+    mov x3, #0
+.tcp_num_div_a:
+    udiv w4, w0, w2
+    msub w5, w4, w2, w0
+    add w5, w5, #48
+    strb w5, [sp, x3]
+    add x3, x3, #1
+    mov w0, w4
+    cbnz w0, .tcp_num_div_a
+.tcp_num_write_a:
+    sub x3, x3, #1
+    ldrb w5, [sp, x3]
+    strb w5, [x1], #1
+    cbnz x3, .tcp_num_write_a
+    add sp, sp, #32
+    ret
+
+# pl_tcp_local_addr(fd) -> Str* "a.b.c.d:port".
+.balign 4
+.global pl_tcp_local_addr
+pl_tcp_local_addr:
+    sub sp, sp, #128
+    str x30, [sp, #24]
+    mov x9, #16
+    str x9, [sp, #16]
+    mov x1, sp
+    add x2, sp, #16
+    mov x8, #204
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    add x1, sp, #32
+    ldrb w0, [sp, #4]
+    bl .tcp_append_num_a
+    mov w9, #46
+    strb w9, [x1], #1
+    ldrb w0, [sp, #5]
+    bl .tcp_append_num_a
+    mov w9, #46
+    strb w9, [x1], #1
+    ldrb w0, [sp, #6]
+    bl .tcp_append_num_a
+    mov w9, #46
+    strb w9, [x1], #1
+    ldrb w0, [sp, #7]
+    bl .tcp_append_num_a
+    mov w9, #58
+    strb w9, [x1], #1
+    ldrb w0, [sp, #2]
+    lsl w0, w0, #8
+    ldrb w9, [sp, #3]
+    orr w0, w0, w9
+    bl .tcp_append_num_a
+    add x2, x1, #0
+    add x1, sp, #32
+    sub x2, x2, x1
+    bl .tcp_make_str_a
+    ldr x30, [sp, #24]
+    add sp, sp, #128
+    ret
+
+# pl_tcp_close(fd).
+.balign 4
+.global pl_tcp_close
+pl_tcp_close:
+    mov x8, #57
+    svc #0
+    mov x0, #0
+    ret
+
+# pl_tcp_nonblocking(fd, flag).
+.balign 4
+.global pl_tcp_nonblocking
+pl_tcp_nonblocking:
+    sub sp, sp, #32
+    str x0, [sp]
+    str x1, [sp, #8]
+    mov x1, #3
+    mov x8, #25
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    mov x2, x0
+    ldr x9, [sp, #8]
+    cbz x9, .tcp_nonblock_off_a
+    orr x2, x2, #0x800
+    b .tcp_nonblock_set_a
+.tcp_nonblock_off_a:
+    mov x9, #1
+    lsl x9, x9, #11
+    bic x2, x2, x9
+.tcp_nonblock_set_a:
+    ldr x0, [sp]
+    mov x1, #4
+    mov x8, #25
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_err_a
+    add sp, sp, #32
+    mov x0, #0
+    ret
+
+.tcp_err_a:
+    adr x1, .tcp_err_msg_a
+    mov x2, #21
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+.tcp_err_msg_a:
+    .ascii "tcp: syscall failed\n"
+.tcp_oom_msg_a:
+    .ascii "tcp: out of memory\n"
+
+
+# ---- Shared memory primitives (fork-based tasks) ----
+
+# pl_arena_alloc(size) -> shared ptr.
+.balign 4
+.global pl_arena_alloc
+pl_arena_alloc:
+.Larena_alloc_a:
+    add x0, x0, #15
+    and x0, x0, #-16
+    movz x9, #0x0100, lsl #16
+    movz x10, #0x80c0
+    add x9, x9, x10
+    ldr x9, [x9]
+    cbz x9, .shared_err_a
+    ldr x10, [x9]
+.shared_alloc_retry_a:
+    add x11, x10, x0
+    movz x12, #0x0400, lsl #16
+    sub x12, x12, #8
+    cmp x11, x12
+    b.hi .shared_err_a
+    ldaxr x12, [x9]
+    cmp x12, x10
+    b.ne .shared_alloc_reload_a
+    stlxr w13, x11, [x9]
+    cbnz w13, .shared_alloc_retry_a
+    add x0, x9, #8
+    add x0, x0, x10
+    ret
+.shared_alloc_reload_a:
+    mov x10, x12
+    b .shared_alloc_retry_a
+
+# pl_shared_new(value) -> Shared*.
+.balign 4
+.global pl_shared_new
+pl_shared_new:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    str x0, [sp, #-16]!
+    mov x0, #16
+    bl .Larena_alloc_a
+    ldr x1, [sp], #16
+    str x1, [x0]
+    ldp x29, x30, [sp], #16
+    ret
+
+# pl_shared_get(Shared*) -> value.
+.balign 4
+.global pl_shared_get
+pl_shared_get:
+    ldr x0, [x0]
+    ret
+
+# pl_mutex_new(value) -> Mutex* [lock, value].
+.balign 4
+.global pl_mutex_new
+pl_mutex_new:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    str x0, [sp, #-16]!
+    mov x0, #16
+    bl .Larena_alloc_a
+    ldr x1, [sp], #16
+    str xzr, [x0]
+    str x1, [x0, #8]
+    ldp x29, x30, [sp], #16
+    ret
+
+# pl_mutex_lock(Mutex*).
+.balign 4
+.global pl_mutex_lock
+pl_mutex_lock:
+.Lmutex_lock_a:
+    mov w9, #1
+.shared_lock_retry_a:
+    ldaxr w10, [x0]
+    cbnz w10, .shared_lock_wait_a
+    stxr w11, w9, [x0]
+    cbnz w11, .shared_lock_retry_a
+    ret
+.shared_lock_wait_a:
+    clrex
+    yield
+    b .shared_lock_retry_a
+
+# pl_mutex_unlock(Mutex*).
+.balign 4
+.global pl_mutex_unlock
+pl_mutex_unlock:
+.Lmutex_unlock_a:
+    stlr wzr, [x0]
+    ret
+
+# pl_mutex_get(Mutex*) -> value.
+.balign 4
+.global pl_mutex_get
+pl_mutex_get:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    str x0, [sp, #-16]!
+    bl .Lmutex_lock_a
+    ldr x0, [sp], #16
+    ldr x1, [x0, #8]
+    str x1, [sp, #-16]!
+    bl .Lmutex_unlock_a
+    ldr x0, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+# pl_mutex_set(Mutex*, value).
+.balign 4
+.global pl_mutex_set
+pl_mutex_set:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x0, x1, [sp, #-16]!
+    bl .Lmutex_lock_a
+    ldp x0, x1, [sp], #16
+    str x1, [x0, #8]
+    bl .Lmutex_unlock_a
+    ldp x29, x30, [sp], #16
+    ret
+
+# pl_chan_new() -> Chan*.
+.balign 4
+.global pl_chan_new
+pl_chan_new:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x0, #544
+    bl .Larena_alloc_a
+    str xzr, [x0]
+    str xzr, [x0, #8]
+    str xzr, [x0, #16]
+    mov x9, #64
+    str x9, [x0, #24]
+    ldp x29, x30, [sp], #16
+    ret
+
+# pl_chan_send(Chan*, value).
+.balign 4
+.global pl_chan_send
+pl_chan_send:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x0, x1, [sp, #-16]!
+    bl .Lmutex_lock_a
+    ldp x0, x1, [sp], #16
+    ldr x9, [x0, #16]
+    and x10, x9, #63
+    add x11, x0, #32
+    str x1, [x11, x10, lsl #3]
+    add x9, x9, #1
+    str x9, [x0, #16]
+    bl .Lmutex_unlock_a
+    ldp x29, x30, [sp], #16
+    ret
+
+# pl_chan_recv(Chan*) -> value.
+.balign 4
+.global pl_chan_recv
+pl_chan_recv:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    str x0, [sp, #-16]!
+.shared_recv_loop_a:
+    ldr x0, [sp]
+    bl .Lmutex_lock_a
+    ldr x0, [sp]
+    ldr x9, [x0, #8]
+    ldr x10, [x0, #16]
+    cmp x9, x10
+    b.ne .shared_recv_have_a
+    bl .Lmutex_unlock_a
+    mov x8, #124
+    svc #0
+    b .shared_recv_loop_a
+.shared_recv_have_a:
+    and x10, x9, #63
+    add x11, x0, #32
+    ldr x12, [x11, x10, lsl #3]
+    add x9, x9, #1
+    str x9, [x0, #8]
+    str x12, [sp, #-16]!
+    bl .Lmutex_unlock_a
+    ldr x0, [sp], #16
+    add sp, sp, #16
+    ldp x29, x30, [sp], #16
+    ret
+
+.shared_err_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0

@@ -398,6 +398,96 @@ pub enum Inst {
         start: Reg,
         needle: Reg,
     },
+    TcpListen {
+        dst: Reg,
+        addr: Reg,
+    },
+    TcpAccept {
+        dst: Reg,
+        listener: Reg,
+    },
+    TcpRead {
+        dst: Reg,
+        stream: Reg,
+    },
+    TcpReadLine {
+        dst: Reg,
+        stream: Reg,
+    },
+    TcpWrite {
+        stream: Reg,
+        data: Reg,
+    },
+    TcpLocalAddr {
+        dst: Reg,
+        listener: Reg,
+    },
+    TcpClose {
+        handle: Reg,
+    },
+    TcpNonblocking {
+        handle: Reg,
+        flag: Reg,
+    },
+    TcpAcceptOpt {
+        dst: Reg,
+        listener: Reg,
+    },
+    TcpReadOpt {
+        dst: Reg,
+        stream: Reg,
+    },
+    HandleNew {
+        dst: Reg,
+        value: Option<Reg>,
+        kind: u8,
+    },
+    HandleGet {
+        dst: Reg,
+        handle: Reg,
+        elem: ElemType,
+        kind: u8,
+    },
+    HandleSet {
+        handle: Reg,
+        value: Reg,
+        elem: ElemType,
+        kind: u8,
+    },
+    HandleLock {
+        handle: Reg,
+    },
+    HandleUnlock {
+        handle: Reg,
+    },
+    HandleReadRaw {
+        dst: Reg,
+        handle: Reg,
+    },
+    HandleWriteRaw {
+        handle: Reg,
+        value: Reg,
+    },
+    ChanSend {
+        chan: Reg,
+        value: Reg,
+        elem: ElemType,
+    },
+    ChanRecv {
+        dst: Reg,
+        chan: Reg,
+        elem: ElemType,
+    },
+    ToRaw {
+        dst: Reg,
+        src: Reg,
+        ty: ElemType,
+    },
+    FromRaw {
+        dst: Reg,
+        src: Reg,
+        ty: ElemType,
+    },
     ReadU32Le {
         dst: Reg,
         src: Reg,
@@ -817,6 +907,10 @@ impl Layouts {
                     fields: vec![params[1]],
                 },
             ],
+            "Mutex" | "Shared" | "Chan" | "RwLock" => vec![AdtVariant {
+                name: name.to_string(),
+                fields: vec![ElemType::Int],
+            }],
             _ => unreachable!("builtin ADT"),
         };
         self.adts.push(AdtLayout {
@@ -1141,10 +1235,22 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             if name.name == "File" && args.is_empty() {
                 return Ok(Type::Adt(layouts.intern_file_adt()));
             }
+            if matches!(name.name.as_str(), "TcpListener" | "TcpStream") && args.is_empty() {
+                return Ok(Type::Int);
+            }
             if name.name == "Option" && args.len() == 1 {
                 let inner = type_from_expr(&args[0], layouts)?;
                 let elem = elem_type_from(inner, args[0].span(), layouts)?;
                 return Ok(Type::Adt(layouts.intern_builtin_adt("Option", vec![elem])));
+            }
+            if matches!(name.name.as_str(), "Mutex" | "Shared" | "Chan" | "RwLock")
+                && args.len() == 1
+            {
+                let inner = type_from_expr(&args[0], layouts)?;
+                let elem = elem_type_from(inner, args[0].span(), layouts)?;
+                return Ok(Type::Adt(
+                    layouts.intern_builtin_adt(&name.name, vec![elem]),
+                ));
             }
             if name.name == "Result" && args.len() == 2 {
                 let ok = type_from_expr(&args[0], layouts)?;
@@ -1851,6 +1957,12 @@ impl<'a> FunctionLowerer<'a> {
                         ));
                     }
                 };
+                if let Some(value) = self.lower_handle_builtin(&name, args, *span)? {
+                    return Ok(value);
+                }
+                if let Some(value) = self.lower_tcp_builtin(&name, args, *span)? {
+                    return Ok(value);
+                }
                 if let Some(value) = self.lower_file_builtin(&name, args, *span)? {
                     return Ok(value);
                 }
@@ -2494,6 +2606,499 @@ impl<'a> FunctionLowerer<'a> {
             .ok_or_else(|| LowerError::new("File без регистра", span))
     }
 
+    fn handle_elem(&self, id: AdtId) -> Option<ElemType> {
+        self.layouts
+            .builtin_adts
+            .iter()
+            .find(|(key, value)| {
+                **value == id && matches!(key.0.as_str(), "Mutex" | "Shared" | "Chan" | "RwLock")
+            })
+            .and_then(|(key, _)| key.1.first().copied())
+    }
+
+    fn handle_parts(
+        &mut self,
+        value: Value,
+        expected: &str,
+        span: Span,
+    ) -> Result<(AdtId, Reg), LowerError> {
+        let Type::Adt(id) = value.ty else {
+            return Err(LowerError::new(format!("ожидался {expected}"), span));
+        };
+        if self.layouts.adts[id.0 as usize].name != expected {
+            return Err(LowerError::new(format!("ожидался {expected}"), span));
+        }
+        let Some(base) = value.reg else {
+            return Err(LowerError::new("handle без регистра", span));
+        };
+        let ptr = self.alloc_reg(Type::Int);
+        self.emit(Inst::FieldLoad {
+            dst: ptr,
+            base,
+            offset: 8,
+            ty: ElemType::Int,
+        });
+        Ok((id, ptr))
+    }
+
+    fn wrap_handle(&mut self, id: AdtId, ptr: Reg) -> Value {
+        let dst = self.alloc_reg(Type::Adt(id));
+        self.emit(Inst::AdtMake {
+            dst,
+            adt: id,
+            variant: 0,
+            values: vec![ptr],
+        });
+        Value::scalar(Type::Adt(id), dst)
+    }
+
+    fn value_to_raw(
+        &mut self,
+        value: Value,
+        elem: ElemType,
+        span: Span,
+    ) -> Result<Reg, LowerError> {
+        if value.ty != elem.ty() {
+            return Err(LowerError::new(
+                format!(
+                    "ожидался элемент {}, получено {}",
+                    elem.ty().name(),
+                    value.ty.name()
+                ),
+                span,
+            ));
+        }
+        let Some(src) = value.reg else {
+            return Err(LowerError::new("значение без регистра", span));
+        };
+        let dst = self.alloc_reg(Type::Int);
+        self.emit(Inst::ToRaw { dst, src, ty: elem });
+        Ok(dst)
+    }
+
+    fn raw_to_value(&mut self, raw: Reg, elem: ElemType) -> Value {
+        let ty = elem.ty();
+        let dst = self.alloc_reg(ty);
+        self.emit(Inst::FromRaw {
+            dst,
+            src: raw,
+            ty: elem,
+        });
+        Value::scalar(ty, dst)
+    }
+
+    fn lower_handle_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Value>, LowerError> {
+        if self.signatures.contains_key(name) {
+            return Ok(None);
+        }
+        let arity = |count: usize| {
+            if args.len() != count {
+                Err(LowerError::new(
+                    format!("{name} ожидает {count} аргументов"),
+                    span,
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        let new_handle = |lowerer: &mut Self,
+                          value: Option<Value>,
+                          adt_name: &str,
+                          kind: u8|
+         -> Result<Value, LowerError> {
+            let elem = match &value {
+                Some(value) => elem_type_from(value.ty, span, lowerer.layouts)?,
+                None => ElemType::Int,
+            };
+            let id = lowerer.layouts.intern_builtin_adt(adt_name, vec![elem]);
+            let raw = match value {
+                Some(value) => Some(lowerer.value_to_raw(value, elem, span)?),
+                None => None,
+            };
+            let dst = lowerer.alloc_reg(Type::Int);
+            lowerer.emit(Inst::HandleNew {
+                dst,
+                value: raw,
+                kind,
+            });
+            Ok(lowerer.wrap_handle(id, dst))
+        };
+        match name {
+            "shared" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                Ok(Some(new_handle(self, Some(value), "Shared", 0)?))
+            }
+            "shared_get" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                let (id, ptr) = self.handle_parts(value, "Shared", args[0].span())?;
+                let elem = self
+                    .handle_elem(id)
+                    .ok_or_else(|| LowerError::new("Shared без типа", span))?;
+                let raw = self.alloc_reg(Type::Int);
+                self.emit(Inst::HandleGet {
+                    dst: raw,
+                    handle: ptr,
+                    elem,
+                    kind: 0,
+                });
+                Ok(Some(self.raw_to_value(raw, elem)))
+            }
+            "mutex" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                Ok(Some(new_handle(self, Some(value), "Mutex", 1)?))
+            }
+            "mutex_get" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                let (id, ptr) = self.handle_parts(value, "Mutex", args[0].span())?;
+                let elem = self
+                    .handle_elem(id)
+                    .ok_or_else(|| LowerError::new("Mutex без типа", span))?;
+                let raw = self.alloc_reg(Type::Int);
+                self.emit(Inst::HandleGet {
+                    dst: raw,
+                    handle: ptr,
+                    elem,
+                    kind: 1,
+                });
+                Ok(Some(self.raw_to_value(raw, elem)))
+            }
+            "mutex_set" => {
+                arity(2)?;
+                let value = self.lower_expr(&args[0])?;
+                let (id, ptr) = self.handle_parts(value, "Mutex", args[0].span())?;
+                let elem = self
+                    .handle_elem(id)
+                    .ok_or_else(|| LowerError::new("Mutex без типа", span))?;
+                let new_value = self.lower_expr(&args[1])?;
+                let raw = self.value_to_raw(new_value, elem, args[1].span())?;
+                self.emit(Inst::HandleSet {
+                    handle: ptr,
+                    value: raw,
+                    elem,
+                    kind: 1,
+                });
+                Ok(Some(Value::unit()))
+            }
+            "mutex_update" => {
+                arity(2)?;
+                let value = self.lower_expr(&args[0])?;
+                let (id, ptr) = self.handle_parts(value, "Mutex", args[0].span())?;
+                let elem = self
+                    .handle_elem(id)
+                    .ok_or_else(|| LowerError::new("Mutex без типа", span))?;
+                self.emit(Inst::HandleLock { handle: ptr });
+                let raw = self.alloc_reg(Type::Int);
+                self.emit(Inst::HandleReadRaw {
+                    dst: raw,
+                    handle: ptr,
+                });
+                let current = self.raw_to_value(raw, elem);
+                let updated = self.lower_lambda_apply(&args[1], &[current], span)?;
+                if updated.ty != elem.ty() {
+                    return Err(LowerError::new(
+                        format!(
+                            "mutex_update ожидает {}, получено {}",
+                            elem.ty().name(),
+                            updated.ty.name()
+                        ),
+                        args[1].span(),
+                    ));
+                }
+                let raw = self.value_to_raw(updated, elem, args[1].span())?;
+                self.emit(Inst::HandleWriteRaw {
+                    handle: ptr,
+                    value: raw,
+                });
+                self.emit(Inst::HandleUnlock { handle: ptr });
+                Ok(Some(Value::unit()))
+            }
+            "rwlock" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                Ok(Some(new_handle(self, Some(value), "RwLock", 2)?))
+            }
+            "rw_read" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                let (id, ptr) = self.handle_parts(value, "RwLock", args[0].span())?;
+                let elem = self
+                    .handle_elem(id)
+                    .ok_or_else(|| LowerError::new("RwLock без типа", span))?;
+                let raw = self.alloc_reg(Type::Int);
+                self.emit(Inst::HandleGet {
+                    dst: raw,
+                    handle: ptr,
+                    elem,
+                    kind: 2,
+                });
+                Ok(Some(self.raw_to_value(raw, elem)))
+            }
+            "rw_write" => {
+                arity(2)?;
+                let value = self.lower_expr(&args[0])?;
+                let (id, ptr) = self.handle_parts(value, "RwLock", args[0].span())?;
+                let elem = self
+                    .handle_elem(id)
+                    .ok_or_else(|| LowerError::new("RwLock без типа", span))?;
+                let new_value = self.lower_expr(&args[1])?;
+                let raw = self.value_to_raw(new_value, elem, args[1].span())?;
+                self.emit(Inst::HandleSet {
+                    handle: ptr,
+                    value: raw,
+                    elem,
+                    kind: 2,
+                });
+                Ok(Some(Value::unit()))
+            }
+            "send" => {
+                arity(2)?;
+                let value = self.lower_expr(&args[0])?;
+                let (id, ptr) = self.handle_parts(value, "Chan", args[0].span())?;
+                let elem = self
+                    .handle_elem(id)
+                    .ok_or_else(|| LowerError::new("Chan без типа", span))?;
+                let message = self.lower_expr(&args[1])?;
+                let raw = self.value_to_raw(message, elem, args[1].span())?;
+                self.emit(Inst::ChanSend {
+                    chan: ptr,
+                    value: raw,
+                    elem,
+                });
+                Ok(Some(Value::unit()))
+            }
+            "recv" => {
+                arity(1)?;
+                let value = self.lower_expr(&args[0])?;
+                let (id, ptr) = self.handle_parts(value, "Chan", args[0].span())?;
+                let elem = self
+                    .handle_elem(id)
+                    .ok_or_else(|| LowerError::new("Chan без типа", span))?;
+                let raw = self.alloc_reg(Type::Int);
+                self.emit(Inst::ChanRecv {
+                    dst: raw,
+                    chan: ptr,
+                    elem,
+                });
+                Ok(Some(self.raw_to_value(raw, elem)))
+            }
+            "chan" => Err(LowerError::new(
+                "chan в native требует аннотации типа `Chan[T]`",
+                span,
+            )),
+            _ => Ok(None),
+        }
+    }
+
+    fn lower_tcp_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Value>, LowerError> {
+        let arity = |count: usize| {
+            if args.len() != count {
+                Err(LowerError::new(
+                    format!("{name} ожидает {count} аргументов"),
+                    span,
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        let handle = |lowerer: &mut Self, expr: &Expr| -> Result<Reg, LowerError> {
+            let value = lowerer.lower_expr(expr)?;
+            if value.ty != Type::Int {
+                return Err(LowerError::new(
+                    format!("{name} ожидает TCP-хэндл"),
+                    expr.span(),
+                ));
+            }
+            value
+                .reg
+                .ok_or_else(|| LowerError::new("TCP-хэндл без регистра", expr.span()))
+        };
+        match name {
+            "tcp_listen" => {
+                arity(1)?;
+                let addr = self.lower_expr(&args[0])?;
+                if addr.ty != Type::Str {
+                    return Err(LowerError::new("tcp_listen ожидает Str", args[0].span()));
+                }
+                let Some(addr) = addr.reg else {
+                    return Err(LowerError::new("адрес без регистра", args[0].span()));
+                };
+                let dst = self.alloc_reg(Type::Int);
+                self.emit(Inst::TcpListen { dst, addr });
+                Ok(Some(Value::scalar(Type::Int, dst)))
+            }
+            "tcp_accept" => {
+                arity(1)?;
+                let listener = handle(self, &args[0])?;
+                let dst = self.alloc_reg(Type::Int);
+                self.emit(Inst::TcpAccept { dst, listener });
+                Ok(Some(Value::scalar(Type::Int, dst)))
+            }
+            "tcp_read" => {
+                arity(1)?;
+                let stream = handle(self, &args[0])?;
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::TcpRead { dst, stream });
+                Ok(Some(Value::scalar(Type::Str, dst)))
+            }
+            "tcp_read_line" => {
+                arity(1)?;
+                let stream = handle(self, &args[0])?;
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::TcpReadLine { dst, stream });
+                Ok(Some(Value::scalar(Type::Str, dst)))
+            }
+            "tcp_write" => {
+                arity(2)?;
+                let stream = handle(self, &args[0])?;
+                let data = self.lower_expr(&args[1])?;
+                if data.ty != Type::Str {
+                    return Err(LowerError::new("tcp_write ожидает Str", args[1].span()));
+                }
+                let Some(data) = data.reg else {
+                    return Err(LowerError::new("данные без регистра", args[1].span()));
+                };
+                self.emit(Inst::TcpWrite { stream, data });
+                Ok(Some(Value::unit()))
+            }
+            "tcp_local_addr" => {
+                arity(1)?;
+                let listener = handle(self, &args[0])?;
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::TcpLocalAddr { dst, listener });
+                Ok(Some(Value::scalar(Type::Str, dst)))
+            }
+            "tcp_close" => {
+                arity(1)?;
+                let handle = handle(self, &args[0])?;
+                self.emit(Inst::TcpClose { handle });
+                Ok(Some(Value::unit()))
+            }
+            "tcp_listener_nonblocking" | "tcp_stream_nonblocking" => {
+                arity(2)?;
+                let handle = handle(self, &args[0])?;
+                let flag = self.lower_expr(&args[1])?;
+                if flag.ty != Type::Bool {
+                    return Err(LowerError::new(
+                        format!("{name} ожидает Bool"),
+                        args[1].span(),
+                    ));
+                }
+                let Some(flag) = flag.reg else {
+                    return Err(LowerError::new("флаг без регистра", args[1].span()));
+                };
+                self.emit(Inst::TcpNonblocking { handle, flag });
+                Ok(Some(Value::unit()))
+            }
+            "tcp_accept_opt" => {
+                arity(1)?;
+                let listener = handle(self, &args[0])?;
+                let fd = self.alloc_reg(Type::Int);
+                self.emit(Inst::TcpAcceptOpt { dst: fd, listener });
+                let elem = ElemType::Int;
+                let id = self.layouts.intern_builtin_adt("Option", vec![elem]);
+                let opt = self.alloc_reg(Type::Adt(id));
+                let minus_one = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: minus_one,
+                    value: -1,
+                });
+                let has = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: has,
+                    op: BinaryOp::NotEq,
+                    lhs: fd,
+                    rhs: minus_one,
+                });
+                let some_label = self.fresh_label();
+                let none_label = self.fresh_label();
+                let merge = self.fresh_label();
+                self.emit(Inst::BrIf {
+                    cond: has,
+                    then_label: some_label,
+                    else_label: none_label,
+                });
+                self.emit(Inst::Label(some_label));
+                self.emit(Inst::AdtMake {
+                    dst: opt,
+                    adt: id,
+                    variant: 1,
+                    values: vec![fd],
+                });
+                self.emit(Inst::Jump(merge));
+                self.emit(Inst::Label(none_label));
+                self.emit(Inst::AdtMake {
+                    dst: opt,
+                    adt: id,
+                    variant: 0,
+                    values: Vec::new(),
+                });
+                self.emit(Inst::Label(merge));
+                Ok(Some(Value::scalar(Type::Adt(id), opt)))
+            }
+            "tcp_read_opt" => {
+                arity(1)?;
+                let stream = handle(self, &args[0])?;
+                let text = self.alloc_reg(Type::Str);
+                self.emit(Inst::TcpReadOpt { dst: text, stream });
+                let zero = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: zero,
+                    value: 0,
+                });
+                let has = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: has,
+                    op: BinaryOp::NotEq,
+                    lhs: text,
+                    rhs: zero,
+                });
+                let elem = ElemType::Str;
+                let id = self.layouts.intern_builtin_adt("Option", vec![elem]);
+                let opt = self.alloc_reg(Type::Adt(id));
+                let some_label = self.fresh_label();
+                let none_label = self.fresh_label();
+                let merge = self.fresh_label();
+                self.emit(Inst::BrIf {
+                    cond: has,
+                    then_label: some_label,
+                    else_label: none_label,
+                });
+                self.emit(Inst::Label(some_label));
+                self.emit(Inst::AdtMake {
+                    dst: opt,
+                    adt: id,
+                    variant: 1,
+                    values: vec![text],
+                });
+                self.emit(Inst::Jump(merge));
+                self.emit(Inst::Label(none_label));
+                self.emit(Inst::AdtMake {
+                    dst: opt,
+                    adt: id,
+                    variant: 0,
+                    values: Vec::new(),
+                });
+                self.emit(Inst::Label(merge));
+                Ok(Some(Value::scalar(Type::Adt(id), opt)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn lower_file_builtin(
         &mut self,
         name: &str,
@@ -2849,14 +3454,37 @@ impl<'a> FunctionLowerer<'a> {
 
     fn type_display(&self, ty: Type) -> String {
         match ty {
-            Type::List(elem) => format!("[{}]", elem.name()),
-            Type::Adt(id) => self
-                .layouts
-                .adts
-                .get(id.0 as usize)
-                .map(|layout| layout.name.clone())
-                .unwrap_or_else(|| ty.name()),
-            Type::Record(_) => "record".to_string(),
+            Type::List(_) | Type::NestedList(_) => "List".to_string(),
+            Type::Adt(id) => {
+                let name = self
+                    .layouts
+                    .adts
+                    .get(id.0 as usize)
+                    .map(|layout| layout.name.as_str())
+                    .unwrap_or("");
+                match name {
+                    "File" | "Mutex" | "Shared" | "Chan" | "RwLock" => name.to_string(),
+                    _ => "Variant".to_string(),
+                }
+            }
+            Type::Record(id) => {
+                let tuple = self
+                    .layouts
+                    .records
+                    .get(id.0 as usize)
+                    .is_some_and(|layout| {
+                        !layout.fields.is_empty()
+                            && layout
+                                .fields
+                                .iter()
+                                .all(|field| field.name.parse::<usize>().is_ok())
+                    });
+                if tuple {
+                    "Tuple".to_string()
+                } else {
+                    "Record".to_string()
+                }
+            }
             other => other.name(),
         }
     }
@@ -5682,6 +6310,29 @@ impl<'a> FunctionLowerer<'a> {
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+        if let Type::Adt(id) = expected {
+            let layout = self.layouts.adts[id.0 as usize].clone();
+            if layout.name == "Chan" {
+                if let Expr::Call { callee, args, .. } = expr {
+                    let is_chan = match callee.as_ref() {
+                        Expr::Ident(ident) => ident.name == "chan",
+                        Expr::Path { segments, .. } => segments
+                            .last()
+                            .is_some_and(|segment| segment.name == "chan"),
+                        _ => false,
+                    };
+                    if is_chan && args.is_empty() {
+                        let dst = self.alloc_reg(Type::Int);
+                        self.emit(Inst::HandleNew {
+                            dst,
+                            value: None,
+                            kind: 3,
+                        });
+                        return Ok(self.wrap_handle(id, dst));
+                    }
                 }
             }
         }

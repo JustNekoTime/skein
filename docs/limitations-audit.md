@@ -34,8 +34,9 @@
 - **UTF-8:** строки индексируются по байтам, `Char` — по code point;
   графемные кластеры и `&mut` на индекс строки запрещены намеренно.
 - **Линейность:** аффинные типы, `Task` линеен, generic `T` считается Copy.
-- **Native subset:** нет TCP и Chan/Shared/Mutex; рекурсивные
-  generic-типы не мономорфизируются.
+- **Native subset:** `chan()` требует аннотации `Chan[T]`; рекурсивные
+  generic-типы не мономорфизируются; shared-арена не освобождает чанки;
+  native TCP без epoll/cancellation.
 - **TCP:** блокирующий API, без epoll/cancellation.
 - **Allocator:** bump-only 16 MiB, без free.
 - **ELF:** ELF64 little-endian, таблица секций; нет program headers/reлокаций
@@ -46,7 +47,7 @@
 
 ## M10 — прогресс
 
-M10a–f.25 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.26 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -61,11 +62,11 @@ M10a–f.25 закрыты (см. [m10-log.md](m10-log.md)):
 - native text remainder (`slice`/`replace`/`parse_float`/`fmt_fixed`/`split*`);
 - native logic, параллельный fork-based async, blocking pool;
 - native stdlib, pipelines/lambdas, Option/Result/`?`, tuples, file handles,
-  nested lists, generic ADTs.
+  nested lists, generic ADTs, TCP, Chan/Shared/Mutex.
 
-M10f закрыт. Остаточные ограничения: TCP/Chan/Shared/Mutex в native,
-рекурсивные generic-типы, shared-арена не освобождает чанки,
-Unicode-регистр text.
+M10f закрыт. Остаточные ограничения: рекурсивные generic-типы,
+shared-арена не освобождает чанки, `chan()` без аннотации, native TCP
+без epoll/cancellation.
 
 ## Итог
 

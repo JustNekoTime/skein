@@ -33,6 +33,14 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **15:05–15:10 — native TCP, shared primitives, type_of.** TCP на raw
+  syscalls (listen/accept/read/read_line/write/local_addr/close/nonblocking/
+  accept_opt/read_opt) на x86-64/ARM64; `Chan`/`Shared`/`Mutex`/`RwLock`
+  через handle-ADT и общую mmap-арену; `type_of` для List/Tuple/Record/
+  Variant; Task-структуры в per-process слотах (фикс flaky nested spawn).
+  Зачем: сеть и разделяемое состояние. Дало: `async_channel.pl` и
+  `shared_state.pl` нативно; тесты `runs_native_tcp`,
+  `runs_native_shared_primitives`, `runs_native_type_of_shapes`.
 - **14:27–15:05 — native nested lists и generic ADTs.** `[[T]]` через
   `ElemType::List`/`Type::NestedList` (литералы, индексы, `len`, `for`,
   сигнатуры); мономорфизация `Box[T]`/`Pair[A,B]`/`Maybe[T]` с выводом
@@ -150,7 +158,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–15:05 — проверка.** 263 теста, clippy чист, все примеры,
+- **23:35–15:10 — проверка.** 266 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

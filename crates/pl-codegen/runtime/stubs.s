@@ -15,6 +15,9 @@
 .set TLS_BASE, 0x01008040
 .set ARENA_BASE, 0x010080c0
 .set ARENA_OFFSET, 0x010080c8
+.set TASK_CUR, 0x010080d0
+.set TASK_SLOTS, 0x0100c100
+.set TASK_MAX, 256
 .set SIGACTION, 0x01008080
 .set ALTSTACK, 0x010080a0
 .set ALTSTACK_MEM, 0x01008100
@@ -395,7 +398,7 @@ pl_panic:
     mov edi, 2
     mov eax, 1           # write
     syscall
-    call pl_trace_dump
+    call .Ltrace_dump
     mov edi, 101
     mov eax, 60          # exit
     syscall
@@ -435,6 +438,7 @@ pl_trace_leave:
 
 .local pl_trace_dump
 pl_trace_dump:
+.Ltrace_dump:
     mov r12, qword ptr [TRACE_DEPTH]
 .trace_dump_loop:
     test r12, r12
@@ -3200,11 +3204,14 @@ pl_spawn_begin:
     test rax, rax
     js .spawn_err
     mov [rsp+16], rax
-    mov rax, qword ptr [HEAP_CUR]
-    lea rcx, [rax+16]
-    cmp rcx, qword ptr [HEAP_END]
-    ja .spawn_err
-    mov qword ptr [HEAP_CUR], rcx
+    mov rcx, qword ptr [TASK_CUR]
+    cmp rcx, TASK_MAX
+    jae .spawn_err
+    mov rax, rcx
+    shl rax, 4
+    add rax, TASK_SLOTS
+    inc rcx
+    mov qword ptr [TASK_CUR], rcx
     mov [rsp+24], rax
     mov rcx, [rsp+16]
     mov [rax], rcx
@@ -3234,7 +3241,7 @@ pl_spawn_begin:
     add rsp, 64
     ret
 .spawn_err:
-    mov edi, 1
+    mov edi, 13
     mov eax, 60
     syscall
 
@@ -3283,7 +3290,7 @@ pl_task_return:
     mov eax, 60
     syscall
 .task_return_fail:
-    mov edi, 1
+    mov edi, 14
     mov eax, 60
     syscall
 
@@ -3343,14 +3350,23 @@ pl_task_await:
     xor eax, eax
     syscall
     test rax, rax
-    jle .task_await_err
+    jz .task_await_eof
+    js .task_await_syserr
     add rsi, rax
     sub rdx, rax
     jnz .task_read_loop
 .task_read_done:
     ret
 .task_await_err:
-    mov edi, 1
+    mov edi, 15
+    mov eax, 60
+    syscall
+.task_await_eof:
+    mov edi, 16
+    mov eax, 60
+    syscall
+.task_await_syserr:
+    mov edi, 17
     mov eax, 60
     syscall
 
@@ -3783,3 +3799,564 @@ pl_str_find:
     mov rax, rsi
 .str_find_done:
     ret
+
+
+# ---- TCP (Linux syscalls, IPv4) ----
+
+# pl_tcp_listen(Str* "a.b.c.d:port") -> fd.
+.p2align 4
+.global pl_tcp_listen
+pl_tcp_listen:
+    sub rsp, 64
+    mov qword ptr [rsp], 0
+    mov qword ptr [rsp+8], 0
+    mov word ptr [rsp], 2
+    mov r8, [rdi]
+    lea r9, [rdi+8]
+    xor rcx, rcx
+.tcp_listen_colon:
+    cmp rcx, r8
+    jae .tcp_err
+    cmp byte ptr [r9+rcx], 58
+    je .tcp_listen_host
+    inc rcx
+    jmp .tcp_listen_colon
+.tcp_listen_host:
+    mov [rsp+32], rcx
+    lea rax, [rcx+1]
+    mov [rsp+40], rax
+    test rcx, rcx
+    jz .tcp_listen_port
+    xor eax, eax
+    xor edx, edx
+    xor r10d, r10d
+    xor r11d, r11d
+.tcp_host_loop:
+    cmp r11, [rsp+32]
+    jae .tcp_host_end
+    movzx ebx, byte ptr [r9+r11]
+    cmp bl, 46
+    je .tcp_host_dot
+    sub bl, 48
+    cmp bl, 9
+    ja .tcp_err
+    imul r10d, r10d, 10
+    movzx ebx, bl
+    add r10d, ebx
+    inc r11
+    jmp .tcp_host_loop
+.tcp_host_dot:
+    cmp edx, 3
+    jae .tcp_err
+    mov ecx, edx
+    shl ecx, 3
+    shl r10d, cl
+    or eax, r10d
+    xor r10d, r10d
+    inc edx
+    inc r11
+    jmp .tcp_host_loop
+.tcp_host_end:
+    cmp edx, 3
+    jne .tcp_err
+    shl r10d, 24
+    or eax, r10d
+    mov dword ptr [rsp+4], eax
+.tcp_listen_port:
+    mov r11, [rsp+40]
+    xor r10d, r10d
+.tcp_port_loop:
+    cmp r11, r8
+    jae .tcp_port_end
+    movzx ebx, byte ptr [r9+r11]
+    sub bl, 48
+    cmp bl, 9
+    ja .tcp_err
+    imul r10d, r10d, 10
+    movzx ebx, bl
+    add r10d, ebx
+    cmp r10d, 65535
+    ja .tcp_err
+    inc r11
+    jmp .tcp_port_loop
+.tcp_port_end:
+    mov eax, r10d
+    rol ax, 8
+    mov word ptr [rsp+2], ax
+    mov eax, 41
+    mov edi, 2
+    mov esi, 1
+    xor edx, edx
+    syscall
+    test rax, rax
+    js .tcp_err
+    mov [rsp+16], rax
+    mov dword ptr [rsp+24], 1
+    mov edi, eax
+    mov esi, 1
+    mov edx, 2
+    lea r10, [rsp+24]
+    mov r8d, 4
+    mov eax, 54
+    syscall
+    mov edi, [rsp+16]
+    lea rsi, [rsp]
+    mov edx, 16
+    mov eax, 49
+    syscall
+    test rax, rax
+    js .tcp_err
+    mov edi, [rsp+16]
+    mov esi, 128
+    mov eax, 50
+    syscall
+    test rax, rax
+    js .tcp_err
+    mov rax, [rsp+16]
+    add rsp, 64
+    ret
+
+# pl_tcp_accept(fd) -> stream fd.
+.p2align 4
+.global pl_tcp_accept
+pl_tcp_accept:
+    xor esi, esi
+    xor edx, edx
+    mov eax, 43
+    syscall
+    test rax, rax
+    js .tcp_err
+    ret
+
+# pl_tcp_accept_opt(fd) -> fd или -1 при EAGAIN.
+.p2align 4
+.global pl_tcp_accept_opt
+pl_tcp_accept_opt:
+    xor esi, esi
+    xor edx, edx
+    mov eax, 43
+    syscall
+    test rax, rax
+    jns .tcp_accept_opt_done
+    cmp rax, -11
+    je .tcp_accept_opt_none
+    jmp .tcp_err
+.tcp_accept_opt_none:
+    mov rax, -1
+.tcp_accept_opt_done:
+    ret
+
+# .tcp_make_str(src=rsi, len=rdx) -> Str*.
+.p2align 4
+.tcp_make_str:
+    mov r8, rdx
+    add r8, 8
+    add r8, 15
+    and r8, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r8
+    cmp rcx, qword ptr [HEAP_END]
+    ja .tcp_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], rdx
+    lea rdi, [rax+8]
+    mov rcx, rdx
+    rep movsb
+    ret
+.tcp_oom:
+    lea rsi, [rip + .tcp_oom_msg]
+    mov edx, offset .tcp_oom_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+# pl_tcp_read(fd) -> Str* (до 4096 байт).
+.p2align 4
+.global pl_tcp_read
+pl_tcp_read:
+    sub rsp, 4128
+    mov [rsp+4096], rdi
+    mov rsi, rsp
+    mov edx, 4096
+    xor eax, eax
+    syscall
+    test rax, rax
+    js .tcp_err
+    mov rdx, rax
+    mov rsi, rsp
+    call .tcp_make_str
+    add rsp, 4128
+    ret
+
+# pl_tcp_read_opt(fd) -> Str* или 0 при EAGAIN.
+.p2align 4
+.global pl_tcp_read_opt
+pl_tcp_read_opt:
+    sub rsp, 4128
+    mov rsi, rsp
+    mov edx, 4096
+    xor eax, eax
+    syscall
+    test rax, rax
+    jns .tcp_read_opt_ok
+    cmp rax, -11
+    je .tcp_read_opt_none
+    jmp .tcp_err
+.tcp_read_opt_none:
+    xor eax, eax
+    add rsp, 4128
+    ret
+.tcp_read_opt_ok:
+    mov rdx, rax
+    mov rsi, rsp
+    call .tcp_make_str
+    add rsp, 4128
+    ret
+
+# pl_tcp_read_line(fd) -> Str* (до '\n' или EOF).
+.p2align 4
+.global pl_tcp_read_line
+pl_tcp_read_line:
+    sub rsp, 4128
+    mov [rsp+4096], rdi
+    xor r10, r10
+.tcp_line_loop:
+    cmp r10, 4096
+    jae .tcp_line_done
+    mov rdi, [rsp+4096]
+    lea rsi, [rsp+r10]
+    mov edx, 1
+    xor eax, eax
+    syscall
+    test rax, rax
+    js .tcp_err
+    jz .tcp_line_done
+    inc r10
+    cmp byte ptr [rsp+r10-1], 10
+    jne .tcp_line_loop
+.tcp_line_done:
+    mov rdx, r10
+    mov rsi, rsp
+    call .tcp_make_str
+    add rsp, 4128
+    ret
+
+# pl_tcp_write(fd, Str*).
+.p2align 4
+.global pl_tcp_write
+pl_tcp_write:
+    sub rsp, 64
+    mov [rsp], rdi
+    mov rax, [rsi]
+    lea rdx, [rsi+8]
+    mov [rsp+8], rdx
+    mov [rsp+16], rax
+.tcp_write_loop:
+    mov rdx, [rsp+16]
+    test rdx, rdx
+    jz .tcp_write_done
+    mov rdi, [rsp]
+    mov rsi, [rsp+8]
+    mov eax, 1
+    syscall
+    test rax, rax
+    js .tcp_err
+    add [rsp+8], rax
+    sub [rsp+16], rax
+    jmp .tcp_write_loop
+.tcp_write_done:
+    add rsp, 64
+    ret
+
+# .tcp_append_num(eax=value, rdi=dest) -> rdi advanced.
+.p2align 4
+.tcp_append_num:
+    sub rsp, 32
+    xor ecx, ecx
+    mov r9d, 10
+.tcp_num_div:
+    xor edx, edx
+    div r9d
+    add dl, 48
+    mov [rsp+rcx], dl
+    inc ecx
+    test eax, eax
+    jnz .tcp_num_div
+.tcp_num_write:
+    dec ecx
+    mov dl, [rsp+rcx]
+    mov [rdi], dl
+    inc rdi
+    test ecx, ecx
+    jnz .tcp_num_write
+    add rsp, 32
+    ret
+
+# pl_tcp_local_addr(fd) -> Str* "a.b.c.d:port".
+.p2align 4
+.global pl_tcp_local_addr
+pl_tcp_local_addr:
+    sub rsp, 128
+    mov qword ptr [rsp+16], 16
+    lea rsi, [rsp]
+    lea rdx, [rsp+16]
+    mov eax, 51
+    syscall
+    test rax, rax
+    js .tcp_err
+    lea rdi, [rsp+32]
+    movzx eax, byte ptr [rsp+4]
+    call .tcp_append_num
+    mov byte ptr [rdi], 46
+    inc rdi
+    movzx eax, byte ptr [rsp+5]
+    call .tcp_append_num
+    mov byte ptr [rdi], 46
+    inc rdi
+    movzx eax, byte ptr [rsp+6]
+    call .tcp_append_num
+    mov byte ptr [rdi], 46
+    inc rdi
+    movzx eax, byte ptr [rsp+7]
+    call .tcp_append_num
+    mov byte ptr [rdi], 58
+    inc rdi
+    movzx eax, byte ptr [rsp+2]
+    shl eax, 8
+    movzx ecx, byte ptr [rsp+3]
+    or eax, ecx
+    call .tcp_append_num
+    lea rsi, [rsp+32]
+    mov rdx, rdi
+    sub rdx, rsi
+    call .tcp_make_str
+    add rsp, 128
+    ret
+
+# pl_tcp_close(fd).
+.p2align 4
+.global pl_tcp_close
+pl_tcp_close:
+    mov eax, 3
+    syscall
+    xor eax, eax
+    ret
+
+# pl_tcp_nonblocking(fd, flag).
+.p2align 4
+.global pl_tcp_nonblocking
+pl_tcp_nonblocking:
+    sub rsp, 32
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    mov esi, 3
+    mov eax, 72
+    syscall
+    test rax, rax
+    js .tcp_err
+    mov rdx, rax
+    cmp qword ptr [rsp+8], 0
+    je .tcp_nonblock_off
+    or rdx, 0x800
+    jmp .tcp_nonblock_set
+.tcp_nonblock_off:
+    and rdx, -2049
+.tcp_nonblock_set:
+    mov rdi, [rsp]
+    mov esi, 4
+    mov eax, 72
+    syscall
+    test rax, rax
+    js .tcp_err
+    add rsp, 32
+    xor eax, eax
+    ret
+
+.tcp_err:
+    lea rsi, [rip + .tcp_err_msg]
+    mov edx, offset .tcp_err_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.tcp_err_msg:
+    .ascii "tcp: syscall failed\n"
+.set .tcp_err_msg_len, . - .tcp_err_msg
+.tcp_oom_msg:
+    .ascii "tcp: out of memory\n"
+.set .tcp_oom_msg_len, . - .tcp_oom_msg
+
+
+# ---- Shared memory primitives (fork-based tasks) ----
+
+# pl_arena_alloc(size) -> shared ptr.
+.p2align 4
+.global pl_arena_alloc
+pl_arena_alloc:
+.Larena_alloc:
+    add rdi, 15
+    and rdi, -16
+    mov r8, qword ptr [ARENA_BASE]
+    test r8, r8
+    jz .shared_err
+.shared_alloc_retry:
+    mov rax, [r8]
+    mov rcx, rax
+    add rcx, rdi
+    cmp rcx, 0x3fffff8
+    ja .shared_err
+    lock cmpxchg [r8], rcx
+    jne .shared_alloc_retry
+    add rax, r8
+    add rax, 8
+    ret
+
+# pl_shared_new(value) -> Shared*.
+.p2align 4
+.global pl_shared_new
+pl_shared_new:
+    push rdi
+    mov rdi, 16
+    call .Larena_alloc
+    pop rdi
+    mov [rax], rdi
+    ret
+
+# pl_shared_get(Shared*) -> value.
+.p2align 4
+.global pl_shared_get
+pl_shared_get:
+    mov rax, [rdi]
+    ret
+
+# pl_mutex_new(value) -> Mutex* [lock, value].
+.p2align 4
+.global pl_mutex_new
+pl_mutex_new:
+    push rdi
+    mov rdi, 16
+    call .Larena_alloc
+    pop rdi
+    mov qword ptr [rax], 0
+    mov [rax+8], rdi
+    ret
+
+# pl_mutex_lock(Mutex*).
+.p2align 4
+.global pl_mutex_lock
+pl_mutex_lock:
+.Lmutex_lock:
+    mov esi, 1
+.shared_lock_retry:
+    xor eax, eax
+    lock cmpxchg [rdi], esi
+    je .shared_lock_done
+    pause
+    jmp .shared_lock_retry
+.shared_lock_done:
+    ret
+
+# pl_mutex_unlock(Mutex*).
+.p2align 4
+.global pl_mutex_unlock
+pl_mutex_unlock:
+.Lmutex_unlock:
+    mov dword ptr [rdi], 0
+    ret
+
+# pl_mutex_get(Mutex*) -> value.
+.p2align 4
+.global pl_mutex_get
+pl_mutex_get:
+    push rdi
+    call .Lmutex_lock
+    pop rdi
+    mov rax, [rdi+8]
+    call .Lmutex_unlock
+    ret
+
+# pl_mutex_set(Mutex*, value).
+.p2align 4
+.global pl_mutex_set
+pl_mutex_set:
+    push rdi
+    push rsi
+    call .Lmutex_lock
+    pop rsi
+    pop rdi
+    mov [rdi+8], rsi
+    call .Lmutex_unlock
+    ret
+
+# pl_chan_new() -> Chan* [lock, head, tail, cap, slots...].
+.p2align 4
+.global pl_chan_new
+pl_chan_new:
+    mov rdi, 544
+    call .Larena_alloc
+    mov qword ptr [rax], 0
+    mov qword ptr [rax+8], 0
+    mov qword ptr [rax+16], 0
+    mov qword ptr [rax+24], 64
+    ret
+
+# pl_chan_send(Chan*, value).
+.p2align 4
+.global pl_chan_send
+pl_chan_send:
+    sub rsp, 32
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    mov rdi, [rsp]
+    call .Lmutex_lock
+    mov rdi, [rsp]
+    mov rax, [rdi+16]
+    mov rcx, rax
+    and rcx, 63
+    mov rsi, [rsp+8]
+    mov [rdi+rcx*8+32], rsi
+    inc rax
+    mov [rdi+16], rax
+    call .Lmutex_unlock
+    add rsp, 32
+    ret
+
+# pl_chan_recv(Chan*) -> value.
+.p2align 4
+.global pl_chan_recv
+pl_chan_recv:
+    sub rsp, 32
+    mov [rsp], rdi
+.shared_recv_loop:
+    mov rdi, [rsp]
+    call .Lmutex_lock
+    mov rdi, [rsp]
+    mov rax, [rdi+8]
+    cmp rax, [rdi+16]
+    jne .shared_recv_have
+    call .Lmutex_unlock
+    mov eax, 24
+    syscall
+    jmp .shared_recv_loop
+.shared_recv_have:
+    mov rcx, rax
+    and rcx, 63
+    mov rdx, [rdi+rcx*8+32]
+    inc rax
+    mov [rdi+8], rax
+    mov [rsp+8], rdx
+    call .Lmutex_unlock
+    mov rax, [rsp+8]
+    add rsp, 32
+    ret
+
+.shared_err:
+    mov edi, 1
+    mov eax, 60
+    syscall

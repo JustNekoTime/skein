@@ -133,7 +133,7 @@ ARM64. Float и format specs пока отвергаются.
 
 ## 23:35–23:56 — Проверка
 
-- 263 теста, `clippy -D warnings` чист; пример `examples/modules.pl`
+- 266 тестов, `clippy -D warnings` чист; пример `examples/modules.pl`
   проверяет видимость функций/типов/вариантов/типажей.
 - Все примеры `pl check`/`pl run`.
 - Native x86-64/ARM64 smoke, DWARF проверен вручную через
