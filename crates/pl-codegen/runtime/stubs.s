@@ -93,6 +93,14 @@ _start:
     js .arena_fail
     mov qword ptr [ARENA_BASE], rax
     mov qword ptr [rax], 0
+    mov r8, rax
+    mov rax, 0x800000
+    lock xadd qword ptr [r8], rax
+    lea rdx, [r8+8]
+    add rdx, rax
+    mov qword ptr [0x01000000], rdx
+    add rdx, 0x800000
+    mov qword ptr [0x01000008], rdx
     jmp .arena_ready
 .arena_fail:
     mov qword ptr [ARENA_BASE], 0
@@ -839,6 +847,22 @@ pl_float_to_str:
     sub rdx, rsi
     mov [rsp+160], rdx
     mov rcx, rdx
+    lea rdi, [rsp+rcx]
+.floatstr_trim:
+    cmp rcx, 1
+    jbe .floatstr_trim_done
+    cmp byte ptr [rdi-1], '0'
+    jne .floatstr_trim_dot
+    dec rdi
+    dec rcx
+    jmp .floatstr_trim
+.floatstr_trim_dot:
+    cmp byte ptr [rdi-1], '.'
+    jne .floatstr_trim_done
+    dec rdi
+    dec rcx
+.floatstr_trim_done:
+    mov [rsp+160], rcx
     lea rdi, [rcx+8+15]
     and rdi, -16
     mov rax, qword ptr [HEAP_CUR]
@@ -4360,3 +4384,26 @@ pl_chan_recv:
     mov edi, 1
     mov eax, 60
     syscall
+
+# pl_shared_copy_str(Str*) -> Str* в shared-арене.
+.p2align 4
+.global pl_shared_copy_str
+pl_shared_copy_str:
+    sub rsp, 32
+    mov [rsp], rdi
+    mov rax, [rdi]
+    mov [rsp+8], rax
+    add rax, 8
+    add rax, 15
+    and rax, -16
+    mov rdi, rax
+    call .Larena_alloc
+    mov rdi, rax
+    mov rcx, [rsp+8]
+    mov [rdi], rcx
+    lea rdi, [rax+8]
+    mov rsi, [rsp]
+    lea rsi, [rsi+8]
+    rep movsb
+    add rsp, 32
+    ret

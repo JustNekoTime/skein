@@ -211,6 +211,7 @@ struct CompiledModule {
     chan_new_id: FuncId,
     chan_send_id: FuncId,
     chan_recv_id: FuncId,
+    shared_copy_str_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -609,6 +610,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let chan_recv_id = object_module
         .declare_function("pl_chan_recv", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_chan_recv: {error}")))?;
+    let shared_copy_str_id = object_module
+        .declare_function("pl_shared_copy_str", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_shared_copy_str: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -811,6 +815,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         chan_new_id,
         chan_send_id,
         chan_recv_id,
+        shared_copy_str_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -1709,6 +1714,15 @@ fn compile_function(
                 };
                 builder.def_var(variables[dst.0 as usize], value);
             }
+            Inst::SharedCopy { dst, src } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.shared_copy_str_id, builder.func);
+                let call = builder.ins().call(callee, &[src]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
             Inst::FromRaw { dst, src, ty } => {
                 let src = builder.use_var(variables[src.0 as usize]);
                 let value = match ty {
@@ -2221,6 +2235,36 @@ fn compile_function(
                     .declare_func_in_func(compiled.println_str_id, builder.func);
                 builder.ins().call(print, &[value]);
             }
+            Inst::PrintValue { reg, ty } => {
+                let value = builder.use_var(variables[reg.0 as usize]);
+                let id = match ty {
+                    Type::Int => compiled.int_to_str_id,
+                    Type::Float => compiled.float_to_str_id,
+                    Type::Bool => compiled.bool_to_str_id,
+                    Type::Str => compiled.str_len_id,
+                    Type::Char => compiled.char_to_str_id,
+                    Type::Bytes => compiled.bytes_display_id,
+                    _ => unreachable!("print type"),
+                };
+                let value = if *ty == Type::Str {
+                    value
+                } else {
+                    let value = if *ty == Type::Bool {
+                        builder.ins().uextend(cl::I64, value)
+                    } else {
+                        value
+                    };
+                    let callee = compiled.module.declare_func_in_func(id, builder.func);
+                    let call = builder.ins().call(callee, &[value]);
+                    builder.inst_results(call)[0]
+                };
+                let len = builder.ins().load(cl::I64, MemFlags::new(), value, 0);
+                let ptr = builder.ins().iadd_imm(value, 8);
+                let print = compiled
+                    .module
+                    .declare_func_in_func(compiled.print_id, builder.func);
+                builder.ins().call(print, &[ptr, len]);
+            }
             Inst::Panic(reg) => {
                 let value = builder.use_var(variables[reg.0 as usize]);
                 let panic = compiled
@@ -2470,6 +2514,7 @@ struct StubLayout {
     chan_new: usize,
     chan_send: usize,
     chan_recv: usize,
+    shared_copy_str: usize,
     list_get_safe: usize,
 }
 
@@ -2711,6 +2756,7 @@ fn link_object(
         ("pl_chan_new", Some(stubs.chan_new)),
         ("pl_chan_send", Some(stubs.chan_send)),
         ("pl_chan_recv", Some(stubs.chan_recv)),
+        ("pl_shared_copy_str", Some(stubs.shared_copy_str)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -3831,7 +3877,7 @@ mod tests {
         let output = run_elf(&elf);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "5.000000\n3.250000\ntrue\n1.500000\n2.500000\n3.500000\n4.250000\ninterp = 2.500000/5.000000\n"
+            "5\n3.25\ntrue\n1.5\n2.5\n3.5\n4.25\ninterp = 2.5/5\n"
         );
         assert_eq!(output.status.code(), Some(0));
     }
@@ -3873,7 +3919,7 @@ mod tests {
         let _ = std::fs::remove_file(path);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "3.000000\n3.250000\nx = 1.250000\n"
+            "3\n3.25\nx = 1.25\n"
         );
         assert_eq!(output.status.code(), Some(0));
     }
@@ -4566,7 +4612,7 @@ mod tests {
         let elapsed = started.elapsed();
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "21\nhello\n2.500000\ntrue\n10\ndone\n"
+            "21\nhello\n2.5\ntrue\n10\ndone\n"
         );
         assert_eq!(output.status.code(), Some(0));
         assert!(
@@ -4615,7 +4661,7 @@ mod tests {
             let _ = std::fs::remove_file(path);
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout),
-                "21\nhello\n2.500000\ntrue\n10\ndone\n"
+                "21\nhello\n2.5\ntrue\n10\ndone\n"
             );
             assert_eq!(output.status.code(), Some(0));
         }
@@ -4747,7 +4793,7 @@ mod tests {
                  \x20 for c in chars(&\"é\") { println(c) }\n\
                  \x20 println(join([\"a\", \"b\"], \"-\"))\n\
                  }",
-                "1\n3\n3\n2\n1\n1\n2\n2\n3\n1\n2\n3\n2\n3\n4\n6\n4.000000\ntrue\ntrue\n2\n3.000000\n42\ntrue\n3\n2.500000\n7\n2.500000\nInt\né\na-b\n",
+                "1\n3\n3\n2\n1\n1\n2\n2\n3\n1\n2\n3\n2\n3\n4\n6\n4\ntrue\ntrue\n2\n3\n42\ntrue\n3\n2.5\n7\n2.5\nInt\né\na-b\n",
             ),
             (
                 "fn main() {\n\
@@ -5001,7 +5047,7 @@ mod tests {
              \x20 let worker = spawn { send(ch, 41); send(ch, 1); 0 }\n\
              \x20 println(recv(ch) + recv(ch) + await worker)\n\
              }";
-        let expected = "2\nb\nc\n2.000000\n42\n";
+        let expected = "2\nb\nc\n2\n42\n";
         let elf = compile_src(source);
         let output = run_elf(&elf);
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
@@ -5076,6 +5122,185 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_print_recursive_generics_and_chan_inference() {
+        let source = "type Lst[T] = Nil | Cons(T, Lst[T])\n\
+             fn sum(l: Lst[Int]) -> Int {\n\
+             \x20 match l { Nil => 0, Cons(x, xs) => x + sum(xs) }\n\
+             }\n\
+             fn main() {\n\
+             \x20 print(\"v=\")\n\
+             \x20 print(sum(Cons(1, Cons(2, Nil))))\n\
+             \x20 print(\"\\n\")\n\
+             \x20 let ch = chan()\n\
+             \x20 let t = spawn { send(ch, 7); 0 }\n\
+             \x20 print(recv(ch) + await t)\n\
+             \x20 print(\"\\n\")\n\
+             \x20 println(2.5)\n\
+             }";
+        let expected = "v=3\n7\n2.5\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_small_parity_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_list_patterns_without_out_of_bounds_deref() {
+        let source = "type Token = Star | Num(Int)\n\
+             fn first(tokens: [Token]) -> Int {\n\
+             \x20 match tokens { [Star, ..rest] => 1, _ => 0 }\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(first([]))\n\
+             \x20 println(first([Num(1)]))\n\
+             \x20 println(first([Star]))\n\
+             }";
+        let expected = "0\n0\n1\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_list_pattern_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_shared_strings_across_fork() {
+        let source = "fn main() {\n\
+             \x20 let m: Mutex[Str] = mutex(\"a\")\n\
+             \x20 let t = spawn { sleep(100); println(mutex_get(m)); 0 }\n\
+             \x20 let s = \"par\" + \"ent\"\n\
+             \x20 mutex_set(m, s)\n\
+             \x20 await t\n\
+             \x20 let ch: Chan[Str] = chan()\n\
+             \x20 let u = spawn { sleep(100); println(recv(ch)); 0 }\n\
+             \x20 let x = \"he\" + \"llo\"\n\
+             \x20 send(ch, x)\n\
+             \x20 await u\n\
+             }";
+        let expected = "parent\nhello\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_shared_str_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_linear_record_alias() {
+        let source = "linear type Ticket = %{ id: u64 }\n\
+             fn consume(ticket: Ticket) -> u64 {\n\
+             \x20 match ticket { %{id} => id }\n\
+             }\n\
+             fn main() {\n\
+             \x20 let ticket: Ticket = %{id: 7u64}\n\
+             \x20 println(consume(ticket))\n\
+             }";
+        let expected = "7\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_linear_record_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
     fn runs_native_tcp() {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::process::Stdio;
@@ -5108,6 +5333,7 @@ mod tests {
              \x20 let listener = tcp_listen(\"127.0.0.1:0\")\n\
              \x20 println(tcp_local_addr(listener))\n\
              \x20 let stream = tcp_accept(listener)\n\
+             \x20 println(type_of(stream))\n\
              \x20 let line = tcp_read_line(stream)\n\
              \x20 println(line)\n\
              \x20 tcp_write(stream, \"pong\\n\")\n\

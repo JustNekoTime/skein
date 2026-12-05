@@ -33,6 +33,15 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **15:10–15:32 — native polish.** `print`; вывод `T` для `chan()` из
+  `send`/`recv`; рекурсивные generic ADT через placeholder-layout;
+  record-алиасы (`linear type Ticket = %{...}`); совместимость
+  `[T]`/`NestedList`; безопасные list-паттерны; общий main-heap в
+  mmap-арене (значения родителя видны детям) и копирование Str/Bytes в
+  shared-арену; Float-вывод без хвостовых нулей; `type_of` для TCP.
+  Зачем: закрыть мелкие расхождения. Дало: native `calculator.pl`,
+  `linear_record.pl`, `linear_loop.pl`; тесты print/recursive generics/
+  chan inference/list patterns/shared strings.
 - **15:05–15:10 — native TCP, shared primitives, type_of.** TCP на raw
   syscalls (listen/accept/read/read_line/write/local_addr/close/nonblocking/
   accept_opt/read_opt) на x86-64/ARM64; `Chan`/`Shared`/`Mutex`/`RwLock`
@@ -158,7 +167,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–15:10 — проверка.** 266 тестов, clippy чист, все примеры,
+- **23:35–15:32 — проверка.** 270 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

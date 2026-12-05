@@ -87,6 +87,19 @@ _start:
     b.lt .arena_fail_a
     str x0, [x9]
     str xzr, [x0]
+    mov x10, x0
+    movz x11, #0x80, lsl #16
+.arena_main_retry_a:
+    ldaxr x12, [x10]
+    add x13, x12, x11
+    stlxr w14, x13, [x10]
+    cbnz w14, .arena_main_retry_a
+    add x13, x10, #8
+    add x13, x13, x12
+    movz x14, #0x0100, lsl #16
+    str x13, [x14]
+    add x13, x13, x11
+    str x13, [x14, #8]
     b .arena_ready_a
 .arena_fail_a:
     str xzr, [x9]
@@ -919,11 +932,28 @@ pl_float_to_str:
     strb w14, [x4], #1
     mov x5, #6
 .floatstr_frac_copy:
-    cbz x5, .floatstr_alloc
+    cbz x5, .floatstr_trim
     ldrb w14, [x11], #1
     strb w14, [x4], #1
     sub x5, x5, #1
     b .floatstr_frac_copy
+.floatstr_trim:
+    mov x2, sp
+    sub x2, x4, x2
+    cmp x2, #1
+    b.le .floatstr_alloc
+    ldrb w14, [x4, #-1]
+    cmp w14, #48
+    b.ne .floatstr_trim_dot
+    sub x4, x4, #1
+    sub x2, x2, #1
+    b .floatstr_trim
+.floatstr_trim_dot:
+    ldrb w14, [x4, #-1]
+    cmp w14, #46
+    b.ne .floatstr_alloc
+    sub x4, x4, #1
+    sub x2, x2, #1
 .floatstr_alloc:
     mov x2, sp
     sub x2, x4, x2
@@ -4684,3 +4714,34 @@ pl_chan_recv:
     mov x0, #1
     mov x8, #93
     svc #0
+
+# pl_shared_copy_str(Str*) -> Str* в shared-арене.
+.balign 4
+.global pl_shared_copy_str
+pl_shared_copy_str:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x0, x1, [sp, #-16]!
+    ldr x1, [x0]
+    str x1, [sp, #-16]!
+    add x0, x1, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    bl .Larena_alloc_a
+    mov x10, x0
+    ldr x1, [sp], #16
+    str x1, [x10]
+    add x9, x10, #8
+    ldr x0, [sp], #16
+    add x0, x0, #8
+    mov x2, x1
+.shared_scopy:
+    cbz x2, .shared_scopy_done
+    ldrb w3, [x0], #1
+    strb w3, [x9], #1
+    sub x2, x2, #1
+    b .shared_scopy
+.shared_scopy_done:
+    mov x0, x10
+    ldp x29, x30, [sp], #16
+    ret

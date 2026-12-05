@@ -488,6 +488,10 @@ pub enum Inst {
         src: Reg,
         ty: ElemType,
     },
+    SharedCopy {
+        dst: Reg,
+        src: Reg,
+    },
     ReadU32Le {
         dst: Reg,
         src: Reg,
@@ -617,6 +621,11 @@ pub enum Inst {
     PrintBytes(Reg),
     /// Напечатать Str-значение и перевод строки.
     PrintStrValue(Reg),
+    /// Напечатать значение без перевода строки.
+    PrintValue {
+        reg: Reg,
+        ty: Type,
+    },
     /// Напечатать Char и перевод строки.
     PrintChar(Reg),
     /// Паника: сообщение Str и завершение процесса.
@@ -687,6 +696,7 @@ struct Layouts {
     builtin_adts: HashMap<(String, Vec<ElemType>), AdtId>,
     list_elems: Vec<ElemType>,
     generic_adts: HashMap<String, pl_ast::TypeDecl>,
+    record_aliases: HashMap<String, TypeExpr>,
     generic_constructors: HashMap<String, GenericConstructor>,
     constructors: HashMap<String, ConstructorInfo>,
 }
@@ -808,6 +818,13 @@ impl Layouts {
         if let Some(id) = self.builtin_adts.get(&(name.to_string(), elems.clone())) {
             return Ok(Type::Adt(*id));
         }
+        let id = AdtId(self.adts.len() as u32);
+        self.adts.push(AdtLayout {
+            name: name.to_string(),
+            variants: Vec::new(),
+            max_fields: 0,
+        });
+        self.builtin_adts.insert((name.to_string(), elems), id);
         let subst: HashMap<String, Type> = decl
             .params
             .iter()
@@ -844,13 +861,11 @@ impl Layouts {
             .map(|variant| variant.fields.len() as u32)
             .max()
             .unwrap_or(0);
-        let id = AdtId(self.adts.len() as u32);
-        self.adts.push(AdtLayout {
+        self.adts[id.0 as usize] = AdtLayout {
             name: name.to_string(),
             variants: lowered,
             max_fields,
-        });
-        self.builtin_adts.insert((name.to_string(), elems), id);
+        };
         Ok(Type::Adt(id))
     }
 
@@ -860,6 +875,23 @@ impl Layouts {
         }
         let id = self.list_elems.len() as u32;
         self.list_elems.push(elem);
+        id
+    }
+
+    fn intern_tcp_adt(&mut self, name: &str) -> AdtId {
+        if let Some(id) = self.builtin_adts.get(&(name.to_string(), Vec::new())) {
+            return *id;
+        }
+        let id = AdtId(self.adts.len() as u32);
+        self.adts.push(AdtLayout {
+            name: name.to_string(),
+            variants: vec![AdtVariant {
+                name: name.to_string(),
+                fields: vec![ElemType::Int],
+            }],
+            max_fields: 1,
+        });
+        self.builtin_adts.insert((name.to_string(), Vec::new()), id);
         id
     }
 
@@ -1026,6 +1058,7 @@ fn lower_function(
         loops: Vec::new(),
         next_label: 0,
         task_types: HashMap::new(),
+        pending_chans: HashMap::new(),
     };
 
     for (param, ty) in decl.params.iter().zip(signature.params.iter()) {
@@ -1100,6 +1133,12 @@ fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerErr
             layouts
                 .generic_adts
                 .insert(decl.name.name.clone(), decl.clone());
+            continue;
+        }
+        if let TypeExpr::Record { open: false, .. } = &decl.value {
+            layouts
+                .record_aliases
+                .insert(decl.name.name.clone(), decl.value.clone());
             continue;
         }
         let is_adt = matches!(decl.value, TypeExpr::Sum { .. } | TypeExpr::Named { .. });
@@ -1236,7 +1275,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
                 return Ok(Type::Adt(layouts.intern_file_adt()));
             }
             if matches!(name.name.as_str(), "TcpListener" | "TcpStream") && args.is_empty() {
-                return Ok(Type::Int);
+                return Ok(Type::Adt(layouts.intern_tcp_adt(&name.name)));
             }
             if name.name == "Option" && args.len() == 1 {
                 let inner = type_from_expr(&args[0], layouts)?;
@@ -1260,6 +1299,15 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
                 return Ok(Type::Adt(
                     layouts.intern_builtin_adt("Result", vec![ok, err]),
                 ));
+            }
+            if let Some(alias) = layouts.record_aliases.get(&name.name).cloned() {
+                if !args.is_empty() {
+                    return Err(LowerError::new(
+                        "generic record alias в native не поддерживается",
+                        *span,
+                    ));
+                }
+                return type_from_expr(&alias, layouts);
             }
             if layouts.generic_adts.contains_key(&name.name) {
                 let mut resolved = Vec::new();
@@ -1517,6 +1565,7 @@ struct FunctionLowerer<'a> {
     loops: Vec<(Label, Label)>,
     next_label: u32,
     task_types: HashMap<Reg, Type>,
+    pending_chans: HashMap<Reg, Option<ElemType>>,
 }
 
 impl<'a> FunctionLowerer<'a> {
@@ -1889,7 +1938,7 @@ impl<'a> FunctionLowerer<'a> {
                 scrutinee,
                 arms,
                 span,
-            } => self.lower_match(scrutinee, arms, *span),
+            } => self.lower_match(scrutinee, arms, *span, None),
             Expr::Unary { op, expr, span } => {
                 let value = self.lower_expr(expr)?;
                 let (op, ty) = match op {
@@ -1971,6 +2020,9 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "println" {
                     return self.lower_println(args, *span);
+                }
+                if name == "print" {
+                    return self.lower_print(args, *span);
                 }
                 if name == "assert" {
                     if args.len() != 1 {
@@ -2478,7 +2530,7 @@ impl<'a> FunctionLowerer<'a> {
                 let mut lowered = Vec::new();
                 for (arg, expected) in args.iter().zip(signature.params.iter()) {
                     let value = self.lower_expr_expected(arg, *expected)?;
-                    if value.ty != *expected {
+                    if !self.types_compatible(*expected, value.ty) {
                         return Err(LowerError::new(
                             format!(
                                 "аргумент `{name}` ожидает {}, получено {}",
@@ -2652,13 +2704,35 @@ impl<'a> FunctionLowerer<'a> {
         Value::scalar(Type::Adt(id), dst)
     }
 
+    fn types_compatible(&self, expected: Type, actual: Type) -> bool {
+        expected == actual
+            || match (expected, actual) {
+                (Type::NestedList(id), Type::List(inner))
+                | (Type::List(inner), Type::NestedList(id)) => {
+                    inner == self.layouts.list_elems[id as usize]
+                }
+                _ => false,
+            }
+    }
+
+    fn elem_matches(&self, elem: ElemType, ty: Type) -> bool {
+        match elem {
+            ElemType::List(id) => match ty {
+                Type::List(inner) => inner == self.layouts.list_elems[id as usize],
+                Type::NestedList(value) => value == id,
+                _ => false,
+            },
+            _ => ty == elem.ty(),
+        }
+    }
+
     fn value_to_raw(
         &mut self,
         value: Value,
         elem: ElemType,
         span: Span,
     ) -> Result<Reg, LowerError> {
-        if value.ty != elem.ty() {
+        if !self.elem_matches(elem, value.ty) {
             return Err(LowerError::new(
                 format!(
                     "ожидался элемент {}, получено {}",
@@ -2674,6 +2748,34 @@ impl<'a> FunctionLowerer<'a> {
         let dst = self.alloc_reg(Type::Int);
         self.emit(Inst::ToRaw { dst, src, ty: elem });
         Ok(dst)
+    }
+
+    fn value_to_shared_raw(
+        &mut self,
+        value: Value,
+        elem: ElemType,
+        span: Span,
+    ) -> Result<Reg, LowerError> {
+        if matches!(elem, ElemType::Str | ElemType::Bytes) {
+            if !self.elem_matches(elem, value.ty) {
+                return Err(LowerError::new(
+                    format!(
+                        "ожидался элемент {}, получено {}",
+                        elem.ty().name(),
+                        value.ty.name()
+                    ),
+                    span,
+                ));
+            }
+            let Some(src) = value.reg else {
+                return Err(LowerError::new("значение без регистра", span));
+            };
+            let dst = self.alloc_reg(Type::Int);
+            self.emit(Inst::SharedCopy { dst, src });
+            Ok(dst)
+        } else {
+            self.value_to_raw(value, elem, span)
+        }
     }
 
     fn raw_to_value(&mut self, raw: Reg, elem: ElemType) -> Value {
@@ -2717,7 +2819,7 @@ impl<'a> FunctionLowerer<'a> {
             };
             let id = lowerer.layouts.intern_builtin_adt(adt_name, vec![elem]);
             let raw = match value {
-                Some(value) => Some(lowerer.value_to_raw(value, elem, span)?),
+                Some(value) => Some(lowerer.value_to_shared_raw(value, elem, span)?),
                 None => None,
             };
             let dst = lowerer.alloc_reg(Type::Int);
@@ -2779,7 +2881,7 @@ impl<'a> FunctionLowerer<'a> {
                     .handle_elem(id)
                     .ok_or_else(|| LowerError::new("Mutex без типа", span))?;
                 let new_value = self.lower_expr(&args[1])?;
-                let raw = self.value_to_raw(new_value, elem, args[1].span())?;
+                let raw = self.value_to_shared_raw(new_value, elem, args[1].span())?;
                 self.emit(Inst::HandleSet {
                     handle: ptr,
                     value: raw,
@@ -2813,7 +2915,7 @@ impl<'a> FunctionLowerer<'a> {
                         args[1].span(),
                     ));
                 }
-                let raw = self.value_to_raw(updated, elem, args[1].span())?;
+                let raw = self.value_to_shared_raw(updated, elem, args[1].span())?;
                 self.emit(Inst::HandleWriteRaw {
                     handle: ptr,
                     value: raw,
@@ -2850,7 +2952,7 @@ impl<'a> FunctionLowerer<'a> {
                     .handle_elem(id)
                     .ok_or_else(|| LowerError::new("RwLock без типа", span))?;
                 let new_value = self.lower_expr(&args[1])?;
-                let raw = self.value_to_raw(new_value, elem, args[1].span())?;
+                let raw = self.value_to_shared_raw(new_value, elem, args[1].span())?;
                 self.emit(Inst::HandleSet {
                     handle: ptr,
                     value: raw,
@@ -2862,12 +2964,33 @@ impl<'a> FunctionLowerer<'a> {
             "send" => {
                 arity(2)?;
                 let value = self.lower_expr(&args[0])?;
+                if let (Type::Int, Some(reg)) = (value.ty, value.reg) {
+                    if let Some(pending) = self.pending_chans.get(&reg).copied() {
+                        let message = self.lower_expr(&args[1])?;
+                        let elem = match pending {
+                            Some(elem) => elem,
+                            None => {
+                                let elem =
+                                    elem_type_from(message.ty, args[1].span(), self.layouts)?;
+                                self.pending_chans.insert(reg, Some(elem));
+                                elem
+                            }
+                        };
+                        let raw = self.value_to_shared_raw(message, elem, args[1].span())?;
+                        self.emit(Inst::ChanSend {
+                            chan: reg,
+                            value: raw,
+                            elem,
+                        });
+                        return Ok(Some(Value::unit()));
+                    }
+                }
                 let (id, ptr) = self.handle_parts(value, "Chan", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
                     .ok_or_else(|| LowerError::new("Chan без типа", span))?;
                 let message = self.lower_expr(&args[1])?;
-                let raw = self.value_to_raw(message, elem, args[1].span())?;
+                let raw = self.value_to_shared_raw(message, elem, args[1].span())?;
                 self.emit(Inst::ChanSend {
                     chan: ptr,
                     value: raw,
@@ -2878,6 +3001,23 @@ impl<'a> FunctionLowerer<'a> {
             "recv" => {
                 arity(1)?;
                 let value = self.lower_expr(&args[0])?;
+                if let (Type::Int, Some(reg)) = (value.ty, value.reg) {
+                    if let Some(pending) = self.pending_chans.get(&reg).copied() {
+                        let Some(elem) = pending else {
+                            return Err(LowerError::new(
+                                "recv: тип канала не выведен (нужен send или аннотация Chan[T])",
+                                span,
+                            ));
+                        };
+                        let raw = self.alloc_reg(Type::Int);
+                        self.emit(Inst::ChanRecv {
+                            dst: raw,
+                            chan: reg,
+                            elem,
+                        });
+                        return Ok(Some(self.raw_to_value(raw, elem)));
+                    }
+                }
                 let (id, ptr) = self.handle_parts(value, "Chan", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
@@ -2890,12 +3030,56 @@ impl<'a> FunctionLowerer<'a> {
                 });
                 Ok(Some(self.raw_to_value(raw, elem)))
             }
-            "chan" => Err(LowerError::new(
-                "chan в native требует аннотации типа `Chan[T]`",
-                span,
-            )),
+            "chan" => {
+                let dst = self.alloc_reg(Type::Int);
+                self.emit(Inst::HandleNew {
+                    dst,
+                    value: None,
+                    kind: 3,
+                });
+                self.pending_chans.insert(dst, None);
+                Ok(Some(Value::scalar(Type::Int, dst)))
+            }
             _ => Ok(None),
         }
+    }
+
+    fn tcp_handle(&mut self, value: Value, expected: &str, span: Span) -> Result<Reg, LowerError> {
+        let Type::Adt(id) = value.ty else {
+            return Err(LowerError::new(
+                format!("{expected} ожидает TCP-хэндл"),
+                span,
+            ));
+        };
+        if self.layouts.adts[id.0 as usize].name != expected {
+            return Err(LowerError::new(
+                format!("{expected} ожидает TCP-хэндл"),
+                span,
+            ));
+        }
+        let Some(base) = value.reg else {
+            return Err(LowerError::new("TCP-хэндл без регистра", span));
+        };
+        let ptr = self.alloc_reg(Type::Int);
+        self.emit(Inst::FieldLoad {
+            dst: ptr,
+            base,
+            offset: 8,
+            ty: ElemType::Int,
+        });
+        Ok(ptr)
+    }
+
+    fn wrap_tcp(&mut self, name: &str, fd: Reg) -> Value {
+        let id = self.layouts.intern_tcp_adt(name);
+        let dst = self.alloc_reg(Type::Adt(id));
+        self.emit(Inst::AdtMake {
+            dst,
+            adt: id,
+            variant: 0,
+            values: vec![fd],
+        });
+        Value::scalar(Type::Adt(id), dst)
     }
 
     fn lower_tcp_builtin(
@@ -2914,18 +3098,6 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(())
             }
         };
-        let handle = |lowerer: &mut Self, expr: &Expr| -> Result<Reg, LowerError> {
-            let value = lowerer.lower_expr(expr)?;
-            if value.ty != Type::Int {
-                return Err(LowerError::new(
-                    format!("{name} ожидает TCP-хэндл"),
-                    expr.span(),
-                ));
-            }
-            value
-                .reg
-                .ok_or_else(|| LowerError::new("TCP-хэндл без регистра", expr.span()))
-        };
         match name {
             "tcp_listen" => {
                 arity(1)?;
@@ -2936,34 +3108,38 @@ impl<'a> FunctionLowerer<'a> {
                 let Some(addr) = addr.reg else {
                     return Err(LowerError::new("адрес без регистра", args[0].span()));
                 };
-                let dst = self.alloc_reg(Type::Int);
-                self.emit(Inst::TcpListen { dst, addr });
-                Ok(Some(Value::scalar(Type::Int, dst)))
+                let fd = self.alloc_reg(Type::Int);
+                self.emit(Inst::TcpListen { dst: fd, addr });
+                Ok(Some(self.wrap_tcp("TcpListener", fd)))
             }
             "tcp_accept" => {
                 arity(1)?;
-                let listener = handle(self, &args[0])?;
-                let dst = self.alloc_reg(Type::Int);
-                self.emit(Inst::TcpAccept { dst, listener });
-                Ok(Some(Value::scalar(Type::Int, dst)))
+                let listener = self.lower_expr(&args[0])?;
+                let listener = self.tcp_handle(listener, "TcpListener", args[0].span())?;
+                let fd = self.alloc_reg(Type::Int);
+                self.emit(Inst::TcpAccept { dst: fd, listener });
+                Ok(Some(self.wrap_tcp("TcpStream", fd)))
             }
             "tcp_read" => {
                 arity(1)?;
-                let stream = handle(self, &args[0])?;
+                let stream = self.lower_expr(&args[0])?;
+                let stream = self.tcp_handle(stream, "TcpStream", args[0].span())?;
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::TcpRead { dst, stream });
                 Ok(Some(Value::scalar(Type::Str, dst)))
             }
             "tcp_read_line" => {
                 arity(1)?;
-                let stream = handle(self, &args[0])?;
+                let stream = self.lower_expr(&args[0])?;
+                let stream = self.tcp_handle(stream, "TcpStream", args[0].span())?;
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::TcpReadLine { dst, stream });
                 Ok(Some(Value::scalar(Type::Str, dst)))
             }
             "tcp_write" => {
                 arity(2)?;
-                let stream = handle(self, &args[0])?;
+                let stream = self.lower_expr(&args[0])?;
+                let stream = self.tcp_handle(stream, "TcpStream", args[0].span())?;
                 let data = self.lower_expr(&args[1])?;
                 if data.ty != Type::Str {
                     return Err(LowerError::new("tcp_write ожидает Str", args[1].span()));
@@ -2976,20 +3152,35 @@ impl<'a> FunctionLowerer<'a> {
             }
             "tcp_local_addr" => {
                 arity(1)?;
-                let listener = handle(self, &args[0])?;
+                let listener = self.lower_expr(&args[0])?;
+                let listener = self.tcp_handle(listener, "TcpListener", args[0].span())?;
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::TcpLocalAddr { dst, listener });
                 Ok(Some(Value::scalar(Type::Str, dst)))
             }
             "tcp_close" => {
                 arity(1)?;
-                let handle = handle(self, &args[0])?;
+                let value = self.lower_expr(&args[0])?;
+                let Type::Adt(id) = value.ty else {
+                    return Err(LowerError::new("tcp_close ожидает TCP-хэндл", span));
+                };
+                let kind = self.layouts.adts[id.0 as usize].name.clone();
+                if kind != "TcpListener" && kind != "TcpStream" {
+                    return Err(LowerError::new("tcp_close ожидает TCP-хэндл", span));
+                }
+                let handle = self.tcp_handle(value, &kind, span)?;
                 self.emit(Inst::TcpClose { handle });
                 Ok(Some(Value::unit()))
             }
             "tcp_listener_nonblocking" | "tcp_stream_nonblocking" => {
                 arity(2)?;
-                let handle = handle(self, &args[0])?;
+                let expected = if name == "tcp_listener_nonblocking" {
+                    "TcpListener"
+                } else {
+                    "TcpStream"
+                };
+                let value = self.lower_expr(&args[0])?;
+                let handle = self.tcp_handle(value, expected, args[0].span())?;
                 let flag = self.lower_expr(&args[1])?;
                 if flag.ty != Type::Bool {
                     return Err(LowerError::new(
@@ -3005,10 +3196,14 @@ impl<'a> FunctionLowerer<'a> {
             }
             "tcp_accept_opt" => {
                 arity(1)?;
-                let listener = handle(self, &args[0])?;
+                let listener = self.lower_expr(&args[0])?;
+                let listener = self.tcp_handle(listener, "TcpListener", args[0].span())?;
                 let fd = self.alloc_reg(Type::Int);
                 self.emit(Inst::TcpAcceptOpt { dst: fd, listener });
-                let elem = ElemType::Int;
+                let stream = self.wrap_tcp("TcpStream", fd);
+                let stream_reg = stream.reg.expect("stream reg");
+                let stream_id = self.layouts.intern_tcp_adt("TcpStream");
+                let elem = ElemType::Adt(stream_id);
                 let id = self.layouts.intern_builtin_adt("Option", vec![elem]);
                 let opt = self.alloc_reg(Type::Adt(id));
                 let minus_one = self.alloc_reg(Type::Int);
@@ -3036,7 +3231,7 @@ impl<'a> FunctionLowerer<'a> {
                     dst: opt,
                     adt: id,
                     variant: 1,
-                    values: vec![fd],
+                    values: vec![stream_reg],
                 });
                 self.emit(Inst::Jump(merge));
                 self.emit(Inst::Label(none_label));
@@ -3051,7 +3246,8 @@ impl<'a> FunctionLowerer<'a> {
             }
             "tcp_read_opt" => {
                 arity(1)?;
-                let stream = handle(self, &args[0])?;
+                let stream = self.lower_expr(&args[0])?;
+                let stream = self.tcp_handle(stream, "TcpStream", args[0].span())?;
                 let text = self.alloc_reg(Type::Str);
                 self.emit(Inst::TcpReadOpt { dst: text, stream });
                 let zero = self.alloc_reg(Type::Int);
@@ -3452,6 +3648,20 @@ impl<'a> FunctionLowerer<'a> {
         Ok((reg, elem))
     }
 
+    fn type_display_value(&self, value: Value) -> String {
+        if value.ty == Type::Int {
+            if let Some(reg) = value.reg {
+                if self.pending_chans.contains_key(&reg) {
+                    return "Chan".to_string();
+                }
+                if self.task_types.contains_key(&reg) {
+                    return "Task".to_string();
+                }
+            }
+        }
+        self.type_display(value.ty)
+    }
+
     fn type_display(&self, ty: Type) -> String {
         match ty {
             Type::List(_) | Type::NestedList(_) => "List".to_string(),
@@ -3463,7 +3673,8 @@ impl<'a> FunctionLowerer<'a> {
                     .map(|layout| layout.name.as_str())
                     .unwrap_or("");
                 match name {
-                    "File" | "Mutex" | "Shared" | "Chan" | "RwLock" => name.to_string(),
+                    "File" | "Mutex" | "Shared" | "Chan" | "RwLock" | "TcpListener"
+                    | "TcpStream" => name.to_string(),
                     _ => "Variant".to_string(),
                 }
             }
@@ -3679,7 +3890,7 @@ impl<'a> FunctionLowerer<'a> {
         }
         let mut regs = Vec::new();
         for (value, expected) in values.into_iter().zip(signature.params.iter()) {
-            if value.ty != *expected {
+            if !self.types_compatible(*expected, value.ty) {
                 return Err(LowerError::new(
                     format!(
                         "аргумент `{name}` ожидает {}, получено {}",
@@ -3854,7 +4065,7 @@ impl<'a> FunctionLowerer<'a> {
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::ConstStr {
                     dst,
-                    value: self.type_display(value.ty),
+                    value: self.type_display_value(value),
                 });
                 Ok(Value::scalar(Type::Str, dst))
             }
@@ -4787,7 +4998,7 @@ impl<'a> FunctionLowerer<'a> {
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::ConstStr {
                     dst,
-                    value: self.type_display(value.ty),
+                    value: self.type_display_value(value),
                 });
                 Ok(Some(Value::scalar(Type::Str, dst)))
             }
@@ -5065,6 +5276,53 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn lower_print(&mut self, args: &[Expr], span: Span) -> Result<Value, LowerError> {
+        match args {
+            [] => Ok(Value::unit()),
+            [arg] => {
+                if let Expr::Str { value, .. } = arg {
+                    if !value.contains('{') && !value.contains('}') {
+                        self.emit(Inst::PrintStr(value.clone()));
+                        return Ok(Value::unit());
+                    }
+                }
+                let value = self.lower_expr(arg)?;
+                match (value.ty, value.reg) {
+                    (Type::Unit, _) => {}
+                    (ty, Some(reg)) => {
+                        if matches!(
+                            ty,
+                            Type::Int
+                                | Type::Float
+                                | Type::Bool
+                                | Type::Str
+                                | Type::Char
+                                | Type::Bytes
+                        ) {
+                            self.emit(Inst::PrintValue { reg, ty });
+                        } else {
+                            return Err(LowerError::new(
+                                format!("print пока не умеет печатать {}", ty.name()),
+                                span,
+                            ));
+                        }
+                    }
+                    (ty, None) => {
+                        return Err(LowerError::new(
+                            format!("print: значение {} без регистра", ty.name()),
+                            span,
+                        ));
+                    }
+                }
+                Ok(Value::unit())
+            }
+            _ => Err(LowerError::new(
+                "print принимает не больше одного аргумента",
+                span,
+            )),
+        }
+    }
+
     fn lower_println(&mut self, args: &[Expr], span: Span) -> Result<Value, LowerError> {
         match args {
             [] => {
@@ -5141,13 +5399,14 @@ impl<'a> FunctionLowerer<'a> {
         let result = self.alloc_reg(expected);
         self.emit(Inst::Label(then_label));
         let then_value = self.lower_block_expected(then_block, Some(expected))?;
-        let Some(then_reg) = then_value.reg else {
+        if let Some(then_reg) = then_value.reg {
+            self.emit(Inst::Copy {
+                dst: result,
+                src: then_reg,
+            });
+        } else if !block_diverges(then_block) {
             return Err(LowerError::new("ветвь if без значения", span));
-        };
-        self.emit(Inst::Copy {
-            dst: result,
-            src: then_reg,
-        });
+        }
         self.emit(Inst::Jump(end_label));
         self.emit(Inst::Label(else_label));
         let Some(branch) = else_branch else {
@@ -5157,13 +5416,14 @@ impl<'a> FunctionLowerer<'a> {
             ));
         };
         let else_value = self.lower_expr_expected(branch, expected)?;
-        let Some(else_reg) = else_value.reg else {
+        if let Some(else_reg) = else_value.reg {
+            self.emit(Inst::Copy {
+                dst: result,
+                src: else_reg,
+            });
+        } else if !expr_diverges(branch) {
             return Err(LowerError::new("ветвь if без значения", branch.span()));
-        };
-        self.emit(Inst::Copy {
-            dst: result,
-            src: else_reg,
-        });
+        }
         self.emit(Inst::Jump(end_label));
         self.emit(Inst::Label(end_label));
         Ok(Value::scalar(expected, result))
@@ -5195,7 +5455,8 @@ impl<'a> FunctionLowerer<'a> {
 
         self.emit(Inst::Label(then_label));
         let then_value = self.lower_block(then_block)?;
-        let result = if then_value.ty == Type::Unit {
+        let then_diverges = then_value.ty == Type::Unit && block_diverges(then_block);
+        let mut result = if then_value.ty == Type::Unit {
             None
         } else {
             Some(self.alloc_reg(then_value.ty))
@@ -5209,14 +5470,27 @@ impl<'a> FunctionLowerer<'a> {
         let else_value = match else_branch {
             Some(branch) => {
                 let value = self.lower_expr(branch)?;
-                if value.ty != then_value.ty {
+                if then_diverges {
+                    if value.ty != Type::Unit {
+                        let dst = self.alloc_reg(value.ty);
+                        if let Some(src) = value.reg {
+                            self.emit(Inst::Copy { dst, src });
+                        }
+                        result = Some(dst);
+                    }
+                } else if value.ty != then_value.ty
+                    && !self.types_compatible(then_value.ty, value.ty)
+                    && !(value.ty == Type::Unit && expr_diverges(branch))
+                {
                     return Err(LowerError::new(
                         "ветви if имеют несовместимые типы",
                         branch.span(),
                     ));
                 }
-                if let (Some(dst), Some(src)) = (result, value.reg) {
-                    self.emit(Inst::Copy { dst, src });
+                if !then_diverges {
+                    if let (Some(dst), Some(src)) = (result, value.reg) {
+                        self.emit(Inst::Copy { dst, src });
+                    }
                 }
                 value
             }
@@ -5234,18 +5508,22 @@ impl<'a> FunctionLowerer<'a> {
 
         self.emit(Inst::Label(end_label));
 
-        if then_value.ty == Type::Unit {
+        let out_ty = if then_diverges {
+            else_value.ty
+        } else {
+            then_value.ty
+        };
+        if out_ty == Type::Unit {
             Ok(Value::unit())
         } else {
             let Some(reg) = result else {
                 return Err(LowerError::new("if без результата", span));
             };
-            let _ = else_value;
-            Ok(Value::scalar(then_value.ty, reg))
+            Ok(Value::scalar(out_ty, reg))
         }
     }
 
-    fn elem_type(ty: Type, span: Span) -> Result<ElemType, LowerError> {
+    fn elem_type(&mut self, ty: Type, span: Span) -> Result<ElemType, LowerError> {
         match ty {
             Type::Int => Ok(ElemType::Int),
             Type::Float => Ok(ElemType::Float),
@@ -5253,6 +5531,8 @@ impl<'a> FunctionLowerer<'a> {
             Type::Str => Ok(ElemType::Str),
             Type::Char => Ok(ElemType::Char),
             Type::Bytes => Ok(ElemType::Bytes),
+            Type::List(inner) => Ok(ElemType::List(self.layouts.intern_list_elem(inner))),
+            Type::NestedList(id) => Ok(ElemType::List(id)),
             Type::Adt(id) => Ok(ElemType::Adt(id)),
             Type::Record(id) => Ok(ElemType::Record(id)),
             other => Err(LowerError::new(
@@ -5387,7 +5667,7 @@ impl<'a> FunctionLowerer<'a> {
             .clone();
         let mut regs = Vec::new();
         for ((value, expected), arg) in values.iter().zip(variant.fields.iter()).zip(args.iter()) {
-            if value.ty != expected.ty() {
+            if !self.types_compatible(expected.ty(), value.ty) {
                 return Err(LowerError::new(
                     format!(
                         "аргумент конструктора ожидает {}, получено {}",
@@ -5437,7 +5717,7 @@ impl<'a> FunctionLowerer<'a> {
             .zip(variant_layout.fields.iter())
             .zip(args.iter())
         {
-            if value.ty != expected.ty() {
+            if !self.types_compatible(expected.ty(), value.ty) {
                 return Err(LowerError::new(
                     format!(
                         "аргумент ожидает {}, получено {}",
@@ -5481,7 +5761,7 @@ impl<'a> FunctionLowerer<'a> {
         let mut values = Vec::new();
         for (arg, expected) in args.iter().zip(info.fields.iter()) {
             let value = self.lower_expr(arg)?;
-            if value.ty != expected.ty() {
+            if !self.types_compatible(expected.ty(), value.ty) {
                 return Err(LowerError::new(
                     format!(
                         "аргумент конструктора ожидает {}, получено {}",
@@ -5835,8 +6115,12 @@ impl<'a> FunctionLowerer<'a> {
                 *span,
             )),
             Pattern::List { items, rest, span } => {
-                let Type::List(elem) = source_ty else {
-                    return Err(LowerError::new("list-паттерн ожидает список", *span));
+                let elem = match source_ty {
+                    Type::List(elem) => elem,
+                    Type::NestedList(id) => self.layouts.list_elems[id as usize],
+                    _ => {
+                        return Err(LowerError::new("list-паттерн ожидает список", *span));
+                    }
                 };
                 let len = self.alloc_reg(Type::Int);
                 self.emit(Inst::ListLen {
@@ -5859,7 +6143,27 @@ impl<'a> FunctionLowerer<'a> {
                     lhs: len,
                     rhs: expected,
                 });
-                self.combine_cond(cond, check);
+                let body_label = self.fresh_label();
+                let skip_label = self.fresh_label();
+                let merge_label = self.fresh_label();
+                let element_ok = self.alloc_reg(Type::Bool);
+                let true_reg = self.alloc_reg(Type::Bool);
+                self.emit(Inst::ConstBool {
+                    dst: true_reg,
+                    value: true,
+                });
+                let false_reg = self.alloc_reg(Type::Bool);
+                self.emit(Inst::ConstBool {
+                    dst: false_reg,
+                    value: false,
+                });
+                self.emit(Inst::BrIf {
+                    cond: check,
+                    then_label: body_label,
+                    else_label: skip_label,
+                });
+                self.emit(Inst::Label(body_label));
+                let mut body_cond = None;
                 for (index, pattern) in items.iter().enumerate() {
                     let index_reg = self.alloc_reg(Type::Int);
                     self.emit(Inst::ConstInt {
@@ -5873,7 +6177,7 @@ impl<'a> FunctionLowerer<'a> {
                         index: index_reg,
                         elem,
                     });
-                    self.lower_pattern(pattern, item, elem.ty(), cond)?;
+                    self.lower_pattern(pattern, item, elem.ty(), &mut body_cond)?;
                 }
                 if let Some(rest) = rest {
                     match rest.as_ref() {
@@ -5901,6 +6205,26 @@ impl<'a> FunctionLowerer<'a> {
                         }
                     }
                 }
+                let body_result = body_cond.unwrap_or(true_reg);
+                self.emit(Inst::Copy {
+                    dst: element_ok,
+                    src: body_result,
+                });
+                self.emit(Inst::Jump(merge_label));
+                self.emit(Inst::Label(skip_label));
+                self.emit(Inst::Copy {
+                    dst: element_ok,
+                    src: false_reg,
+                });
+                self.emit(Inst::Label(merge_label));
+                let combined = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: combined,
+                    op: BinaryOp::And,
+                    lhs: check,
+                    rhs: element_ok,
+                });
+                self.combine_cond(cond, combined);
                 Ok(())
             }
             Pattern::Tuple { items, span } => {
@@ -6012,6 +6336,7 @@ impl<'a> FunctionLowerer<'a> {
         scrutinee: &Expr,
         arms: &[MatchArm],
         span: Span,
+        expected: Option<Type>,
     ) -> Result<Value, LowerError> {
         let expanded = self.expand_or_arms(arms, span)?;
         let arms = expanded.as_slice();
@@ -6060,14 +6385,17 @@ impl<'a> FunctionLowerer<'a> {
                 });
                 self.emit(Inst::Label(ok));
             }
-            let body = self.lower_expr(&arm.body)?;
+            let body = match expected {
+                Some(expected) => self.lower_expr_expected(&arm.body, expected)?,
+                None => self.lower_expr(&arm.body)?,
+            };
             if body.ty != Type::Unit {
                 match &result {
                     None => {
                         let dst = self.alloc_reg(body.ty);
                         result = Some((body.ty, dst));
                     }
-                    Some((ty, _)) if *ty == body.ty => {}
+                    Some((ty, _)) if self.types_compatible(*ty, body.ty) => {}
                     Some((ty, _)) => {
                         return Err(LowerError::new(
                             format!(
@@ -6113,7 +6441,7 @@ impl<'a> FunctionLowerer<'a> {
         let mut lowered = Vec::new();
         for (index, item) in items.iter().enumerate() {
             let value = self.lower_expr(item)?;
-            let elem = Self::elem_type(value.ty, item.span())?;
+            let elem = self.elem_type(value.ty, item.span())?;
             let Some(reg) = value.reg else {
                 return Err(LowerError::new("элемент кортежа без регистра", span));
             };
@@ -6150,7 +6478,7 @@ impl<'a> FunctionLowerer<'a> {
         let mut lowered = Vec::new();
         for (name, expr) in fields {
             let value = self.lower_expr(expr)?;
-            let elem = Self::elem_type(value.ty, expr.span())?;
+            let elem = self.elem_type(value.ty, expr.span())?;
             let Some(reg) = value.reg else {
                 return Err(LowerError::new("поле записи без регистра", expr.span()));
             };
@@ -6222,6 +6550,10 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_expr_expected(&mut self, expr: &Expr, expected: Type) -> Result<Value, LowerError> {
+        let expected = match expected {
+            Type::NestedList(id) => Type::List(self.layouts.list_elems[id as usize]),
+            other => other,
+        };
         if let Expr::Block(block) = expr {
             return self.lower_block_expected(block, Some(expected));
         }
@@ -6385,6 +6717,14 @@ impl<'a> FunctionLowerer<'a> {
                 }
             }
         }
+        if let Expr::Match {
+            scrutinee,
+            arms,
+            span,
+        } = expr
+        {
+            return self.lower_match(scrutinee, arms, *span, Some(expected));
+        }
         if let Expr::Tuple { items, span } = expr {
             let Type::Record(id) = expected else {
                 return Err(LowerError::new("кортеж требует record-layout", *span));
@@ -6424,7 +6764,9 @@ impl<'a> FunctionLowerer<'a> {
             }
         }
         let value = self.lower_expr(expr)?;
-        if value.ty != expected && !(value.ty == Type::Unit && expr_diverges(expr)) {
+        if !self.types_compatible(expected, value.ty)
+            && !(value.ty == Type::Unit && expr_diverges(expr))
+        {
             return Err(LowerError::new(
                 format!(
                     "ожидался тип {}, получено {}",

@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs, file handles, TCP, Chan/Shared/Mutex); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs, file handles, TCP, Chan/Shared/Mutex, print, recursive generics); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — освобождение shared-арен и полировка TCP/Unicode.
+Дальше — references/generics/traits/modules/open records в native и allocator с free.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -236,7 +236,9 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 - Пайплайны типизируются row-полиморфными стек-эффектами:
   значения копятся на стеке, ступени потребляют верхние значения,
-  `..a` сохраняется. Native-бэкенд пайплайны пока не lowering'ит.
+  `..a` сохраняется. Native lowering'ит `map`/`where`/`fold`/`each`,
+  секции и `\\name`, но row-полиморфные стек-эффекты (`add`/`dup`)
+  пока только в интерпретаторе.
 - Модули (`mod`/`use`) пока не имеют настоящей видимости: имена
   сосуществуют глобально; `pub` парсится, но не ограничивает доступ.
 - NLL покрывает прямые ссылки, копии, циклы, `if`/`match` и сохранённые
@@ -369,14 +371,16 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   epoll reactor используется в blocking-вариантах.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
-- Native async fork-based: задачи не разделяют обычную память; для
-  структурированных результатов есть общая mmap-арена 64 MiB с чанками
-  по 4 MiB (не освобождаются, ~16 задач).
+- Native async fork-based: heap в общей mmap-арене, поэтому значения
+  видны между задачами; Task-метаданные — в per-process слотах. Арена
+  bump-only (чанки не освобождаются).
 - Native `solve` вычисляется статически; non-ground `not` разрешён как
   negation-as-failure.
-- Native `chan()` требует аннотации `Chan[T]`; рекурсивные generic-типы
-  не мономорфизируются; shared-арена не освобождает чанки; native TCP
-  без epoll/cancellation.
+- Native пока не lowering'ит ссылки/заимствование, generic-функции,
+  трейты, модули, открытые записи и row-полиморфные стек-эффекты;
+  `show`/`println` для списков, записей и ADT ограничены; shared-арена
+  bump-only; native TCP без общего epoll-реактора (но отменяется через
+  `cancel`).
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и
   `split_whitespace` понимают Unicode whitespace; `split("")` и
   `replace("", ...)` совпадают с Rust.

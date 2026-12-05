@@ -101,6 +101,7 @@ FIELDS = [
     ("chan_new", "pl_chan_new"),
     ("chan_send", "pl_chan_send"),
     ("chan_recv", "pl_chan_recv"),
+    ("shared_copy_str", "pl_shared_copy_str"),
     ("list_get_safe", "pl_list_get_safe"),
 ]
 
