@@ -87,6 +87,7 @@ _start:
     b.lt .arena_fail_a
     str x0, [x9]
     str xzr, [x0]
+    str xzr, [x0, #8]
     mov x10, x0
     movz x11, #0x80, lsl #16
 .arena_main_retry_a:
@@ -94,7 +95,7 @@ _start:
     add x13, x12, x11
     stlxr w14, x13, [x10]
     cbnz w14, .arena_main_retry_a
-    add x13, x10, #8
+    add x13, x10, #16
     add x13, x13, x12
     movz x14, #0x0100, lsl #16
     str x13, [x14]
@@ -3432,16 +3433,29 @@ pl_spawn_begin:
     movz x15, #0x40, lsl #16
     movz x12, #0x0400, lsl #16
     sub x12, x12, #8
-.arena_retry_a:
+    add x13, x14, #8
+.spawn_chunk_retry_a:
+    ldr x9, [x13]
+    cbz x9, .spawn_chunk_bump_a
+    ldr x10, [x9]
+    ldaxr x11, [x13]
+    cmp x11, x9
+    b.ne .spawn_chunk_retry_a
+    stlxr w12, x10, [x13]
+    cbnz w12, .spawn_chunk_retry_a
+    str x9, [sp, #32]
+    b .spawn_chunk_have_a
+.spawn_chunk_bump_a:
     ldaxr x9, [x14]
     add x10, x9, x15
     cmp x10, x12
     b.hi .spawn_err_a
     stlxr w11, x10, [x14]
-    cbnz w11, .arena_retry_a
-    add x10, x14, #8
+    cbnz w11, .spawn_chunk_bump_a
+    add x10, x14, #16
     add x9, x10, x9
     str x9, [sp, #32]
+.spawn_chunk_have_a:
     add x0, sp, #0
     mov x1, #0x80000
     mov x8, #59
@@ -3464,13 +3478,15 @@ pl_spawn_begin:
     ldr x10, [x9]
     cmp x10, #256
     b.hs .spawn_err_a
-    lsl x11, x10, #4
+    lsl x11, x10, #5
     movz x12, #0x0100, lsl #16
     movz x13, #0xc100
     add x12, x12, x13
     add x20, x12, x11
     add x10, x10, #1
     str x10, [x9]
+    ldr x11, [sp, #32]
+    str x11, [x20, #16]
     str x19, [x20]
     cbnz x19, .spawn_parent_a
     ldr x9, [sp, #32]
@@ -3651,6 +3667,60 @@ pl_task_cancel:
     ldp x19, x20, [sp], #16
     ret
 
+
+# pl_task_release(Task*): вернуть heap-чанк в free list.
+.balign 4
+.global pl_task_release
+pl_task_release:
+    ldr x9, [x0, #16]
+    cbz x9, .task_release_done_a
+    movz x8, #0x0100, lsl #16
+    movz x10, #0x80c0
+    add x8, x8, x10
+    ldr x8, [x8]
+    cbz x8, .task_release_done_a
+    add x8, x8, #8
+.task_release_retry_a:
+    ldr x10, [x8]
+    str x10, [x9]
+    ldaxr x11, [x8]
+    cmp x11, x10
+    b.ne .task_release_retry_a
+    stlxr w12, x9, [x8]
+    cbnz w12, .task_release_retry_a
+.task_release_done_a:
+    ret
+
+# pl_arena_clone_str(Str*) -> Str* в shared-арене.
+.balign 4
+.global pl_arena_clone_str
+pl_arena_clone_str:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x0, x1, [sp, #-16]!
+    ldr x1, [x0]
+    str x1, [sp, #-16]!
+    add x0, x1, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    bl .Larena_alloc_a
+    mov x10, x0
+    ldr x1, [sp], #16
+    str x1, [x10]
+    add x9, x10, #8
+    ldr x0, [sp], #16
+    add x0, x0, #8
+    mov x2, x1
+.arena_clone_loop_a:
+    cbz x2, .arena_clone_done_a
+    ldrb w3, [x0], #1
+    strb w3, [x9], #1
+    sub x2, x2, #1
+    b .arena_clone_loop_a
+.arena_clone_done_a:
+    mov x0, x10
+    ldp x29, x30, [sp], #16
+    ret
 
 # pl_list_reverse(list) -> list.
 .balign 4
@@ -4545,7 +4615,7 @@ pl_arena_alloc:
     b.ne .shared_alloc_reload_a
     stlxr w13, x11, [x9]
     cbnz w13, .shared_alloc_retry_a
-    add x0, x9, #8
+    add x0, x9, #16
     add x0, x0, x10
     ret
 .shared_alloc_reload_a:

@@ -337,6 +337,17 @@ pub enum Inst {
     TaskCancel {
         task: Reg,
     },
+    TaskRelease {
+        task: Reg,
+    },
+    AllocShared {
+        dst: Reg,
+        size: Reg,
+    },
+    ArenaStrClone {
+        dst: Reg,
+        src: Reg,
+    },
     ListReverse {
         dst: Reg,
         src: Reg,
@@ -3019,6 +3030,7 @@ impl<'a> FunctionLowerer<'a> {
                     if let Some(task) = value.reg {
                         if self.task_types.contains_key(&task) {
                             self.emit(Inst::TaskCancel { task });
+                            self.emit(Inst::TaskRelease { task });
                         }
                     }
                     return Ok(Value::unit());
@@ -3394,7 +3406,15 @@ impl<'a> FunctionLowerer<'a> {
         elem: ElemType,
         span: Span,
     ) -> Result<Reg, LowerError> {
-        if matches!(elem, ElemType::Str | ElemType::Bytes) {
+        if matches!(
+            elem,
+            ElemType::Str
+                | ElemType::Bytes
+                | ElemType::List(_)
+                | ElemType::Record(_)
+                | ElemType::Adt(_)
+                | ElemType::Ref(_)
+        ) {
             if !self.elem_matches(elem, value.ty) {
                 return Err(LowerError::new(
                     format!(
@@ -3405,12 +3425,16 @@ impl<'a> FunctionLowerer<'a> {
                     span,
                 ));
             }
-            let Some(src) = value.reg else {
-                return Err(LowerError::new("значение без регистра", span));
-            };
-            let dst = self.alloc_reg(Type::Int);
-            self.emit(Inst::SharedCopy { dst, src });
-            Ok(dst)
+            if matches!(elem, ElemType::Str | ElemType::Bytes) {
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("значение без регистра", span));
+                };
+                let dst = self.alloc_reg(Type::Int);
+                self.emit(Inst::SharedCopy { dst, src });
+                return Ok(dst);
+            }
+            let copied = self.deep_copy_to_arena(value, 0, span)?;
+            self.value_to_raw(copied, elem, span)
         } else {
             self.value_to_raw(value, elem, span)
         }
@@ -6185,10 +6209,13 @@ impl<'a> FunctionLowerer<'a> {
                     Some(self.alloc_reg(ty))
                 };
                 self.emit(Inst::Await { dst, task: reg, ty });
-                return Ok(match dst {
+                let value = match dst {
                     Some(reg) => Value::scalar(ty, reg),
                     None => Value::unit(),
-                });
+                };
+                let value = self.deep_copy_to_arena(value, 0, expr.span())?;
+                self.emit(Inst::TaskRelease { task: reg });
+                return Ok(value);
             }
         }
         Ok(value)
@@ -6357,6 +6384,268 @@ impl<'a> FunctionLowerer<'a> {
                 ),
                 span,
             )),
+        }
+    }
+
+    fn alloc_shared(&mut self, size: Reg) -> Reg {
+        let dst = self.alloc_reg(Type::Int);
+        self.emit(Inst::AllocShared { dst, size });
+        dst
+    }
+
+    fn const_int(&mut self, value: i64) -> Reg {
+        let dst = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt { dst, value });
+        dst
+    }
+
+    fn deep_copy_to_arena(
+        &mut self,
+        value: Value,
+        depth: usize,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if depth > 16 {
+            return Ok(value);
+        }
+        match value.ty {
+            Type::Int | Type::Float | Type::Bool | Type::Char | Type::Unit => Ok(value),
+            Type::Str | Type::Bytes => {
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("значение без регистра", span));
+                };
+                let dst = self.alloc_reg(value.ty);
+                self.emit(Inst::ArenaStrClone { dst, src });
+                Ok(Value::scalar(value.ty, dst))
+            }
+            Type::Ref(id) => {
+                let info = self.layouts.refs[id.0 as usize];
+                let Some(ptr) = value.reg else {
+                    return Err(LowerError::new("ссылка без регистра", span));
+                };
+                let inner = self.alloc_reg(info.inner);
+                self.emit(Inst::LoadRef {
+                    dst: inner,
+                    ptr,
+                    ty: info.inner,
+                });
+                let copied =
+                    self.deep_copy_to_arena(Value::scalar(info.inner, inner), depth + 1, span)?;
+                let Some(copied) = copied.reg else {
+                    return Err(LowerError::new("ссылка без значения", span));
+                };
+                let size = self.const_int(8);
+                let box_ptr = self.alloc_shared(size);
+                self.emit(Inst::FieldStore {
+                    base: box_ptr,
+                    offset: 0,
+                    value: copied,
+                    ty: ElemType::Int,
+                });
+                Ok(Value::scalar(Type::Ref(id), box_ptr))
+            }
+            Type::List(_) | Type::NestedList(_) => {
+                let elem = match value.ty {
+                    Type::List(elem) => elem,
+                    Type::NestedList(id) => self.layouts.list_elems[id as usize],
+                    _ => unreachable!(),
+                };
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("список без регистра", span));
+                };
+                let len = self.alloc_reg(Type::Int);
+                self.emit(Inst::ListLen { dst: len, src });
+                let eight = self.const_int(8);
+                let bytes = self.alloc_reg(Type::Int);
+                self.emit(Inst::Binary {
+                    dst: bytes,
+                    op: BinaryOp::Mul,
+                    lhs: len,
+                    rhs: eight,
+                });
+                let header = self.const_int(8);
+                let size = self.alloc_reg(Type::Int);
+                self.emit(Inst::Binary {
+                    dst: size,
+                    op: BinaryOp::Add,
+                    lhs: bytes,
+                    rhs: header,
+                });
+                let dst = self.alloc_shared(size);
+                self.emit(Inst::FieldStore {
+                    base: dst,
+                    offset: 0,
+                    value: len,
+                    ty: ElemType::Int,
+                });
+                let index = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: index,
+                    value: 0,
+                });
+                let one = self.const_int(1);
+                let head = self.fresh_label();
+                let body = self.fresh_label();
+                let end = self.fresh_label();
+                self.emit(Inst::Jump(head));
+                self.emit(Inst::Label(head));
+                let cond = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: cond,
+                    op: BinaryOp::Lt,
+                    lhs: index,
+                    rhs: len,
+                });
+                self.emit(Inst::BrIf {
+                    cond,
+                    then_label: body,
+                    else_label: end,
+                });
+                self.emit(Inst::Label(body));
+                let item = self.alloc_reg(elem.ty());
+                self.emit(Inst::ListIndex {
+                    dst: item,
+                    list: src,
+                    index,
+                    elem,
+                });
+                let copied =
+                    self.deep_copy_to_arena(Value::scalar(elem.ty(), item), depth + 1, span)?;
+                let Some(copied) = copied.reg else {
+                    return Err(LowerError::new("элемент без значения", span));
+                };
+                let eight = self.const_int(8);
+                let scaled = self.alloc_reg(Type::Int);
+                self.emit(Inst::Binary {
+                    dst: scaled,
+                    op: BinaryOp::Mul,
+                    lhs: index,
+                    rhs: eight,
+                });
+                let header = self.const_int(8);
+                let offset = self.alloc_reg(Type::Int);
+                self.emit(Inst::Binary {
+                    dst: offset,
+                    op: BinaryOp::Add,
+                    lhs: scaled,
+                    rhs: header,
+                });
+                let slot = self.alloc_reg(Type::Int);
+                self.emit(Inst::Binary {
+                    dst: slot,
+                    op: BinaryOp::Add,
+                    lhs: dst,
+                    rhs: offset,
+                });
+                self.emit(Inst::StoreRef {
+                    ptr: slot,
+                    value: copied,
+                    ty: elem.ty(),
+                });
+                self.emit(Inst::Binary {
+                    dst: index,
+                    op: BinaryOp::Add,
+                    lhs: index,
+                    rhs: one,
+                });
+                self.emit(Inst::Jump(head));
+                self.emit(Inst::Label(end));
+                Ok(Value::scalar(value.ty, dst))
+            }
+            Type::Record(id) => {
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("запись без регистра", span));
+                };
+                let layout = self.layouts.records[id.0 as usize].clone();
+                let size = self.const_int((layout.fields.len() as i64 * 8).max(8));
+                let dst = self.alloc_shared(size);
+                for (index, field) in layout.fields.iter().enumerate() {
+                    let field_reg = self.alloc_reg(field.ty.ty());
+                    self.emit(Inst::FieldLoad {
+                        dst: field_reg,
+                        base: src,
+                        offset: (index as u32) * 8,
+                        ty: field.ty,
+                    });
+                    let copied = self.deep_copy_to_arena(
+                        Value::scalar(field.ty.ty(), field_reg),
+                        depth + 1,
+                        span,
+                    )?;
+                    let Some(copied) = copied.reg else {
+                        return Err(LowerError::new("поле без значения", span));
+                    };
+                    self.emit(Inst::FieldStore {
+                        base: dst,
+                        offset: (index as u32) * 8,
+                        value: copied,
+                        ty: field.ty,
+                    });
+                }
+                Ok(Value::scalar(Type::Record(id), dst))
+            }
+            Type::Adt(id) => {
+                let Some(src) = value.reg else {
+                    return Err(LowerError::new("ADT без регистра", span));
+                };
+                let layout = self.layouts.adts[id.0 as usize].clone();
+                let size = self.const_int(8 + layout.max_fields as i64 * 8);
+                let dst = self.alloc_shared(size);
+                let tag = self.alloc_reg(Type::Int);
+                self.emit(Inst::AdtTag { dst: tag, src });
+                self.emit(Inst::FieldStore {
+                    base: dst,
+                    offset: 0,
+                    value: tag,
+                    ty: ElemType::Int,
+                });
+                let end = self.fresh_label();
+                for (variant_index, variant) in layout.variants.iter().enumerate() {
+                    let body = self.fresh_label();
+                    let next = self.fresh_label();
+                    let number = self.const_int(variant_index as i64);
+                    let equal = self.alloc_reg(Type::Bool);
+                    self.emit(Inst::Binary {
+                        dst: equal,
+                        op: BinaryOp::Eq,
+                        lhs: tag,
+                        rhs: number,
+                    });
+                    self.emit(Inst::BrIf {
+                        cond: equal,
+                        then_label: body,
+                        else_label: next,
+                    });
+                    self.emit(Inst::Label(body));
+                    for (index, field) in variant.fields.iter().enumerate() {
+                        let field_reg = self.alloc_reg(field.ty());
+                        self.emit(Inst::FieldLoad {
+                            dst: field_reg,
+                            base: src,
+                            offset: 8 + (index as u32) * 8,
+                            ty: *field,
+                        });
+                        let copied = self.deep_copy_to_arena(
+                            Value::scalar(field.ty(), field_reg),
+                            depth + 1,
+                            span,
+                        )?;
+                        let Some(copied) = copied.reg else {
+                            return Err(LowerError::new("поле варианта без значения", span));
+                        };
+                        self.emit(Inst::FieldStore {
+                            base: dst,
+                            offset: 8 + (index as u32) * 8,
+                            value: copied,
+                            ty: *field,
+                        });
+                    }
+                    self.emit(Inst::Jump(end));
+                    self.emit(Inst::Label(next));
+                }
+                self.emit(Inst::Label(end));
+                Ok(Value::scalar(Type::Adt(id), dst))
+            }
         }
     }
 

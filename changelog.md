@@ -33,6 +33,14 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **16:37–17:17 — shared arena free-list и deep-copy.** заголовок
+  арены `[offset, free_list]`; heap-чанки задач возвращаются в free-list
+  после await/cancel и переиспользуются; результаты задач и агрегаты для
+  Shared/Mutex/RwLock/Chan deep-copy'ятся в арену; `TaskRelease`,
+  `AllocShared`, `ArenaStrClone`, runtime `pl_task_release`/
+  `pl_arena_clone_str`. Зачем: убрать лимит ~14 задач и утечку чанков.
+  Дало: 100 последовательных spawn/await, `Chan[[Int]]`, `Mutex[[Str]]`;
+  тест chunk reuse.
 - **16:21–16:37 — native show/str агрегатов и мелкие детали.**
   `show`/`str` для списков/tuple/записей/ADT, `println` ADT, display-
   order записей, `show` для File/Task/handle-типов, ссылки в списках и
@@ -187,7 +195,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–16:37 — проверка.** 273 теста, clippy чист, все примеры,
+- **23:35–17:17 — проверка.** 274 теста, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

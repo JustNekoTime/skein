@@ -34,9 +34,10 @@
 - **UTF-8:** строки индексируются по байтам, `Char` — по code point;
   графемные кластеры и `&mut` на индекс строки запрещены намеренно.
 - **Линейность:** аффинные типы, `Task` линеен, generic `T` считается Copy.
-- **Native subset:** shared-арена bump-only; native TCP использует
-  блокирующие syscalls на задачу и не имеет общего epoll-реактора
-  (отмена через `cancel` работает).
+- **Native subset:** heap-чанки задач переиспользуются, но долгоживущие
+  arena-аллокации не освобождаются без `Drop`/`free`; native TCP
+  использует блокирующие syscalls на задачу и не имеет общего
+  epoll-реактора (отмена через `cancel` работает).
 - **TCP:** блокирующий API, без epoll/cancellation.
 - **Allocator:** bump-only 16 MiB, без free.
 - **ELF:** ELF64 little-endian, таблица секций; нет program headers/reлокаций
@@ -47,7 +48,7 @@
 
 ## M10 — прогресс
 
-M10a–f.30 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.31 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -64,10 +65,11 @@ M10a–f.30 закрыты (см. [m10-log.md](m10-log.md)):
 - native stdlib, pipelines/lambdas, Option/Result/`?`, tuples, file handles,
   nested/recursive generic ADTs/functions, traits, modules, open records,
   stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/
-  borrowing, aggregate show/str.
+  borrowing, aggregate show/str, shared-arena chunk recycling.
 
-M10f закрыт. Остаточные ограничения: bump-only арена и отсутствие общего
-epoll-реактора в native TCP.
+M10f закрыт. Остаточные ограничения: отсутствие язык-уровневого
+`Drop`/`free` для долгоживущих arena-аллокаций и общего epoll-реактора в
+native TCP.
 
 ## Итог
 

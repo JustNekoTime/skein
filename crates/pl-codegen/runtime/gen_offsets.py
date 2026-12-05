@@ -70,6 +70,7 @@ FIELDS = [
     ("task_return", "pl_task_return"),
     ("task_await", "pl_task_await"),
     ("task_cancel", "pl_task_cancel"),
+    ("task_release", "pl_task_release"),
     ("list_reverse", "pl_list_reverse"),
     ("list_take", "pl_list_take"),
     ("list_drop", "pl_list_drop"),
@@ -102,6 +103,8 @@ FIELDS = [
     ("chan_send", "pl_chan_send"),
     ("chan_recv", "pl_chan_recv"),
     ("shared_copy_str", "pl_shared_copy_str"),
+    ("arena_alloc", "pl_arena_alloc"),
+    ("arena_clone_str", "pl_arena_clone_str"),
     ("list_get_safe", "pl_list_get_safe"),
 ]
 

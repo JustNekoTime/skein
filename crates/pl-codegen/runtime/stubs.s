@@ -93,10 +93,11 @@ _start:
     js .arena_fail
     mov qword ptr [ARENA_BASE], rax
     mov qword ptr [rax], 0
+    mov qword ptr [rax+8], 0
     mov r8, rax
     mov rax, 0x800000
     lock xadd qword ptr [r8], rax
-    lea rdx, [r8+8]
+    lea rdx, [r8+16]
     add rdx, rax
     mov qword ptr [0x01000000], rdx
     add rdx, 0x800000
@@ -3208,15 +3209,26 @@ pl_spawn_begin:
     mov rdx, qword ptr [ARENA_BASE]
     test rdx, rdx
     jz .spawn_err
+.spawn_chunk_retry:
+    mov rax, [rdx+8]
+    test rax, rax
+    jz .spawn_chunk_bump
+    mov rcx, [rax]
+    lock cmpxchg [rdx+8], rcx
+    jne .spawn_chunk_retry
+    mov [rsp+32], rax
+    jmp .spawn_chunk_have
+.spawn_chunk_bump:
     mov rax, 0x400000
     lock xadd qword ptr [rdx], rax
     mov rcx, rax
     add rcx, 0x400000
     cmp rcx, 0x3fffff8
     ja .spawn_err
-    add rdx, 8
+    lea rdx, [rdx+16]
     add rdx, rax
     mov [rsp+32], rdx
+.spawn_chunk_have:
     lea rdi, [rsp]
     mov esi, 0x80000
     mov eax, 293
@@ -3232,11 +3244,13 @@ pl_spawn_begin:
     cmp rcx, TASK_MAX
     jae .spawn_err
     mov rax, rcx
-    shl rax, 4
+    shl rax, 5
     add rax, TASK_SLOTS
     inc rcx
     mov qword ptr [TASK_CUR], rcx
     mov [rsp+24], rax
+    mov rcx, [rsp+32]
+    mov [rax+16], rcx
     mov rcx, [rsp+16]
     mov [rax], rcx
     test rcx, rcx
@@ -3421,6 +3435,47 @@ pl_task_cancel:
     add rsp, 32
     ret
 
+
+# pl_task_release(Task*): вернуть heap-чанк в free list.
+.p2align 4
+.global pl_task_release
+pl_task_release:
+    mov r9, [rdi+16]
+    test r9, r9
+    jz .task_release_done
+    mov r8, qword ptr [ARENA_BASE]
+    test r8, r8
+    jz .task_release_done
+.task_release_retry:
+    mov rax, [r8+8]
+    mov [r9], rax
+    lock cmpxchg [r8+8], r9
+    jne .task_release_retry
+.task_release_done:
+    ret
+
+# pl_arena_clone_str(Str*) -> Str* в shared-арене.
+.p2align 4
+.global pl_arena_clone_str
+pl_arena_clone_str:
+    sub rsp, 32
+    mov [rsp], rdi
+    mov rax, [rdi]
+    mov [rsp+8], rax
+    add rax, 8
+    add rax, 15
+    and rax, -16
+    mov rdi, rax
+    call .Larena_alloc
+    mov rdi, rax
+    mov rcx, [rsp+8]
+    mov [rdi], rcx
+    lea rdi, [rax+8]
+    mov rsi, [rsp]
+    lea rsi, [rsi+8]
+    rep movsb
+    add rsp, 32
+    ret
 
 # pl_list_reverse(list) -> list.
 .p2align 4
@@ -4238,7 +4293,7 @@ pl_arena_alloc:
     lock cmpxchg [r8], rcx
     jne .shared_alloc_retry
     add rax, r8
-    add rax, 8
+    add rax, 16
     ret
 
 # pl_shared_new(value) -> Shared*.

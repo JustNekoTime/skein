@@ -181,6 +181,9 @@ struct CompiledModule {
     task_return_id: FuncId,
     task_await_id: FuncId,
     task_cancel_id: FuncId,
+    task_release_id: FuncId,
+    arena_alloc_id: FuncId,
+    arena_clone_str_id: FuncId,
     list_reverse_id: FuncId,
     list_take_id: FuncId,
     list_drop_id: FuncId,
@@ -504,6 +507,15 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let task_cancel_id = object_module
         .declare_function("pl_task_cancel", Linkage::Import, &println_str_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_task_cancel: {error}")))?;
+    let task_release_id = object_module
+        .declare_function("pl_task_release", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_task_release: {error}")))?;
+    let arena_alloc_id = object_module
+        .declare_function("pl_arena_alloc", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_arena_alloc: {error}")))?;
+    let arena_clone_str_id = object_module
+        .declare_function("pl_arena_clone_str", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_arena_clone_str: {error}")))?;
     let list_reverse_id = object_module
         .declare_function("pl_list_reverse", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_list_reverse: {error}")))?;
@@ -785,6 +797,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         task_return_id,
         task_await_id,
         task_cancel_id,
+        task_release_id,
+        arena_alloc_id,
+        arena_clone_str_id,
         list_reverse_id,
         list_take_id,
         list_drop_id,
@@ -1388,6 +1403,31 @@ fn compile_function(
                     .module
                     .declare_func_in_func(compiled.task_cancel_id, builder.func);
                 builder.ins().call(callee, &[task]);
+            }
+            Inst::TaskRelease { task } => {
+                let task = builder.use_var(variables[task.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.task_release_id, builder.func);
+                builder.ins().call(callee, &[task]);
+            }
+            Inst::AllocShared { dst, size } => {
+                let size = builder.use_var(variables[size.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.arena_alloc_id, builder.func);
+                let call = builder.ins().call(callee, &[size]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ArenaStrClone { dst, src } => {
+                let src = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.arena_clone_str_id, builder.func);
+                let call = builder.ins().call(callee, &[src]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::ListReverse { dst, src } => {
                 let src = builder.use_var(variables[src.0 as usize]);
@@ -2460,7 +2500,7 @@ fn emit_binary(
 const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
 const RUNTIME_BASE: u64 = 0x0100_0000;
-const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256 + 4096;
+const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256 + 8192;
 const HEAP_SIZE: u64 = 16 * 1024 * 1024;
 
 const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
@@ -2522,6 +2562,7 @@ struct StubLayout {
     task_return: usize,
     task_await: usize,
     task_cancel: usize,
+    task_release: usize,
     list_reverse: usize,
     list_take: usize,
     list_drop: usize,
@@ -2554,6 +2595,8 @@ struct StubLayout {
     chan_send: usize,
     chan_recv: usize,
     shared_copy_str: usize,
+    arena_alloc: usize,
+    arena_clone_str: usize,
     list_get_safe: usize,
 }
 
@@ -2764,6 +2807,7 @@ fn link_object(
         ("pl_task_return", Some(stubs.task_return)),
         ("pl_task_await", Some(stubs.task_await)),
         ("pl_task_cancel", Some(stubs.task_cancel)),
+        ("pl_task_release", Some(stubs.task_release)),
         ("pl_list_reverse", Some(stubs.list_reverse)),
         ("pl_list_take", Some(stubs.list_take)),
         ("pl_list_drop", Some(stubs.list_drop)),
@@ -2796,6 +2840,8 @@ fn link_object(
         ("pl_chan_send", Some(stubs.chan_send)),
         ("pl_chan_recv", Some(stubs.chan_recv)),
         ("pl_shared_copy_str", Some(stubs.shared_copy_str)),
+        ("pl_arena_alloc", Some(stubs.arena_alloc)),
+        ("pl_arena_clone_str", Some(stubs.arena_clone_str)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -5551,6 +5597,62 @@ mod tests {
             .is_ok()
         {
             exercise(&programs, Target::Aarch64);
+        }
+    }
+
+    #[test]
+    fn runs_native_task_chunk_reuse_and_shared_aggregates() {
+        let source = "fn main() {\n\
+             \x20 let ch: Chan[[Int]] = chan()\n\
+             \x20 let t = spawn { send(ch, [1, 2]); [3, 4] }\n\
+             \x20 let from_child = recv(ch)\n\
+             \x20 let result = await t\n\
+             \x20 println(len(from_child))\n\
+             \x20 println(from_child[0])\n\
+             \x20 println(result[0])\n\
+             \x20 let m: Mutex[[Str]] = mutex([\"a\"])\n\
+             \x20 let u = spawn { mutex_set(m, [\"b\", \"c\"]); 0 }\n\
+             \x20 await u\n\
+             \x20 let xs = mutex_get(m)\n\
+             \x20 println(len(xs))\n\
+             \x20 println(xs[1])\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 100 {\n\
+             \x20   let task = spawn { [i, i + 1] }\n\
+             \x20   let v = await task\n\
+             \x20   if i == 99 { println(v[1]) }\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             }";
+        let expected = "2\n1\n3\n2\nc\n100\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_chunk_reuse_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
         }
     }
 
