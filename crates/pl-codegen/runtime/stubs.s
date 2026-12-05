@@ -3636,7 +3636,7 @@ pl_str_cmp:
     xor eax, eax
     ret
 .list_str_cmp_less:
-    mov eax, -1
+    mov rax, -1
     ret
 .list_str_cmp_greater:
     mov eax, 1

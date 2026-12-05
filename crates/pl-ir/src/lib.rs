@@ -87,7 +87,7 @@ pub struct AdtLayout {
 }
 
 /// Тип значения в core IR.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,
     Float,
@@ -1002,6 +1002,49 @@ struct Signature {
     is_async: bool,
 }
 
+struct GenericInstance {
+    decl: pl_ast::FnDecl,
+    subst: HashMap<String, Type>,
+    name: String,
+    signature: Signature,
+}
+
+#[derive(Clone)]
+struct TraitInfo {
+    params: Vec<String>,
+    methods: HashMap<String, pl_ast::TraitMethodDecl>,
+}
+
+#[derive(Clone)]
+struct ImplInfo {
+    trait_name: String,
+    type_params: Vec<pl_ast::TypeParam>,
+    trait_args: Vec<TypeExpr>,
+    methods: HashMap<String, pl_ast::FnDecl>,
+}
+
+struct Monomorph {
+    functions: HashMap<String, pl_ast::FnDecl>,
+    traits: HashMap<String, TraitInfo>,
+    impls: Vec<ImplInfo>,
+    cache: HashMap<(String, Vec<Type>), String>,
+    queue: Vec<GenericInstance>,
+    next: u32,
+}
+
+impl Monomorph {
+    fn new() -> Self {
+        Self {
+            functions: HashMap::new(),
+            traits: HashMap::new(),
+            impls: Vec::new(),
+            cache: HashMap::new(),
+            queue: Vec::new(),
+            next: 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Value {
     ty: Type,
@@ -1024,15 +1067,56 @@ impl Value {
 pub fn lower(program: &Program) -> Result<Module, LowerError> {
     let mut layouts = Layouts::default();
     collect_adts(program, &mut layouts)?;
+    let mut items = Vec::new();
+    flatten_items(&program.items, &mut items);
     let mut decls = Vec::new();
-    for item in &program.items {
+    for item in &items {
         if let Item::Fn(function) = item {
             decls.push(function);
         }
     }
 
+    let mut generic = Monomorph::new();
+    for item in &items {
+        match item {
+            Item::Trait(decl) => {
+                let methods = decl
+                    .methods
+                    .iter()
+                    .map(|method| (method.name.name.clone(), method.clone()))
+                    .collect();
+                generic.traits.insert(
+                    decl.name.name.clone(),
+                    TraitInfo {
+                        params: decl.params.iter().map(|p| p.name.clone()).collect(),
+                        methods,
+                    },
+                );
+            }
+            Item::Impl(decl) => {
+                let methods = decl
+                    .methods
+                    .iter()
+                    .map(|method| (method.name.name.clone(), method.clone()))
+                    .collect();
+                generic.impls.push(ImplInfo {
+                    trait_name: decl.trait_name.name.clone(),
+                    type_params: decl.type_params.clone(),
+                    trait_args: decl.trait_args.clone(),
+                    methods,
+                });
+            }
+            _ => {}
+        }
+    }
     let mut signatures = HashMap::new();
     for function in &decls {
+        if !function.type_params.is_empty() {
+            generic
+                .functions
+                .insert(function.name.name.clone(), (*function).clone());
+            continue;
+        }
         let mut params = Vec::new();
         for param in &function.params {
             params.push(type_from_expr(&param.ty, &mut layouts)?);
@@ -1061,8 +1145,37 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
     let logic = pl_logic::LogicProgram::collect(&program.items)
         .map_err(|error| LowerError::new(error, program.span))?;
     let mut functions = Vec::new();
-    for function in decls {
-        functions.push(lower_function(function, &signatures, &mut layouts, &logic)?);
+    for function in &decls {
+        if !function.type_params.is_empty() {
+            continue;
+        }
+        let signature = signatures
+            .get(&function.name.name)
+            .cloned()
+            .expect("signature collected");
+        functions.push(lower_function(
+            function,
+            signature,
+            function.name.name.clone(),
+            HashMap::new(),
+            &signatures,
+            &mut layouts,
+            &logic,
+            &mut generic,
+        )?);
+    }
+    while let Some(instance) = generic.queue.pop() {
+        signatures.insert(instance.name.clone(), instance.signature.clone());
+        functions.push(lower_function(
+            &instance.decl,
+            instance.signature.clone(),
+            instance.name.clone(),
+            instance.subst,
+            &signatures,
+            &mut layouts,
+            &logic,
+            &mut generic,
+        )?);
     }
 
     Ok(Module {
@@ -1072,23 +1185,23 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_function(
     decl: &pl_ast::FnDecl,
+    signature: Signature,
+    name: String,
+    type_subst: HashMap<String, Type>,
     signatures: &HashMap<String, Signature>,
     layouts: &mut Layouts,
     logic: &pl_logic::LogicProgram,
+    generic: &mut Monomorph,
 ) -> Result<Function, LowerError> {
-    let signature = signatures
-        .get(&decl.name.name)
-        .cloned()
-        .expect("signature collected");
-
     let mut lowerer = FunctionLowerer {
         signatures,
         layouts,
         logic,
         function: Function {
-            name: decl.name.name.clone(),
+            name,
             params: Vec::new(),
             ret: signature.ret,
             regs: Vec::new(),
@@ -1101,6 +1214,8 @@ fn lower_function(
         pending_chans: HashMap::new(),
         box_locals: block_has_ref(&decl.body),
         boxed_regs: HashMap::new(),
+        generic,
+        type_subst,
     };
 
     for (param, ty) in decl.params.iter().zip(signature.params.iter()) {
@@ -1187,8 +1302,19 @@ fn lower_function(
     Ok(lowerer.function)
 }
 
+fn flatten_items<'a>(items: &'a [Item], out: &mut Vec<&'a Item>) {
+    for item in items {
+        match item {
+            Item::Mod(module) => flatten_items(&module.items, out),
+            _ => out.push(item),
+        }
+    }
+}
+
 fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerError> {
-    for item in &program.items {
+    let mut items = Vec::new();
+    flatten_items(&program.items, &mut items);
+    for item in &items {
         let Item::Type(decl) = item else {
             continue;
         };
@@ -1220,7 +1346,7 @@ fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerErr
         layouts.adt_by_name.insert(decl.name.name.clone(), id);
     }
 
-    for item in &program.items {
+    for item in &items {
         let Item::Type(decl) = item else {
             continue;
         };
@@ -1330,6 +1456,217 @@ fn elem_type_from(ty: Type, span: Span, layouts: &mut Layouts) -> Result<ElemTyp
             span,
         )),
     }
+}
+
+fn type_to_expr(ty: Type, layouts: &Layouts) -> TypeExpr {
+    let span = Span::default();
+    let named = |name: &str| TypeExpr::Named {
+        path: vec![pl_ast::Ident {
+            name: name.to_string(),
+            span,
+        }],
+        args: Vec::new(),
+        span,
+    };
+    match ty {
+        Type::Int => named("Int"),
+        Type::Float => named("Float"),
+        Type::Bool => named("Bool"),
+        Type::Str => named("Str"),
+        Type::Char => named("Char"),
+        Type::Bytes => named("Bytes"),
+        Type::Unit => TypeExpr::Unit { span },
+        Type::List(elem) => TypeExpr::List {
+            inner: Box::new(elem_type_to_expr(elem, layouts)),
+            span,
+        },
+        Type::NestedList(id) => TypeExpr::List {
+            inner: Box::new(elem_type_to_expr(layouts.list_elems[id as usize], layouts)),
+            span,
+        },
+        Type::Adt(id) => {
+            if let Some((key, _)) = layouts.builtin_adts.iter().find(|(_, value)| **value == id) {
+                TypeExpr::Named {
+                    path: vec![pl_ast::Ident {
+                        name: key.0.clone(),
+                        span,
+                    }],
+                    args: key
+                        .1
+                        .iter()
+                        .map(|elem| elem_type_to_expr(*elem, layouts))
+                        .collect(),
+                    span,
+                }
+            } else {
+                named(&layouts.adts[id.0 as usize].name)
+            }
+        }
+        Type::Record(id) => {
+            let layout = &layouts.records[id.0 as usize];
+            if !layout.fields.is_empty()
+                && layout
+                    .fields
+                    .iter()
+                    .all(|field| field.name.parse::<usize>().is_ok())
+            {
+                TypeExpr::Tuple {
+                    items: layout
+                        .fields
+                        .iter()
+                        .map(|field| elem_type_to_expr(field.ty, layouts))
+                        .collect(),
+                    span,
+                }
+            } else {
+                TypeExpr::Record {
+                    fields: layout
+                        .fields
+                        .iter()
+                        .map(|field| {
+                            (
+                                pl_ast::Ident {
+                                    name: field.name.clone(),
+                                    span,
+                                },
+                                elem_type_to_expr(field.ty, layouts),
+                            )
+                        })
+                        .collect(),
+                    open: false,
+                    tail: None,
+                    span,
+                }
+            }
+        }
+        Type::Ref(id) => {
+            let info = layouts.refs[id.0 as usize];
+            TypeExpr::Ref {
+                mutable: info.mutable,
+                lifetime: None,
+                inner: Box::new(type_to_expr(info.inner, layouts)),
+                span,
+            }
+        }
+    }
+}
+
+fn elem_type_to_expr(elem: ElemType, layouts: &Layouts) -> TypeExpr {
+    match elem {
+        ElemType::Int => type_to_expr(Type::Int, layouts),
+        ElemType::Float => type_to_expr(Type::Float, layouts),
+        ElemType::Bool => type_to_expr(Type::Bool, layouts),
+        ElemType::Str => type_to_expr(Type::Str, layouts),
+        ElemType::Char => type_to_expr(Type::Char, layouts),
+        ElemType::Bytes => type_to_expr(Type::Bytes, layouts),
+        ElemType::List(id) => TypeExpr::List {
+            inner: Box::new(elem_type_to_expr(layouts.list_elems[id as usize], layouts)),
+            span: Span::default(),
+        },
+        ElemType::Adt(id) => type_to_expr(Type::Adt(id), layouts),
+        ElemType::Record(id) => type_to_expr(Type::Record(id), layouts),
+    }
+}
+
+fn substitute_type_expr(
+    ty: &TypeExpr,
+    subst: &HashMap<String, Type>,
+    layouts: &Layouts,
+) -> TypeExpr {
+    match ty {
+        TypeExpr::Named { path, args, span } => {
+            if args.is_empty() && path.len() == 1 {
+                if let Some(ty) = subst.get(&path[0].name) {
+                    return type_to_expr(*ty, layouts);
+                }
+            }
+            TypeExpr::Named {
+                path: path.clone(),
+                args: args
+                    .iter()
+                    .map(|arg| substitute_type_expr(arg, subst, layouts))
+                    .collect(),
+                span: *span,
+            }
+        }
+        TypeExpr::Ref {
+            mutable,
+            lifetime,
+            inner,
+            span,
+        } => TypeExpr::Ref {
+            mutable: *mutable,
+            lifetime: lifetime.clone(),
+            inner: Box::new(substitute_type_expr(inner, subst, layouts)),
+            span: *span,
+        },
+        TypeExpr::List { inner, span } => TypeExpr::List {
+            inner: Box::new(substitute_type_expr(inner, subst, layouts)),
+            span: *span,
+        },
+        TypeExpr::Record {
+            fields,
+            open,
+            tail,
+            span,
+        } => {
+            let mut out_fields: Vec<(pl_ast::Ident, TypeExpr)> = fields
+                .iter()
+                .map(|(name, ty)| (name.clone(), substitute_type_expr(ty, subst, layouts)))
+                .collect();
+            if *open {
+                if let Some(tail) = tail {
+                    if let Some(Type::Record(rest_id)) = subst.get(&tail.name).copied() {
+                        for field in &layouts.records[rest_id.0 as usize].fields {
+                            out_fields.push((
+                                pl_ast::Ident {
+                                    name: field.name.clone(),
+                                    span: Span::default(),
+                                },
+                                type_to_expr(field.ty.ty(), layouts),
+                            ));
+                        }
+                        return TypeExpr::Record {
+                            fields: out_fields,
+                            open: false,
+                            tail: None,
+                            span: *span,
+                        };
+                    }
+                }
+            }
+            TypeExpr::Record {
+                fields: out_fields,
+                open: *open,
+                tail: tail.clone(),
+                span: *span,
+            }
+        }
+        TypeExpr::Tuple { items, span } => TypeExpr::Tuple {
+            items: items
+                .iter()
+                .map(|item| substitute_type_expr(item, subst, layouts))
+                .collect(),
+            span: *span,
+        },
+        TypeExpr::Unit { span } => TypeExpr::Unit { span: *span },
+        TypeExpr::Sum { variants, span } => TypeExpr::Sum {
+            variants: variants
+                .iter()
+                .map(|variant| substitute_type_expr(variant, subst, layouts))
+                .collect(),
+            span: *span,
+        },
+    }
+}
+
+fn type_from_expr_subst(
+    ty: &TypeExpr,
+    subst: &HashMap<String, Type>,
+    layouts: &mut Layouts,
+) -> Result<Type, LowerError> {
+    let substituted = substitute_type_expr(ty, subst, layouts);
+    type_from_expr(&substituted, layouts)
 }
 
 fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerError> {
@@ -1540,6 +1877,10 @@ fn expr_has_ref(expr: &Expr) -> bool {
     }
 }
 
+fn value_span(_value: &Value, args: &[Expr]) -> Span {
+    args.first().map(|arg| arg.span()).unwrap_or_default()
+}
+
 fn expr_diverges(expr: &Expr) -> bool {
     match expr {
         Expr::Call { callee, .. } => match callee.as_ref() {
@@ -1695,6 +2036,8 @@ struct FunctionLowerer<'a> {
     pending_chans: HashMap<Reg, Option<ElemType>>,
     box_locals: bool,
     boxed_regs: HashMap<Reg, Type>,
+    generic: &'a mut Monomorph,
+    type_subst: HashMap<String, Type>,
 }
 
 impl<'a> FunctionLowerer<'a> {
@@ -1798,7 +2141,7 @@ impl<'a> FunctionLowerer<'a> {
                 ..
             } => {
                 let expected = match ty {
-                    Some(ty) => Some(type_from_expr(ty, self.layouts)?),
+                    Some(ty) => Some(type_from_expr_subst(ty, &self.type_subst, self.layouts)?),
                     None => None,
                 };
                 let value = match expected {
@@ -2343,6 +2686,9 @@ impl<'a> FunctionLowerer<'a> {
                     self.emit(Inst::Label(ok));
                     return Ok(Value::unit());
                 }
+                if let Some(value) = self.lower_operator_builtin(&name, args, *span)? {
+                    return Ok(value);
+                }
                 if name == "starts_with" || name == "ends_with" {
                     if args.len() != 2 {
                         return Err(LowerError::new(format!("{name} ожидает две Str"), *span));
@@ -2771,6 +3117,14 @@ impl<'a> FunctionLowerer<'a> {
                 if let Some(info) = self.layouts.constructors.get(&name).cloned() {
                     return self.lower_constructor(&info, args, *span);
                 }
+                if !self.signatures.contains_key(&name) {
+                    if let Some(decl) = self.generic.functions.get(&name).cloned() {
+                        return self.lower_generic_call(&name, &decl, args, *span);
+                    }
+                    if let Some(value) = self.lower_trait_call(&name, args, *span)? {
+                        return Ok(value);
+                    }
+                }
                 let Some(signature) = self.signatures.get(&name).cloned() else {
                     return Err(LowerError::new(
                         format!("неизвестная функция `{name}`"),
@@ -2964,12 +3318,28 @@ impl<'a> FunctionLowerer<'a> {
         Value::scalar(Type::Adt(id), dst)
     }
 
+    fn elem_compatible(&self, left: ElemType, right: ElemType) -> bool {
+        left == right
+            || match (left, right) {
+                (ElemType::List(a), ElemType::List(b)) => self.elem_compatible(
+                    self.layouts.list_elems[a as usize],
+                    self.layouts.list_elems[b as usize],
+                ),
+                _ => false,
+            }
+    }
+
     fn types_compatible(&self, expected: Type, actual: Type) -> bool {
         expected == actual
             || match (expected, actual) {
+                (Type::List(a), Type::List(b)) => self.elem_compatible(a, b),
+                (Type::NestedList(a), Type::NestedList(b)) => self.elem_compatible(
+                    self.layouts.list_elems[a as usize],
+                    self.layouts.list_elems[b as usize],
+                ),
                 (Type::NestedList(id), Type::List(inner))
                 | (Type::List(inner), Type::NestedList(id)) => {
-                    inner == self.layouts.list_elems[id as usize]
+                    self.elem_compatible(self.layouts.list_elems[id as usize], inner)
                 }
                 _ => false,
             }
@@ -2978,8 +3348,13 @@ impl<'a> FunctionLowerer<'a> {
     fn elem_matches(&self, elem: ElemType, ty: Type) -> bool {
         match elem {
             ElemType::List(id) => match ty {
-                Type::List(inner) => inner == self.layouts.list_elems[id as usize],
-                Type::NestedList(value) => value == id,
+                Type::List(inner) => {
+                    self.elem_compatible(self.layouts.list_elems[id as usize], inner)
+                }
+                Type::NestedList(value) => self.elem_compatible(
+                    self.layouts.list_elems[id as usize],
+                    self.layouts.list_elems[value as usize],
+                ),
                 _ => false,
             },
             _ => ty == elem.ty(),
@@ -3047,6 +3422,111 @@ impl<'a> FunctionLowerer<'a> {
             ty: elem,
         });
         Value::scalar(ty, dst)
+    }
+
+    fn lower_operator_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Value>, LowerError> {
+        if self.signatures.contains_key(name) || self.generic.functions.contains_key(name) {
+            return Ok(None);
+        }
+        if name == "compare" {
+            if args.len() != 2 {
+                return Err(LowerError::new("compare ожидает два аргумента", span));
+            }
+            let left = self.lower_expr(&args[0])?;
+            let right = self.lower_expr(&args[1])?;
+            if left.ty == Type::Str && right.ty == Type::Str {
+                let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+                    return Err(LowerError::new("compare без регистра", span));
+                };
+                let dst = self.alloc_reg(Type::Int);
+                self.emit(Inst::StrCmp { dst, lhs, rhs });
+                return Ok(Some(Value::scalar(Type::Int, dst)));
+            }
+            if left.ty != right.ty || !matches!(left.ty, Type::Int | Type::Float | Type::Char) {
+                return Err(LowerError::new(
+                    format!(
+                        "compare не поддерживает {} и {}",
+                        left.ty.name(),
+                        right.ty.name()
+                    ),
+                    span,
+                ));
+            }
+            let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+                return Err(LowerError::new("compare без регистра", span));
+            };
+            let gt = self.alloc_reg(Type::Bool);
+            self.emit(Inst::Binary {
+                dst: gt,
+                op: BinaryOp::Gt,
+                lhs,
+                rhs,
+            });
+            let lt = self.alloc_reg(Type::Bool);
+            self.emit(Inst::Binary {
+                dst: lt,
+                op: BinaryOp::Lt,
+                lhs,
+                rhs,
+            });
+            let gt_int = self.alloc_reg(Type::Int);
+            self.emit(Inst::BoolToInt {
+                dst: gt_int,
+                src: gt,
+            });
+            let lt_int = self.alloc_reg(Type::Int);
+            self.emit(Inst::BoolToInt {
+                dst: lt_int,
+                src: lt,
+            });
+            let dst = self.alloc_reg(Type::Int);
+            self.emit(Inst::Binary {
+                dst,
+                op: BinaryOp::Sub,
+                lhs: gt_int,
+                rhs: lt_int,
+            });
+            return Ok(Some(Value::scalar(Type::Int, dst)));
+        }
+        let op = match name {
+            "add" => AstBinOp::Add,
+            "sub" => AstBinOp::Sub,
+            "mul" => AstBinOp::Mul,
+            "div" => AstBinOp::Div,
+            _ => return Ok(None),
+        };
+        if args.len() != 2 {
+            return Err(LowerError::new(
+                format!("{name} ожидает два аргумента"),
+                span,
+            ));
+        }
+        let left = self.lower_expr(&args[0])?;
+        let right = self.lower_expr(&args[1])?;
+        if left.ty == Type::Bytes || right.ty == Type::Bytes {
+            return Ok(Some(self.lower_bytes_binary(op, left, right, span)?));
+        }
+        if left.ty == Type::Str || right.ty == Type::Str {
+            return Ok(Some(self.lower_string_binary(op, left, right, span)?));
+        }
+        if matches!(left.ty, Type::List(_)) || matches!(right.ty, Type::List(_)) {
+            return Ok(Some(self.lower_list_binary(op, left, right, span)?));
+        }
+        let (op, ty) = binary_type(op, left.ty, right.ty, span)?;
+        let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+            return Err(LowerError::new(
+                format!("{name}: операнд без регистра"),
+                span,
+            ));
+        };
+        let dst = self.alloc_reg(ty);
+        self.emit(Inst::Binary { dst, op, lhs, rhs });
+        Ok(Some(Value::scalar(ty, dst)))
     }
 
     fn lower_handle_builtin(
@@ -4053,11 +4533,194 @@ impl<'a> FunctionLowerer<'a> {
         let Some((first, rest)) = stages.split_first() else {
             return Err(LowerError::new("пустой пайплайн", span));
         };
-        let mut value = self.lower_expr(first)?;
+        let mut stack = vec![self.lower_expr(first)?];
         for stage in rest {
-            value = self.lower_pipeline_stage(stage, value, span)?;
+            self.lower_stack_stage(stage, &mut stack, span)?;
         }
-        Ok(value)
+        if stack.len() != 1 {
+            return Err(LowerError::new(
+                format!("пайплайн оставляет {} значений", stack.len()),
+                span,
+            ));
+        }
+        Ok(stack.pop().expect("pipeline result"))
+    }
+
+    fn take_stack_values(
+        &mut self,
+        stack: &mut Vec<Value>,
+        count: usize,
+        span: Span,
+    ) -> Result<Vec<Value>, LowerError> {
+        if stack.len() < count {
+            return Err(LowerError::new(
+                format!(
+                    "пайплайну не хватает значений: нужно {count}, на стеке {}",
+                    stack.len()
+                ),
+                span,
+            ));
+        }
+        let start = stack.len() - count;
+        Ok(stack.split_off(start))
+    }
+
+    fn lower_stack_stage(
+        &mut self,
+        stage: &Expr,
+        stack: &mut Vec<Value>,
+        span: Span,
+    ) -> Result<(), LowerError> {
+        match stage {
+            Expr::Call { callee, args, .. } => {
+                let Some(name) = Self::call_name(callee) else {
+                    return Err(LowerError::new(
+                        "пайплайн поддерживает только прямые вызовы",
+                        span,
+                    ));
+                };
+                match name.as_str() {
+                    "each" => {
+                        let previous = stack
+                            .pop()
+                            .ok_or_else(|| LowerError::new("each без значения", span))?;
+                        stack.push(self.lower_each(previous, args, span)?);
+                    }
+                    "map" => {
+                        let previous = stack
+                            .pop()
+                            .ok_or_else(|| LowerError::new("map без значения", span))?;
+                        stack.push(self.lower_map(previous, args, span)?);
+                    }
+                    "where" | "filter" => {
+                        let previous = stack
+                            .pop()
+                            .ok_or_else(|| LowerError::new("where без значения", span))?;
+                        stack.push(self.lower_where(previous, args, span)?);
+                    }
+                    "fold" => {
+                        let previous = stack
+                            .pop()
+                            .ok_or_else(|| LowerError::new("fold без значения", span))?;
+                        stack.push(self.lower_fold(previous, args, span)?);
+                    }
+                    _ => self.lower_stack_call(&name, args, stack, span)?,
+                }
+            }
+            Expr::Ident(ident) => self.lower_stack_call(&ident.name, &[], stack, span)?,
+            Expr::Path { segments, .. } => {
+                let name = segments
+                    .last()
+                    .map(|segment| segment.name.clone())
+                    .ok_or_else(|| LowerError::new("пустой путь", span))?;
+                self.lower_stack_call(&name, &[], stack, span)?;
+            }
+            Expr::Quote { name, .. } => {
+                self.lower_stack_call(&name.name, &[], stack, span)?;
+            }
+            _ => {
+                stack.push(self.lower_expr(stage)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_stack_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        stack: &mut Vec<Value>,
+        span: Span,
+    ) -> Result<(), LowerError> {
+        if matches!(name, "add" | "sub" | "mul" | "div")
+            && !self.signatures.contains_key(name)
+            && !self.generic.functions.contains_key(name)
+        {
+            if args.len() > 2 {
+                return Err(LowerError::new(
+                    format!("{name} ожидает не больше двух аргументов"),
+                    span,
+                ));
+            }
+            let needed = 2 - args.len();
+            let mut values = self.take_stack_values(stack, needed, span)?;
+            for arg in args {
+                values.push(self.lower_expr(arg)?);
+            }
+            let result = self.lower_operator_values(name, &values, span)?;
+            stack.push(result);
+            return Ok(());
+        }
+        if let Some(signature) = self.signatures.get(name).cloned() {
+            if args.len() > signature.params.len() {
+                return Err(LowerError::new(
+                    format!("`{name}` получает слишком много аргументов"),
+                    span,
+                ));
+            }
+            let needed = signature.params.len() - args.len();
+            let mut values = self.take_stack_values(stack, needed, span)?;
+            for arg in args {
+                values.push(self.lower_expr(arg)?);
+            }
+            let result = self.lower_user_call_values(name, &signature, values, span)?;
+            stack.push(result);
+            return Ok(());
+        }
+        if args.is_empty() {
+            let previous = stack
+                .pop()
+                .ok_or_else(|| LowerError::new(format!("{name} без значения"), span))?;
+            let result = self.lower_unary_builtin_value(name, previous, span)?;
+            stack.push(result);
+            return Ok(());
+        }
+        Err(LowerError::new(
+            format!("пайплайн: {name} с аргументами пока не поддерживается"),
+            span,
+        ))
+    }
+
+    fn lower_operator_values(
+        &mut self,
+        name: &str,
+        values: &[Value],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        if values.len() != 2 {
+            return Err(LowerError::new(
+                format!("{name} ожидает два значения"),
+                span,
+            ));
+        }
+        let left = values[0];
+        let right = values[1];
+        let op = match name {
+            "add" => AstBinOp::Add,
+            "sub" => AstBinOp::Sub,
+            "mul" => AstBinOp::Mul,
+            "div" => AstBinOp::Div,
+            _ => return Err(LowerError::new(format!("{name} не оператор"), span)),
+        };
+        if left.ty == Type::Bytes || right.ty == Type::Bytes {
+            return self.lower_bytes_binary(op, left, right, span);
+        }
+        if left.ty == Type::Str || right.ty == Type::Str {
+            return self.lower_string_binary(op, left, right, span);
+        }
+        if matches!(left.ty, Type::List(_)) || matches!(right.ty, Type::List(_)) {
+            return self.lower_list_binary(op, left, right, span);
+        }
+        let (op, ty) = binary_type(op, left.ty, right.ty, span)?;
+        let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+            return Err(LowerError::new(
+                format!("{name}: операнд без регистра"),
+                span,
+            ));
+        };
+        let dst = self.alloc_reg(ty);
+        self.emit(Inst::Binary { dst, op, lhs, rhs });
+        Ok(Value::scalar(ty, dst))
     }
 
     fn call_name(callee: &Expr) -> Option<String> {
@@ -4068,67 +4731,257 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
-    fn lower_pipeline_stage(
-        &mut self,
-        stage: &Expr,
-        previous: Value,
-        span: Span,
-    ) -> Result<Value, LowerError> {
-        match stage {
-            Expr::Call { callee, args, .. } => {
-                let Some(name) = Self::call_name(callee) else {
-                    return Err(LowerError::new(
-                        "пайплайн поддерживает только прямые вызовы",
-                        span,
-                    ));
-                };
-                match name.as_str() {
-                    "each" => self.lower_each(previous, args, span),
-                    "map" => self.lower_map(previous, args, span),
-                    "where" | "filter" => self.lower_where(previous, args, span),
-                    "fold" => self.lower_fold(previous, args, span),
-                    _ => self.lower_named_pipeline_call(&name, previous, args, span),
-                }
-            }
-            Expr::Ident(ident) => self.lower_named_pipeline_call(&ident.name, previous, &[], span),
-            Expr::Path { segments, .. } => {
-                let name = segments
-                    .last()
-                    .map(|s| s.name.clone())
-                    .ok_or_else(|| LowerError::new("пустой путь", span))?;
-                self.lower_named_pipeline_call(&name, previous, &[], span)
-            }
-            Expr::Quote { name, .. } => {
-                self.lower_named_pipeline_call(&name.name, previous, &[], span)
-            }
-            _ => Err(LowerError::new(
-                "стадия пайплайна должна быть вызовом или именем",
-                span,
-            )),
-        }
-    }
-
-    fn lower_named_pipeline_call(
+    fn lower_trait_call(
         &mut self,
         name: &str,
-        previous: Value,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Value>, LowerError> {
+        let candidates: Vec<(String, TraitInfo)> = self
+            .generic
+            .traits
+            .iter()
+            .filter(|(_, info)| info.methods.contains_key(name))
+            .map(|(trait_name, info)| (trait_name.clone(), info.clone()))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.lower_expr(arg)?);
+        }
+        for (trait_name, trait_info) in candidates {
+            let impls = self.generic.impls.clone();
+            for imp in impls {
+                if imp.trait_name != trait_name || imp.trait_args.len() != trait_info.params.len() {
+                    continue;
+                }
+                let impl_params: Vec<String> = imp
+                    .type_params
+                    .iter()
+                    .map(|param| param.name.name.clone())
+                    .collect();
+                let mut impl_subst = HashMap::new();
+                let mut inferred = true;
+                for (trait_arg, value) in imp.trait_args.iter().zip(values.iter()) {
+                    if self
+                        .infer_generic_param(
+                            trait_arg,
+                            value.ty,
+                            &impl_params,
+                            &mut impl_subst,
+                            span,
+                        )
+                        .is_err()
+                    {
+                        inferred = false;
+                        break;
+                    }
+                }
+                if !inferred
+                    || !impl_params
+                        .iter()
+                        .all(|param| impl_subst.contains_key(param))
+                {
+                    continue;
+                }
+                let mut trait_subst = HashMap::new();
+                let mut trait_arg_types = Vec::new();
+                let mut resolved = true;
+                for (param, trait_arg) in trait_info.params.iter().zip(imp.trait_args.iter()) {
+                    match type_from_expr_subst(trait_arg, &impl_subst, self.layouts) {
+                        Ok(ty) => {
+                            trait_arg_types.push(ty);
+                            trait_subst.insert(param.clone(), ty);
+                        }
+                        Err(_) => {
+                            resolved = false;
+                            break;
+                        }
+                    }
+                }
+                if !resolved {
+                    continue;
+                }
+                let (method, method_subst) = if let Some(method) = imp.methods.get(name) {
+                    (method.clone(), impl_subst.clone())
+                } else if let Some(trait_method) = trait_info.methods.get(name) {
+                    let Some(body) = trait_method.body.clone() else {
+                        continue;
+                    };
+                    (
+                        pl_ast::FnDecl {
+                            is_pub: false,
+                            is_async: false,
+                            name: trait_method.name.clone(),
+                            lifetimes: Vec::new(),
+                            type_params: Vec::new(),
+                            params: trait_method.params.clone(),
+                            ret: trait_method.ret.clone(),
+                            body,
+                            span: trait_method.span,
+                        },
+                        trait_subst,
+                    )
+                } else {
+                    continue;
+                };
+                let mut concrete_params = Vec::new();
+                let mut method_ok = true;
+                for param in &method.params {
+                    match type_from_expr_subst(&param.ty, &method_subst, self.layouts) {
+                        Ok(ty) => concrete_params.push(ty),
+                        Err(_) => {
+                            method_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !method_ok || concrete_params.len() != values.len() {
+                    continue;
+                }
+                let ret = match &method.ret {
+                    Some(ty) => match type_from_expr_subst(ty, &method_subst, self.layouts) {
+                        Ok(ty) => ty,
+                        Err(_) => continue,
+                    },
+                    None => Type::Unit,
+                };
+                if values
+                    .iter()
+                    .zip(concrete_params.iter())
+                    .any(|(value, expected)| !self.types_compatible(*expected, value.ty))
+                {
+                    continue;
+                }
+                let key = (
+                    format!("trait:{trait_name}::{name}"),
+                    trait_arg_types.clone(),
+                );
+                let specialized = if let Some(existing) = self.generic.cache.get(&key).cloned() {
+                    existing
+                } else {
+                    let specialized = format!("{name}__t{}", self.generic.next);
+                    self.generic.next += 1;
+                    self.generic.cache.insert(key, specialized.clone());
+                    let signature = Signature {
+                        params: concrete_params.clone(),
+                        ret,
+                        is_async: false,
+                    };
+                    self.generic.queue.push(GenericInstance {
+                        decl: method,
+                        subst: method_subst.clone(),
+                        name: specialized.clone(),
+                        signature,
+                    });
+                    specialized
+                };
+                let signature = Signature {
+                    params: concrete_params,
+                    ret,
+                    is_async: false,
+                };
+                return self
+                    .lower_user_call_values(&specialized, &signature, values, span)
+                    .map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    fn lower_generic_call(
+        &mut self,
+        name: &str,
+        decl: &pl_ast::FnDecl,
         args: &[Expr],
         span: Span,
     ) -> Result<Value, LowerError> {
-        if let Some(signature) = self.signatures.get(name).cloned() {
-            let mut values = vec![previous];
-            for arg in args {
-                values.push(self.lower_expr(arg)?);
-            }
-            return self.lower_user_call_values(name, &signature, values, span);
-        }
-        if !args.is_empty() {
+        if args.len() != decl.params.len() {
             return Err(LowerError::new(
-                format!("пайплайн: {name} с аргументами пока не поддерживается"),
+                format!(
+                    "`{name}` ожидает {} аргументов, получено {}",
+                    decl.params.len(),
+                    args.len()
+                ),
                 span,
             ));
         }
-        self.lower_unary_builtin_value(name, previous, span)
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.lower_expr(arg)?);
+        }
+        let params: Vec<String> = decl
+            .type_params
+            .iter()
+            .map(|param| param.name.name.clone())
+            .collect();
+        let mut subst = HashMap::new();
+        for (param, value) in decl.params.iter().zip(values.iter()) {
+            self.infer_generic_param(
+                &param.ty,
+                value.ty,
+                &params,
+                &mut subst,
+                value_span(value, args),
+            )?;
+        }
+        let mut concrete_params = Vec::new();
+        for param in &decl.params {
+            concrete_params.push(type_from_expr_subst(&param.ty, &subst, self.layouts)?);
+        }
+        for param in &params {
+            if !subst.contains_key(param) {
+                return Err(LowerError::new(
+                    format!("не удалось вывести type-аргумент `{param}` для `{name}`"),
+                    span,
+                ));
+            }
+        }
+        let ret = match &decl.ret {
+            Some(ty) => type_from_expr_subst(ty, &subst, self.layouts)?,
+            None => Type::Unit,
+        };
+        for ((value, expected), arg) in values.iter().zip(concrete_params.iter()).zip(args.iter()) {
+            if !self.types_compatible(*expected, value.ty) {
+                return Err(LowerError::new(
+                    format!(
+                        "аргумент `{name}` ожидает {}, получено {}",
+                        expected.name(),
+                        value.ty.name()
+                    ),
+                    arg.span(),
+                ));
+            }
+        }
+        let type_args: Vec<Type> = params.iter().map(|param| subst[param]).collect();
+        let key = (name.to_string(), type_args);
+        let specialized = if let Some(existing) = self.generic.cache.get(&key).cloned() {
+            existing
+        } else {
+            let specialized = format!("{name}__g{}", self.generic.next);
+            self.generic.next += 1;
+            self.generic.cache.insert(key, specialized.clone());
+            let signature = Signature {
+                params: concrete_params.clone(),
+                ret,
+                is_async: decl.is_async,
+            };
+            self.generic.queue.push(GenericInstance {
+                decl: decl.clone(),
+                subst: subst.clone(),
+                name: specialized.clone(),
+                signature,
+            });
+            specialized
+        };
+        let signature = Signature {
+            params: concrete_params,
+            ret,
+            is_async: decl.is_async,
+        };
+        self.lower_user_call_values(&specialized, &signature, values, span)
     }
 
     fn lower_user_call_values(
@@ -5539,6 +6392,120 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn print_value_no_newline(&mut self, value: Value, span: Span) -> Result<(), LowerError> {
+        match value.ty {
+            Type::Unit => Ok(()),
+            Type::Int | Type::Float | Type::Bool | Type::Str | Type::Char | Type::Bytes => {
+                let Some(reg) = value.reg else {
+                    return Err(LowerError::new("значение без регистра", span));
+                };
+                self.emit(Inst::PrintValue { reg, ty: value.ty });
+                Ok(())
+            }
+            Type::Record(id) => {
+                let Some(base) = value.reg else {
+                    return Err(LowerError::new("запись без регистра", span));
+                };
+                let layout = self.layouts.records[id.0 as usize].clone();
+                let tuple = !layout.fields.is_empty()
+                    && layout
+                        .fields
+                        .iter()
+                        .all(|field| field.name.parse::<usize>().is_ok());
+                self.emit(Inst::PrintStr(if tuple { "(".into() } else { "%{".into() }));
+                for (index, field) in layout.fields.iter().enumerate() {
+                    if index > 0 {
+                        self.emit(Inst::PrintStr(", ".into()));
+                    }
+                    if !tuple {
+                        self.emit(Inst::PrintStr(format!("{}: ", field.name)));
+                    }
+                    let field_reg = self.alloc_reg(field.ty.ty());
+                    self.emit(Inst::FieldLoad {
+                        dst: field_reg,
+                        base,
+                        offset: (index as u32) * 8,
+                        ty: field.ty,
+                    });
+                    self.print_value_no_newline(Value::scalar(field.ty.ty(), field_reg), span)?;
+                }
+                self.emit(Inst::PrintStr(if tuple { ")".into() } else { "}".into() }));
+                Ok(())
+            }
+            Type::List(_) | Type::NestedList(_) => {
+                let elem = match value.ty {
+                    Type::List(elem) => elem,
+                    Type::NestedList(id) => self.layouts.list_elems[id as usize],
+                    _ => unreachable!(),
+                };
+                let Some(list) = value.reg else {
+                    return Err(LowerError::new("список без регистра", span));
+                };
+                self.emit(Inst::PrintStr("[".into()));
+                let (len, index, one, head, body, end) = self.lower_list_loop_setup(list, elem);
+                self.emit(Inst::Label(head));
+                let cond = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: cond,
+                    op: BinaryOp::Lt,
+                    lhs: index,
+                    rhs: len,
+                });
+                self.emit(Inst::BrIf {
+                    cond,
+                    then_label: body,
+                    else_label: end,
+                });
+                self.emit(Inst::Label(body));
+                let zero = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt {
+                    dst: zero,
+                    value: 0,
+                });
+                let has_previous = self.alloc_reg(Type::Bool);
+                self.emit(Inst::Binary {
+                    dst: has_previous,
+                    op: BinaryOp::Gt,
+                    lhs: index,
+                    rhs: zero,
+                });
+                let comma_label = self.fresh_label();
+                let item_label = self.fresh_label();
+                self.emit(Inst::BrIf {
+                    cond: has_previous,
+                    then_label: comma_label,
+                    else_label: item_label,
+                });
+                self.emit(Inst::Label(comma_label));
+                self.emit(Inst::PrintStr(", ".into()));
+                self.emit(Inst::Jump(item_label));
+                self.emit(Inst::Label(item_label));
+                let item = self.alloc_reg(elem.ty());
+                self.emit(Inst::ListIndex {
+                    dst: item,
+                    list,
+                    index,
+                    elem,
+                });
+                self.print_value_no_newline(Value::scalar(elem.ty(), item), span)?;
+                self.emit(Inst::Binary {
+                    dst: index,
+                    op: BinaryOp::Add,
+                    lhs: index,
+                    rhs: one,
+                });
+                self.emit(Inst::Jump(head));
+                self.emit(Inst::Label(end));
+                self.emit(Inst::PrintStr("]".into()));
+                Ok(())
+            }
+            other => Err(LowerError::new(
+                format!("print пока не умеет печатать {}", other.name()),
+                span,
+            )),
+        }
+    }
+
     fn lower_print(&mut self, args: &[Expr], span: Span) -> Result<Value, LowerError> {
         match args {
             [] => Ok(Value::unit()),
@@ -5550,33 +6517,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                 }
                 let value = self.lower_expr(arg)?;
-                match (value.ty, value.reg) {
-                    (Type::Unit, _) => {}
-                    (ty, Some(reg)) => {
-                        if matches!(
-                            ty,
-                            Type::Int
-                                | Type::Float
-                                | Type::Bool
-                                | Type::Str
-                                | Type::Char
-                                | Type::Bytes
-                        ) {
-                            self.emit(Inst::PrintValue { reg, ty });
-                        } else {
-                            return Err(LowerError::new(
-                                format!("print пока не умеет печатать {}", ty.name()),
-                                span,
-                            ));
-                        }
-                    }
-                    (ty, None) => {
-                        return Err(LowerError::new(
-                            format!("print: значение {} без регистра", ty.name()),
-                            span,
-                        ));
-                    }
-                }
+                self.print_value_no_newline(value, span)?;
                 Ok(Value::unit())
             }
             _ => Err(LowerError::new(
@@ -5619,6 +6560,10 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     (Type::Bytes, Some(reg)) => {
                         self.emit(Inst::PrintBytes(reg));
+                    }
+                    (Type::Record(_) | Type::List(_) | Type::NestedList(_), _) => {
+                        self.print_value_no_newline(value, span)?;
+                        self.emit(Inst::PrintStr("\n".to_string()));
                     }
                     (ty, _) => {
                         return Err(LowerError::new(
@@ -5848,6 +6793,50 @@ impl<'a> FunctionLowerer<'a> {
                     _ => return Ok(()),
                 };
                 self.infer_generic_param(inner, inner_ty, params, subst, span)
+            }
+            TypeExpr::Record {
+                fields,
+                open: true,
+                tail: Some(tail),
+                ..
+            } => {
+                let Type::Record(id) = actual else {
+                    return Ok(());
+                };
+                let layout = self.layouts.records[id.0 as usize].clone();
+                for (name, field_ty) in fields {
+                    if let Some(field) = layout.fields.iter().find(|f| f.name == name.name) {
+                        self.infer_generic_param(field_ty, field.ty.ty(), params, subst, span)?;
+                    }
+                }
+                if params.iter().any(|param| param == &tail.name) {
+                    let rest: Vec<(String, ElemType)> = layout
+                        .fields
+                        .iter()
+                        .filter(|field| !fields.iter().any(|(name, _)| name.name == field.name))
+                        .map(|field| (field.name.clone(), field.ty))
+                        .collect();
+                    let rest_id = self.layouts.intern_record(rest);
+                    subst.insert(tail.name.clone(), Type::Record(rest_id));
+                }
+                Ok(())
+            }
+            TypeExpr::Ref { inner, .. } => {
+                let Type::Ref(id) = actual else {
+                    return Ok(());
+                };
+                let info = self.layouts.refs[id.0 as usize];
+                self.infer_generic_param(inner, info.inner, params, subst, span)
+            }
+            TypeExpr::Tuple { items, .. } => {
+                let Type::Record(id) = actual else {
+                    return Ok(());
+                };
+                let layout = self.layouts.records[id.0 as usize].clone();
+                for (item, field) in items.iter().zip(layout.fields.iter()) {
+                    self.infer_generic_param(item, field.ty.ty(), params, subst, span)?;
+                }
+                Ok(())
             }
             TypeExpr::Named { path, args, .. } if !args.is_empty() => {
                 let Type::Adt(id) = actual else {

@@ -5442,6 +5442,102 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_generics_traits_modules_and_rows() {
+        fn exercise(programs: &[(&str, &str)], target: Target) {
+            for (source, expected) in programs {
+                let elf = compile_src_with(source, target);
+                let output = run_elf(&elf);
+                assert_eq!(String::from_utf8_lossy(&output.stdout), *expected);
+                assert_eq!(output.status.code(), Some(0));
+            }
+        }
+
+        let programs = [
+            (
+                "fn identity[T](x: T) -> T { x }\n\
+                 fn pair[A, B](a: A, b: B) -> (A, B) { (a, b) }\n\
+                 fn max_of[T: Ord](a: T, b: T) -> T { if compare(a, b) > 0 { a } else { b } }\n\
+                 fn double[T: Add](x: T) -> T { add(x, x) }\n\
+                 fn same[T: Eq](a: T, b: T) -> Bool { eq(a, b) }\n\
+                 fn render[T: Show](x: T) -> Str { show(x) }\n\
+                 fn main() {\n\
+                 \x20 println(identity(42))\n\
+                 \x20 println(identity(\"hi\"))\n\
+                 \x20 println(pair(1, \"x\"))\n\
+                 \x20 println(max_of(3, 7))\n\
+                 \x20 println(max_of(\"a\", \"b\"))\n\
+                 \x20 println(double(21))\n\
+                 \x20 println(double(\"ab\"))\n\
+                 \x20 println(same(1, 1))\n\
+                 \x20 println(same(\"a\", \"b\"))\n\
+                 \x20 println(render(123))\n\
+                 \x20 println([1, 2, 3])\n\
+                 }",
+                "42\nhi\n(1, x)\n7\nb\n42\nabab\ntrue\nfalse\n123\n[1, 2, 3]\n",
+            ),
+            (
+                "trait Describe[T] {\n\
+                 \x20 fn describe(x: T) -> Str\n\
+                 \x20 fn greet(x: T) -> Str { \"hi \" + describe(x) }\n\
+                 }\n\
+                 impl Describe[Int] { fn describe(x: Int) -> Str { \"int\" } }\n\
+                 impl[T: Describe] Describe[[T]] { fn describe(xs: [T]) -> Str { \"list\" } }\n\
+                 fn main() {\n\
+                 \x20 println(greet(1))\n\
+                 \x20 println(describe([[1], [2]]))\n\
+                 }",
+                "hi int\nlist\n",
+            ),
+            (
+                "mod shapes {\n\
+                 \x20 pub type Shape = Circle(Int) | Square(Int)\n\
+                 \x20 pub trait Area[T] { fn area(value: T) -> Int }\n\
+                 \x20 pub fn describe(shape: Shape) -> Str {\n\
+                 \x20   match shape { Circle(_) => \"circle\", Square(_) => \"square\" }\n\
+                 \x20 }\n\
+                 }\n\
+                 use shapes::*\n\
+                 impl Area[Shape] {\n\
+                 \x20 fn area(shape: Shape) -> Int {\n\
+                 \x20   match shape { Circle(radius) => radius * radius * 3, Square(side) => side * side }\n\
+                 \x20 }\n\
+                 }\n\
+                 fn main() {\n\
+                 \x20 println(area(Circle(2)))\n\
+                 \x20 println(area(Square(3)))\n\
+                 \x20 println(describe(Square(3)))\n\
+                 }",
+                "12\n9\nsquare\n",
+            ),
+            (
+                "fn name_of[R](person: %{name: Str, ..R}) -> Str { person.name }\n\
+                 fn main() {\n\
+                 \x20 println(name_of(%{name: \"Ada\", age: 36}))\n\
+                 \x20 println(name_of(%{name: \"Bob\"}))\n\
+                 }",
+                "Ada\nBob\n",
+            ),
+            (
+                "fn sub(a: Int, b: Int) -> Int { a - b }\n\
+                 fn main() {\n\
+                 \x20 println(1 | 2 | add | 4 | mul)\n\
+                 \x20 println(10 | 3 | sub)\n\
+                 \x20 println(10 | sub(3))\n\
+                 }",
+                "12\n7\n7\n",
+            ),
+        ];
+        exercise(&programs, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(&programs, Target::Aarch64);
+        }
+    }
+
+    #[test]
     fn runs_native_tcp() {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::process::Stdio;

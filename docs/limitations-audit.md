@@ -34,11 +34,10 @@
 - **UTF-8:** строки индексируются по байтам, `Char` — по code point;
   графемные кластеры и `&mut` на индекс строки запрещены намеренно.
 - **Линейность:** аффинные типы, `Task` линеен, generic `T` считается Copy.
-- **Native subset:** нет generic-функций, трейтов, модулей, открытых
-  записей и row-полиморфных стек-эффектов; ссылки внутри агрегатов не
-  поддержаны; `show`/`println` для агрегатов ограничены; shared-арена
-  bump-only; native TCP без общего epoll-реактора (отмена через `cancel`
-  работает).
+- **Native subset:** ссылки внутри агрегатов не поддержаны; `show`/`str`
+  для агрегатов и печать ADT ограничены; generic-функции с типом только
+  в возврате требуют контекста; shared-арена bump-only; native TCP без
+  общего epoll-реактора (отмена через `cancel` работает).
 - **TCP:** блокирующий API, без epoll/cancellation.
 - **Allocator:** bump-only 16 MiB, без free.
 - **ELF:** ELF64 little-endian, таблица секций; нет program headers/reлокаций
@@ -49,7 +48,7 @@
 
 ## M10 — прогресс
 
-M10a–f.28 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.29 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -64,13 +63,13 @@ M10a–f.28 закрыты (см. [m10-log.md](m10-log.md)):
 - native text remainder (`slice`/`replace`/`parse_float`/`fmt_fixed`/`split*`);
 - native logic, параллельный fork-based async, blocking pool;
 - native stdlib, pipelines/lambdas, Option/Result/`?`, tuples, file handles,
-  nested/recursive generic ADTs, TCP, Chan/Shared/Mutex, print, shared heap,
-  references/borrowing.
+  nested/recursive generic ADTs/functions, traits, modules, open records,
+  stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/
+  borrowing.
 
-M10f закрыт. Остаточные ограничения: generics/traits/modules/open records/
-stack effects в native, ссылки внутри агрегатов, агрегатный
-`show`/`println`, bump-only арена и отсутствие общего epoll-реактора в
-native TCP.
+M10f закрыт. Остаточные ограничения: ссылки внутри агрегатов,
+агрегатный `show`/`str`, печать ADT, bump-only арена и отсутствие общего
+epoll-реактора в native TCP.
 
 ## Итог
 
