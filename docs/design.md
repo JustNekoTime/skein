@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.61 (черновик)
+**Версия:** 0.62 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.60 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.35).
+- [x] Дизайн-док v0.60 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.36).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.35 — 276.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.36 — 277.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1182,11 +1182,12 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 
 **M10f (открыто):**
 - native lowering logic/ELF; async снижен последовательно (f.11);
-- epoll reactor с eventfd сделан (f.13); остался blocking pool;
+- epoll reactor с eventfd сделан (f.13); blocking pool сделан (f.20);
+  native TCP получил epoll-wait с per-task cancel-флагом (f.36);
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 276 тестов после M10a–f.35 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop).
+- 277 тестов после M10a–f.36 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation).
 
 ---
 
@@ -1377,7 +1378,7 @@ fn main() {
 - [x] **M6b:** Chan/Mutex/RwLock/Shared между задачами.
 - [x] **M6-polish:** work-stealing, TCP echo-сервер.
 - [x] **M6-runtime-polish:** nonblocking TCP и отмена задач (M10b).
-- [ ] **M6-runtime-polish:** epoll-реактор, native async, blocking pool.
+- [x] **M6-runtime-polish:** epoll-реактор, native async, blocking pool, native TCP epoll-wait.
 - [x] **M7:** fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
 - [x] **M8:** release-polish — symtab, backtrace, диагностики, `pl --version`.
 - [x] **M9:** native backtrace через shadow stack, source-имена кадров.
@@ -1421,6 +1422,7 @@ fn main() {
 - [x] **M10f.33:** shallow-free list containers in copy-retaining builtins.
 - [x] **M10f.34:** shared-arena free-list and copy-out.
 - [x] **M10f.35:** conservative handle Drop with escape analysis.
+- [x] **M10f.36:** native TCP epoll-wait and cooperative cancellation.
 - [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,

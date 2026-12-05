@@ -180,6 +180,7 @@ struct CompiledModule {
     spawn_begin_id: FuncId,
     task_return_id: FuncId,
     task_await_id: FuncId,
+    task_self_id: FuncId,
     task_cancel_id: FuncId,
     task_release_id: FuncId,
     arena_alloc_id: FuncId,
@@ -507,6 +508,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let task_await_id = object_module
         .declare_function("pl_task_await", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_task_await: {error}")))?;
+    let task_self_id = object_module
+        .declare_function("pl_task_self", Linkage::Import, &println_str_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_task_self: {error}")))?;
     let task_cancel_id = object_module
         .declare_function("pl_task_cancel", Linkage::Import, &println_str_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_task_cancel: {error}")))?;
@@ -808,6 +812,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         spawn_begin_id,
         task_return_id,
         task_await_id,
+        task_self_id,
         task_cancel_id,
         task_release_id,
         arena_alloc_id,
@@ -1365,6 +1370,13 @@ fn compile_function(
                 let task = builder.use_var(variables[task.0 as usize]);
                 let value = builder.ins().load(cl::I64, MemFlags::new(), task, 0);
                 builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::TaskSelf { task } => {
+                let task = builder.use_var(variables[task.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.task_self_id, builder.func);
+                builder.ins().call(callee, &[task]);
             }
             Inst::TaskReturn { task, value, ty } => {
                 let task = builder.use_var(variables[task.0 as usize]);
@@ -2611,6 +2623,7 @@ struct StubLayout {
     spawn_begin: usize,
     task_return: usize,
     task_await: usize,
+    task_self: usize,
     task_cancel: usize,
     task_release: usize,
     list_reverse: usize,
@@ -2859,6 +2872,7 @@ fn link_object(
         ("pl_spawn_begin", Some(stubs.spawn_begin)),
         ("pl_task_return", Some(stubs.task_return)),
         ("pl_task_await", Some(stubs.task_await)),
+        ("pl_task_self", Some(stubs.task_self)),
         ("pl_task_cancel", Some(stubs.task_cancel)),
         ("pl_task_release", Some(stubs.task_release)),
         ("pl_list_reverse", Some(stubs.list_reverse)),
@@ -5863,6 +5877,42 @@ mod tests {
              \x20 let n = m\n\
              \x20 mutex_set(n, 2)\n\
              \x20 println(mutex_get(m))\n\
+             }";
+        exercise(source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(source, Target::Aarch64);
+        }
+    }
+
+    #[test]
+    fn cancels_native_blocking_tcp_accept() {
+        use std::time::Instant;
+
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let started = Instant::now();
+            let output = run_elf(&elf);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "cancelled\n");
+            assert_eq!(output.status.code(), Some(0));
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "cancel took {:?}",
+                started.elapsed()
+            );
+        }
+
+        let source = "fn main() {\n\
+             \x20 let worker = spawn {\n\
+             \x20   let listener = tcp_listen(\"127.0.0.1:0\")\n\
+             \x20   tcp_accept(listener)\n\
+             \x20 }\n\
+             \x20 sleep(50)\n\
+             \x20 cancel(worker)\n\
+             \x20 println(\"cancelled\")\n\
              }";
         exercise(source, Target::X86_64);
         if Command::new("qemu-aarch64-static")

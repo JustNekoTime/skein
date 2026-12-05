@@ -180,3 +180,26 @@ arena-блок, stored-значение и heap-обёртка освобожд�
 **Ограничение:** handle, ушедший в агрегат/функцию/задачу, не
 освобождается; для него нужен refcount или escape-анализ с
 клонированием.
+
+## 2026-12-05 18:17–18:55 — Native TCP epoll и кооперативная отмена
+
+**Что:** добавлен `pl_tcp_wait(fd, events)` — `epoll_wait` с таймаутом
+5 ms и проверкой per-task cancel-флага; используется в `tcp_accept`,
+`tcp_read`, `tcp_read_line`, `tcp_write`. `TaskSelf` запоминает
+текущую задачу в per-process global, cancel-флаг выделяется в
+shared-арене на задачу. `pl_task_cancel` ставит флаг, до 20 ms ждёт
+`wait4(WNOHANG)` с nanosleep, затем SIGTERM; `pl_task_release`
+освобождает флаг.
+
+**Зачем:** native TCP использовал только блокирующие syscalls и
+отменялся немедленным SIGTERM; нужен epoll-wait и кооперативная
+отмена, как в интерпретаторе.
+
+**Что дало:** `cancel` блокирующего `tcp_accept`/`tcp_read`/`read_line`/
+`write` завершает задачу без немедленного kill; 277 тестов, все
+примеры native x86-64/ARM64. Исправлены ARM `x30` при вложенных `bl`
+сохранение индекса `tcp_read_line` и reload длины `tcp_write` через epoll-wait.
+
+**Ограничение:** fs-вызовы по-прежнему не прерываются; при отмене
+задачи, не дошедшей до TCP-wait, через 20 ms всё ещё используется
+SIGTERM.

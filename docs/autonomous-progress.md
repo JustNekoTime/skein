@@ -5,6 +5,19 @@
 
 ## 2026-12-05
 
+### 18:17–18:55 — native TCP epoll и кооперативная отмена
+- `pl_tcp_wait`: `epoll_wait` с 5 ms timeout и проверкой per-task
+  cancel-флага; используется в `tcp_accept`/`tcp_read`/`tcp_read_line`/
+  `tcp_write`.
+- `TaskSelf` + cancel-флаг в shared-арене на задачу; `pl_task_cancel`
+  ставит флаг, ждёт до 20 ms, затем SIGTERM; `pl_task_release`
+  освобождает флаг.
+- Исправлены ARM `x30` при вложенных `bl`, сохранение индекса
+  `tcp_read_line` и reload длины `tcp_write` через epoll-wait.
+- Дало: native cancel блокирующего TCP без немедленного kill; 277
+  тестов; x86-64/ARM64.
+- Осталось: refcount для ушедших handle, copy-retaining элементы.
+
 ### 18:01–18:17 — консервативный Drop handle-типов
 - `Shared`/`Mutex`/`RwLock`/`Chan`/TCP освобождаются, если handle не
   ушёл из функции; escape-пометки в `emit` для вызовов, агрегатов,
@@ -15,7 +28,7 @@
 - Дало: 10M циклов `shared`+`shared_get`, 1M создания Mutex/Chan без
   OOM на x86-64/ARM64; 276 тестов.
 - Осталось: handle, ушедшие в агрегат/функцию/задачу, живут до конца
-  процесса (нужен refcount); epoll.
+  процесса (нужен refcount).
 
 ### 13:46–14:27 — `ad91339` Native file handles
 - `open`/`create`/`read`/`write`/`append`/`read_line`/`read_bytes`/`seek`/`truncate`/`close`.

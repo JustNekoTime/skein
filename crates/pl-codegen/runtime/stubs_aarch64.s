@@ -3568,6 +3568,12 @@ pl_spawn_begin:
     svc #0
     cmp x0, #0
     b.lt .spawn_err_a
+    str x30, [sp, #48]
+    mov x0, #16
+    bl .Larena_alloc_a
+    ldr x30, [sp, #48]
+    str xzr, [x0]
+    str x0, [sp, #40]
     mov x0, #17
     mov x1, #0
     mov x2, #0
@@ -3594,6 +3600,8 @@ pl_spawn_begin:
     ldr x11, [sp, #32]
     str x11, [x20, #16]
     str x19, [x20]
+    ldr x11, [sp, #40]
+    str x11, [x20, #24]
     cbnz x19, .spawn_parent_a
     ldr x9, [sp, #32]
     movz x10, #0x0100, lsl #16
@@ -3629,6 +3637,15 @@ pl_spawn_begin:
     mov x0, #1
     mov x8, #93
     svc #0
+
+# pl_task_self(Task*): запомнить текущую задачу в per-process global.
+.balign 4
+.global pl_task_self
+pl_task_self:
+    movz x9, #0x0100, lsl #16
+    movk x9, #0x80e8
+    str x0, [x9]
+    ret
 
 # pl_task_return(Task*, i64 value, i64 kind).
 .balign 4
@@ -3752,16 +3769,41 @@ pl_task_await:
     mov x8, #93
     svc #0
 
-# pl_task_cancel(Task*).
+# pl_task_cancel(Task*): cooperative flag + короткий grace, затем SIGTERM.
 .balign 4
 .global pl_task_cancel
 pl_task_cancel:
     stp x19, x20, [sp, #-16]!
-    sub sp, sp, #32
+    sub sp, sp, #64
     mov x19, x0
-    ldr x9, [x19]
-    cbz x9, .task_cancel_close_a
-    mov x0, x9
+    ldr x9, [x19, #24]
+    cbz x9, .task_cancel_kill_a
+    mov x10, #1
+    stlr x10, [x9]
+    mov x20, #20
+.task_cancel_poll_a:
+    ldr x0, [x19]
+    cbz x0, .task_cancel_close_a
+    add x1, sp, #0
+    mov x2, #1
+    mov x3, #0
+    mov x8, #260
+    svc #0
+    cmp x0, #0
+    b.gt .task_cancel_close_a
+    str xzr, [sp, #16]
+    movz x10, #0xf, lsl #16
+    movk x10, #0x4240
+    str x10, [sp, #24]
+    add x0, sp, #16
+    mov x1, #0
+    mov x8, #101
+    svc #0
+    sub x20, x20, #1
+    cbnz x20, .task_cancel_poll_a
+.task_cancel_kill_a:
+    ldr x0, [x19]
+    cbz x0, .task_cancel_close_a
     mov x1, #15
     mov x8, #129
     svc #0
@@ -3775,7 +3817,7 @@ pl_task_cancel:
     ldr x0, [x19, #8]
     mov x8, #57
     svc #0
-    add sp, sp, #32
+    add sp, sp, #64
     ldp x19, x20, [sp], #16
     ret
 
@@ -3784,6 +3826,8 @@ pl_task_cancel:
 .balign 4
 .global pl_task_release
 pl_task_release:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
     ldr x9, [x0, #16]
     cbz x9, .task_release_done_a
     movz x8, #0x0100, lsl #16
@@ -3801,6 +3845,12 @@ pl_task_release:
     stlxr w12, x9, [x8]
     cbnz w12, .task_release_retry_a
 .task_release_done_a:
+    ldr x0, [x0, #24]
+    cbz x0, .task_release_ret_a
+    mov x1, #16
+    bl .Larena_free_a
+.task_release_ret_a:
+    ldp x29, x30, [sp], #16
     ret
 
 # pl_heap_clone_str(Str*) -> Str* в per-process heap.
@@ -4431,14 +4481,100 @@ pl_tcp_listen:
     add sp, sp, #64
     ret
 
+# pl_tcp_wait(fd, events): epoll-wait с проверкой cancel-флага задачи.
+.balign 4
+.global pl_tcp_wait
+pl_tcp_wait:
+.Ltcp_wait_a:
+    movz x9, #0x0100, lsl #16
+    movk x9, #0x80e8
+    ldr x9, [x9]
+    cbz x9, .tcp_wait_ok_a
+    ldr x9, [x9, #24]
+    cbz x9, .tcp_wait_ok_a
+    ldr x10, [x9]
+    cbnz x10, .tcp_wait_cancel_direct_a
+    sub sp, sp, #128
+    str x0, [sp]
+    str x1, [sp, #8]
+    str x9, [sp, #16]
+    mov x0, #0
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_wait_fallback_a
+    str x0, [sp, #24]
+    ldr x0, [sp, #24]
+    ldr x2, [sp]
+    add x3, sp, #48
+    ldr w4, [sp, #8]
+    str w4, [x3]
+    mov x5, #1
+    str x5, [x3, #4]
+    mov x1, #1
+    mov x8, #21
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_wait_close_fallback_a
+.tcp_wait_loop_a:
+    ldr x9, [sp, #16]
+    ldar x10, [x9]
+    cbnz x10, .tcp_wait_cancel_a
+    ldr x0, [sp, #24]
+    add x1, sp, #64
+    mov x2, #1
+    mov x3, #5
+    mov x8, #22
+    svc #0
+    cmp x0, #0
+    b.gt .tcp_wait_ready_a
+    b.lt .tcp_wait_check_a
+    b .tcp_wait_loop_a
+.tcp_wait_check_a:
+    cmn x0, #4
+    b.eq .tcp_wait_loop_a
+    b .tcp_wait_ready_a
+.tcp_wait_ready_a:
+    ldr x0, [sp, #24]
+    mov x8, #57
+    svc #0
+    add sp, sp, #128
+.tcp_wait_ok_a:
+    mov x0, #0
+    ret
+.tcp_wait_close_fallback_a:
+    ldr x0, [sp, #24]
+    mov x8, #57
+    svc #0
+.tcp_wait_fallback_a:
+    add sp, sp, #128
+    mov x0, #0
+    ret
+.tcp_wait_cancel_a:
+    ldr x0, [sp, #24]
+    mov x8, #57
+    svc #0
+.tcp_wait_cancel_direct_a:
+    mov x0, #0
+    mov x8, #93
+    svc #0
+
 # pl_tcp_accept(fd) -> stream fd.
 .balign 4
 .global pl_tcp_accept
 pl_tcp_accept:
+    sub sp, sp, #32
+    str x30, [sp, #16]
+    str x0, [sp]
+    mov x1, #1
+    bl .Ltcp_wait_a
+    ldr x0, [sp]
     mov x1, #0
     mov x2, #0
     mov x8, #202
     svc #0
+    ldr x30, [sp, #16]
+    add sp, sp, #32
     cmp x0, #0
     b.lt .tcp_err_a
     ret
@@ -4503,6 +4639,10 @@ pl_tcp_read:
     sub sp, sp, #4096
     sub sp, sp, #64
     str x30, [sp, #4104]
+    str x0, [sp, #4096]
+    mov x1, #1
+    bl .Ltcp_wait_a
+    ldr x0, [sp, #4096]
     mov x1, sp
     mov x2, #4096
     mov x8, #63
@@ -4559,6 +4699,11 @@ pl_tcp_read_line:
 .tcp_line_loop_a:
     cmp x10, #4096
     b.hs .tcp_line_done_a
+    str x10, [sp, #4112]
+    ldr x0, [sp, #4096]
+    mov x1, #1
+    bl .Ltcp_wait_a
+    ldr x10, [sp, #4112]
     ldr x0, [sp, #4096]
     add x1, sp, x10
     mov x2, #1
@@ -4585,6 +4730,7 @@ pl_tcp_read_line:
 .global pl_tcp_write
 pl_tcp_write:
     sub sp, sp, #64
+    str x30, [sp, #24]
     str x0, [sp]
     ldr x9, [x1]
     add x10, x1, #8
@@ -4594,7 +4740,11 @@ pl_tcp_write:
     ldr x2, [sp, #16]
     cbz x2, .tcp_write_done_a
     ldr x0, [sp]
+    mov x1, #4
+    bl .Ltcp_wait_a
+    ldr x0, [sp]
     ldr x1, [sp, #8]
+    ldr x2, [sp, #16]
     mov x8, #64
     svc #0
     cmp x0, #0
@@ -4607,6 +4757,7 @@ pl_tcp_write:
     str x9, [sp, #16]
     b .tcp_write_loop_a
 .tcp_write_done_a:
+    ldr x30, [sp, #24]
     add sp, sp, #64
     ret
 
@@ -4815,6 +4966,7 @@ pl_arena_alloc:
 .balign 4
 .global pl_arena_free
 pl_arena_free:
+.Larena_free_a:
     add x1, x1, #15
     and x1, x1, #-16
     movz x9, #0x0100, lsl #16

@@ -33,6 +33,14 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **18:17–18:55 — native TCP epoll и кооперативная отмена.** добавлен
+  `pl_tcp_wait` (`epoll_wait` 5 ms + per-task cancel-флаг) для
+  `tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write`; `TaskSelf`,
+  cancel-флаг в shared-арене, `pl_task_cancel` ставит флаг, ждёт до
+  20 ms, затем SIGTERM; `pl_task_release` освобождает флаг. Зачем:
+  отменять блокирующий TCP кооперативно, не убивая задачу сразу.
+  Дало: native cancel TCP accept/read, 277 тестов, x86-64/ARM64.
+  Исправлены ARM `x30` при вложенных `bl`, индекс `tcp_read_line` и reload длины `tcp_write`.
 - **18:01–18:17 — консервативный Drop handle-типов.** handle
   (`Shared`/`Mutex`/`RwLock`/`Chan`/TCP) освобождается, если не ушёл из
   функции; escape-пометки в `emit` для вызовов, агрегатов, `HandleNew/
@@ -227,7 +235,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–18:17 — проверка.** 276 тестов, clippy чист, все примеры,
+- **23:35–18:55 — проверка.** 277 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

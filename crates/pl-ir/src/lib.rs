@@ -324,6 +324,9 @@ pub enum Inst {
         dst: Reg,
         task: Reg,
     },
+    TaskSelf {
+        task: Reg,
+    },
     TaskReturn {
         task: Reg,
         value: Option<Reg>,
@@ -6387,6 +6390,7 @@ impl<'a> FunctionLowerer<'a> {
             else_label: parent_label,
         });
         self.emit(Inst::Label(child_label));
+        self.emit(Inst::TaskSelf { task });
         self.function.body.extend(child_insts);
         self.emit(Inst::TaskReturn {
             task,

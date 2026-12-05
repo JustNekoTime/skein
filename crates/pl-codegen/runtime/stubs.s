@@ -16,6 +16,7 @@
 .set ARENA_BASE, 0x010080c0
 .set ARENA_OFFSET, 0x010080c8
 .set TASK_CUR, 0x010080d0
+.set TASK_SELF, 0x010080e8
 .set HEAP_FREE, 0x010080d8
 .set HEAP_BASE, 0x010080e0
 .set TASK_SLOTS, 0x0100c100
@@ -3330,6 +3331,10 @@ pl_spawn_begin:
     syscall
     test rax, rax
     js .spawn_err
+    mov rdi, 16
+    call .Larena_alloc
+    mov qword ptr [rax], 0
+    mov [rsp+40], rax
     mov eax, 57
     syscall
     test rax, rax
@@ -3348,6 +3353,8 @@ pl_spawn_begin:
     mov [rax+16], rcx
     mov rcx, [rsp+16]
     mov [rax], rcx
+    mov rdx, [rsp+40]
+    mov [rax+24], rdx
     test rcx, rcx
     jnz .spawn_parent
     mov rax, [rsp+32]
@@ -3379,6 +3386,13 @@ pl_spawn_begin:
     mov edi, 13
     mov eax, 60
     syscall
+
+# pl_task_self(Task*): запомнить текущую задачу в per-process global.
+.p2align 4
+.global pl_task_self
+pl_task_self:
+    mov qword ptr [TASK_SELF], rdi
+    ret
 
 # pl_task_return(Task*, i64 value, i64 kind).
 .p2align 4
@@ -3505,12 +3519,39 @@ pl_task_await:
     mov eax, 60
     syscall
 
-# pl_task_cancel(Task*).
+# pl_task_cancel(Task*): cooperative flag + короткий grace, затем SIGTERM.
 .p2align 4
 .global pl_task_cancel
 pl_task_cancel:
-    sub rsp, 32
+    sub rsp, 64
     mov [rsp], rdi
+    mov rdi, [rdi+24]
+    test rdi, rdi
+    jz .task_cancel_kill
+    mov qword ptr [rdi], 1
+    mov qword ptr [rsp+8], 20
+.task_cancel_poll:
+    mov rdi, [rsp]
+    mov rdi, [rdi]
+    test rdi, rdi
+    jz .task_cancel_close
+    lea rsi, [rsp+16]
+    mov edx, 1
+    xor r10d, r10d
+    mov eax, 61
+    syscall
+    test rax, rax
+    jg .task_cancel_close
+    mov qword ptr [rsp+24], 0
+    mov qword ptr [rsp+32], 1000000
+    lea rdi, [rsp+24]
+    xor esi, esi
+    mov eax, 35
+    syscall
+    dec qword ptr [rsp+8]
+    jnz .task_cancel_poll
+.task_cancel_kill:
+    mov rdi, [rsp]
     mov rdi, [rdi]
     test rdi, rdi
     jz .task_cancel_close
@@ -3529,7 +3570,7 @@ pl_task_cancel:
     mov edi, [rdi+8]
     mov eax, 3
     syscall
-    add rsp, 32
+    add rsp, 64
     ret
 
 
@@ -3549,6 +3590,12 @@ pl_task_release:
     lock cmpxchg [r8+8], r9
     jne .task_release_retry
 .task_release_done:
+    mov rdi, [rdi+24]
+    test rdi, rdi
+    jz .task_release_ret
+    mov esi, 16
+    call .Larena_free
+.task_release_ret:
     ret
 
 # pl_heap_clone_str(Str*) -> Str* в per-process heap.
@@ -4115,10 +4162,93 @@ pl_tcp_listen:
     add rsp, 64
     ret
 
+# pl_tcp_wait(fd, events): epoll-wait с проверкой cancel-флага задачи.
+.p2align 4
+.global pl_tcp_wait
+pl_tcp_wait:
+.Ltcp_wait:
+    mov rax, qword ptr [TASK_SELF]
+    test rax, rax
+    jz .tcp_wait_ok
+    mov r8, [rax+24]
+    test r8, r8
+    jz .tcp_wait_ok
+    cmp qword ptr [r8], 0
+    jne .tcp_wait_cancel_direct
+    sub rsp, 128
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    mov [rsp+16], r8
+    xor edi, edi
+    mov eax, 291
+    syscall
+    test rax, rax
+    js .tcp_wait_fallback
+    mov [rsp+24], rax
+    mov rdi, rax
+    mov esi, 1
+    mov rdx, [rsp]
+    lea r10, [rsp+48]
+    mov eax, [rsp+8]
+    mov [r10], eax
+    mov qword ptr [r10+4], 1
+    mov eax, 233
+    syscall
+    test rax, rax
+    js .tcp_wait_close_fallback
+.tcp_wait_loop:
+    mov r8, [rsp+16]
+    cmp qword ptr [r8], 0
+    jne .tcp_wait_cancel
+    mov rdi, [rsp+24]
+    lea rsi, [rsp+64]
+    mov edx, 1
+    mov r10d, 5
+    mov eax, 232
+    syscall
+    test rax, rax
+    jg .tcp_wait_ready
+    jl .tcp_wait_check
+    jmp .tcp_wait_loop
+.tcp_wait_check:
+    cmp rax, -4
+    je .tcp_wait_loop
+    jmp .tcp_wait_ready
+.tcp_wait_ready:
+    mov rdi, [rsp+24]
+    mov eax, 3
+    syscall
+    add rsp, 128
+.tcp_wait_ok:
+    xor eax, eax
+    ret
+.tcp_wait_close_fallback:
+    mov rdi, [rsp+24]
+    mov eax, 3
+    syscall
+.tcp_wait_fallback:
+    add rsp, 128
+    xor eax, eax
+    ret
+.tcp_wait_cancel:
+    mov rdi, [rsp+24]
+    mov eax, 3
+    syscall
+.tcp_wait_cancel_direct:
+    xor edi, edi
+    mov eax, 60
+    syscall
+
 # pl_tcp_accept(fd) -> stream fd.
 .p2align 4
 .global pl_tcp_accept
 pl_tcp_accept:
+    sub rsp, 16
+    mov [rsp], rdi
+    mov esi, 1
+    call .Ltcp_wait
+    mov rdi, [rsp]
+    add rsp, 16
     xor esi, esi
     xor edx, edx
     mov eax, 43
@@ -4179,6 +4309,10 @@ pl_tcp_accept_opt:
 pl_tcp_read:
     sub rsp, 4128
     mov [rsp+4096], rdi
+    mov rdi, [rsp+4096]
+    mov esi, 1
+    call .Ltcp_wait
+    mov rdi, [rsp+4096]
     mov rsi, rsp
     mov edx, 4096
     xor eax, eax
@@ -4226,6 +4360,11 @@ pl_tcp_read_line:
 .tcp_line_loop:
     cmp r10, 4096
     jae .tcp_line_done
+    mov [rsp+4104], r10
+    mov rdi, [rsp+4096]
+    mov esi, 1
+    call .Ltcp_wait
+    mov r10, [rsp+4104]
     mov rdi, [rsp+4096]
     lea rsi, [rsp+r10]
     mov edx, 1
@@ -4259,7 +4398,11 @@ pl_tcp_write:
     test rdx, rdx
     jz .tcp_write_done
     mov rdi, [rsp]
+    mov esi, 4
+    call .Ltcp_wait
+    mov rdi, [rsp]
     mov rsi, [rsp+8]
+    mov rdx, [rsp+16]
     mov eax, 1
     syscall
     test rax, rax
@@ -4466,6 +4609,7 @@ pl_arena_alloc:
 .p2align 4
 .global pl_arena_free
 pl_arena_free:
+.Larena_free:
     add rsi, 15
     and rsi, -16
     mov r8, qword ptr [ARENA_BASE]

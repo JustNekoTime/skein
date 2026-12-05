@@ -70,6 +70,7 @@ FIELDS = [
     ("spawn_begin", "pl_spawn_begin"),
     ("task_return", "pl_task_return"),
     ("task_await", "pl_task_await"),
+    ("task_self", "pl_task_self"),
     ("task_cancel", "pl_task_cancel"),
     ("task_release", "pl_task_release"),
     ("list_reverse", "pl_list_reverse"),

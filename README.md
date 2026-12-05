@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, conservative handle Drop); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, conservative handle Drop, native TCP epoll cancellation); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — refcount для ушедших handle-значений и общий epoll-реактор для native TCP.
+Дальше — refcount для ушедших handle-значений и оставшиеся parity-мелочи.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -369,6 +369,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   методы типажей остаются глобальными именами.
 - `cancel` прерывает blocking TCP через epoll reactor/eventfd и
   blocking fs-вызовы через blocking pool (сам fs-поток доигрывает).
+  Native TCP использует epoll-wait с per-task cancel-флагом.
 - `tcp_accept_opt`/`tcp_read_opt` — nonblocking-примитивы; общий
   epoll reactor используется в blocking-вариантах.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
@@ -388,8 +389,9 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   arena-значение. list-builtins (`map`/`push`/`reverse`/
   `head` и т.п.) освобождают контейнер-источник, но элементы, попавшие в
   результат, не освобождаются повторно. Native TCP использует
-  блокирующие syscalls на задачу и не имеет общего epoll-реактора
-  (отмена через `cancel` работает).
+  `epoll_wait` с 5 ms timeout и per-task cancel-флаг; `cancel` даёт
+  задаче до 20 ms на кооперативный выход, затем SIGTERM; fs-вызовы
+  по-прежнему не прерываются.
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и
   `split_whitespace` понимают Unicode whitespace; `split("")` и
   `replace("", ...)` совпадают с Rust.
@@ -497,7 +499,7 @@ crates/pl-parser/tests/
 - [x] M6-polish: work-stealing, `Mutex`/`RwLock`/`Shared`, TCP echo-сервер.
 - [x] M6-runtime-polish: nonblocking TCP и отмена задач (M10b).
 - [x] M10b/M10f.8: nonblocking TCP, epoll-wait и отмена blocking TCP.
-- [ ] M6-runtime-polish: параллельный native async, blocking pool.
+- [x] M6-runtime-polish: параллельный native async, blocking pool, native TCP epoll-wait.
 - [x] M7: fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
 - [x] M8: release-polish — symtab, backtrace, диагностики, `pl --version`.
 - [x] M9: native backtrace через shadow stack, source-имена кадров.
