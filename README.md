@@ -381,8 +381,9 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Native Drop освобождает owned-значения в per-process heap (строки,
   списки, записи, ADT, параметры, неиспользованные локали). Shared-arena
   значения (deep-copy для `Shared`/`Mutex`/`Chan`) живут до конца
-  процесса; операции, возвращающие новые агрегаты (`map`/`push`/
-  `reverse`/`head`), пока не освобождают источник. Native TCP использует
+  процесса; list-builtins (`map`/`push`/`reverse`/`head` и т.п.)
+  освобождают контейнер-источник, но элементы, попавшие в результат, не
+  освобождаются повторно. Native TCP использует
   блокирующие syscalls на задачу и не имеет общего epoll-реактора
   (отмена через `cancel` работает).
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и

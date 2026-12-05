@@ -5736,6 +5736,17 @@ mod tests {
              \x20 }\n\
              \x20 println(\"done\")\n\
              }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 200000 {\n\
+             \x20   let xs = [i, i + 1, i + 2]\n\
+             \x20   let ys = xs | map (x -> x + 1)\n\
+             \x20   let zs = push(ys, i)\n\
+             \x20   let ws = reverse(zs)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
         ];
         exercise(&programs, Target::X86_64);
         if Command::new("qemu-aarch64-static")

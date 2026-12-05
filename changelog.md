@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **17:38–17:47 — copy-retaining builtins shallow-free.** list-builtins
+  (`map`/`where`/`fold`/`each`/`push`/`reverse`/`take`/`drop`/`head`/
+  `last`/`sum`/`join`) освобождают контейнер-источник; убран leak
+  list-аккумулятора в `map`/`where` и `value_to_str`; `int`/`float`/
+  `read_file`/`write_file`/`str_bytes` и Str/Bytes-операции возвращают
+  владение. Зачем: убрать утечку контейнеров. Дало: 200k циклов
+  map/push/reverse без OOM.
 - **17:17–17:38 — native Drop и allocator free-list.** per-process
   heap free-list (`pl_alloc` first-fit/split, `pl_free` top-rewind),
   автоматический Drop owned-локалей/параметров/pattern-биндингов,
@@ -202,7 +209,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–17:38 — проверка.** 275 тестов, clippy чист, все примеры,
+- **23:35–17:47 — проверка.** 275 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

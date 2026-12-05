@@ -5146,6 +5146,7 @@ impl<'a> FunctionLowerer<'a> {
                 let ty = Type::List(elem);
                 let dst = self.alloc_reg(ty);
                 self.emit(Inst::ListReverse { dst, src });
+                self.shallow_free_list(src)?;
                 Ok(Value::scalar(ty, dst))
             }
             "head" | "last" => {
@@ -5184,6 +5185,7 @@ impl<'a> FunctionLowerer<'a> {
                     index,
                     elem,
                 });
+                self.shallow_free_list(list)?;
                 Ok(Value::scalar(ty, dst))
             }
             "sum" => {
@@ -5205,6 +5207,7 @@ impl<'a> FunctionLowerer<'a> {
                         ));
                     }
                 }
+                self.shallow_free_list(src)?;
                 Ok(Value::scalar(ty, dst))
             }
             "odd" | "even" => {
@@ -5525,6 +5528,7 @@ impl<'a> FunctionLowerer<'a> {
             value: mapped_reg,
             elem: out_elem,
         });
+        self.shallow_free_list(dst)?;
         self.emit(Inst::Copy { dst, src: pushed });
         self.emit(Inst::Binary {
             dst: index,
@@ -5534,6 +5538,7 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.emit(Inst::Jump(head));
         self.emit(Inst::Label(end));
+        self.shallow_free_list(list)?;
         Ok(Value::scalar(out_ty, dst))
     }
 
@@ -5591,6 +5596,7 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.emit(Inst::Jump(head));
         self.emit(Inst::Label(end));
+        self.shallow_free_list(list)?;
         Ok(Value::unit())
     }
 
@@ -5679,6 +5685,7 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.emit(Inst::Jump(head));
         self.emit(Inst::Label(end));
+        self.shallow_free_list(list)?;
         Ok(Value::scalar(out_ty, dst))
     }
 
@@ -5767,6 +5774,7 @@ impl<'a> FunctionLowerer<'a> {
         });
         self.emit(Inst::Jump(head));
         self.emit(Inst::Label(end));
+        self.shallow_free_list(list)?;
         Ok(Value::scalar(init.ty, acc))
     }
 
@@ -5822,6 +5830,7 @@ impl<'a> FunctionLowerer<'a> {
                     index,
                     elem,
                 });
+                self.shallow_free_list(list)?;
                 Ok(Some(Value::scalar(ty, dst)))
             }
             "reverse" => {
@@ -5830,6 +5839,7 @@ impl<'a> FunctionLowerer<'a> {
                 let ty = Type::List(elem);
                 let dst = self.alloc_reg(ty);
                 self.emit(Inst::ListReverse { dst, src: list });
+                self.shallow_free_list(list)?;
                 Ok(Some(Value::scalar(ty, dst)))
             }
             "take" | "drop" => {
@@ -5860,6 +5870,7 @@ impl<'a> FunctionLowerer<'a> {
                         count,
                     });
                 }
+                self.shallow_free_list(list)?;
                 Ok(Some(Value::scalar(ty, dst)))
             }
             "push" => {
@@ -5883,6 +5894,7 @@ impl<'a> FunctionLowerer<'a> {
                     value,
                     elem,
                 });
+                self.shallow_free_list(list)?;
                 Ok(Some(Value::scalar(ty, dst)))
             }
             "range" => {
@@ -5916,6 +5928,7 @@ impl<'a> FunctionLowerer<'a> {
                         ));
                     }
                 }
+                self.shallow_free_list(list)?;
                 Ok(Some(Value::scalar(ty, dst)))
             }
             "odd" | "even" => {
@@ -6185,6 +6198,7 @@ impl<'a> FunctionLowerer<'a> {
                     list,
                     separator,
                 });
+                self.deep_free(Value::scalar(Type::List(ElemType::Str), list), 0)?;
                 self.restore_direct_args(args);
                 Ok(Some(Value::scalar(Type::Str, dst)))
             }
@@ -6592,6 +6606,32 @@ impl<'a> FunctionLowerer<'a> {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn shallow_free_list(&mut self, list: Reg) -> Result<(), LowerError> {
+        let len = self.alloc_reg(Type::Int);
+        self.emit(Inst::ListLen {
+            dst: len,
+            src: list,
+        });
+        let eight = self.const_int(8);
+        let bytes = self.alloc_reg(Type::Int);
+        self.emit(Inst::Binary {
+            dst: bytes,
+            op: BinaryOp::Mul,
+            lhs: len,
+            rhs: eight,
+        });
+        let header = self.const_int(8);
+        let size = self.alloc_reg(Type::Int);
+        self.emit(Inst::Binary {
+            dst: size,
+            op: BinaryOp::Add,
+            lhs: bytes,
+            rhs: header,
+        });
+        self.emit(Inst::Free { ptr: list, size });
         Ok(())
     }
 
