@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — полировка ограничений: fork-based async без shared-памяти, non-ground `not`, Unicode-text.
+Дальше — полировка: освобождение shared-арен, Unicode-регистр text и остальные мелкие ограничения.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -299,8 +299,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   query-переменные отфильтровываются.
 - Отношения чистые: I/O, мутации и линейные значения внутри logic-клауз
   отсутствуют по построению.
-- Native-бэкенд `solve`/логику пока не lowering'ит; M5 работает в
-  интерпретаторе.
+- Native-бэкенд lowering'ит статические `solve` в `[record]`; движок
+  вынесен в `pl-logic`.
 
 ## Ограничения M6
 
@@ -310,8 +310,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - `Mutex`/`RwLock` API упрощён: `get`/`set`/`update`, без guard-объектов;
   `Shared` неизменяемый.
 - `tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write` прерываются `cancel` через постоянный epoll reactor с eventfd.
-- Native async снижен последовательно (`spawn`/`await`/`async fn`);
-  настоящего параллелизма в native пока нет.
+- Native async fork-based: `spawn`/`async fn` выполняются в отдельных
+  процессах, результаты передаются через pipe.
 - `--threads N` задаёт число воркеров; по умолчанию — available_parallelism.
 
 ## Ограничения M7
@@ -332,8 +332,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - `pl run` выполняет интерпретатор в потоке с увеличенным стеком
   (128 MiB); глубокая рекурсия ограничена `MAX_CALL_DEPTH = 512` и
   даёт диагностику «переполнение стека вызовов».
-- Native-бэкенд не lowering'ит ELF и часть text-stdlib; async снижен
-  последовательно, fs/Bytes/базовый text — есть.
+- Native-бэкенд lowering'ит ELF-секции, endian, fs/Bytes и text/fmt;
+  async — fork-based.
 
 ## Ограничения M8
 
@@ -343,10 +343,11 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   точную инструкцию.
 - Диагностика показывает первый span и suggestion, но не собирает
   несколько независимых ошибок за один `pl check`.
-- Модульная видимость (`mod`/`use`/`pub`) всё ещё не enforced.
-- Native ELF/text-remainder и логика не lowering'ятся; Bytes, fs,
-  последовательный async и базовый text уже есть.
-- TCP: nonblocking-примитивы (M10b) и общий epoll reactor с eventfd (M10f.13); blocking pool нет.
+- Модульная видимость enforced с M10d.
+- Native ELF/text/logic lowering'ятся; async fork-based, blocking pool
+  реализован.
+- TCP: nonblocking-примитивы, общий epoll reactor с eventfd и
+  blocking pool для fs.
 
 ## Ограничения M9
 
@@ -357,23 +358,26 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 - Имена кадров передаёт `pl build`; при прямом вызове codegen без
   `trace_names` печатаются только имена функций.
 - DWARF line tables добавлены в M10c; native ELF/logic и параллельный
-  async остаются в M10f.
+  async закрыты в M10f.
 
 ## Ограничения M10
 
 - Модульная видимость enforced для функций, типов, типажей и вариантов;
   методы типажей остаются глобальными именами.
-- `cancel` прерывает blocking TCP через epoll reactor/eventfd;
-  fs-операции не прерываются.
+- `cancel` прерывает blocking TCP через epoll reactor/eventfd и
+  blocking fs-вызовы через blocking pool (сам fs-поток доигрывает).
 - `tcp_accept_opt`/`tcp_read_opt` — nonblocking-примитивы; общий
-  epoll reactor используется в blocking-вариантах; blocking pool нет.
+  epoll reactor используется в blocking-вариантах.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
-- Native async fork-based: задачи не разделяют память, а через границу
-  процесса передаются только Unit/Int/Float/Bool/Char/Str/Bytes.
-- Native `solve` статический; non-ground `not` требует ground-аргументов.
-- Native text ASCII/byte-oriented; Unicode boundary/whitespace отличается
-  от интерпретатора.
+- Native async fork-based: задачи не разделяют обычную память; для
+  структурированных результатов есть общая mmap-арена 64 MiB с чанками
+  по 4 MiB (не освобождаются, ~16 задач).
+- Native `solve` вычисляется статически; non-ground `not` разрешён как
+  negation-as-failure.
+- Native text: `slice` проверяет UTF-8 boundaries, `trim` и
+  `split_whitespace` понимают Unicode whitespace; `split("")` и
+  `replace("", ...)` совпадают с Rust.
 
 ## Структура
 

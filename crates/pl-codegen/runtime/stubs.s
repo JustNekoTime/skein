@@ -13,6 +13,8 @@
 .set ENVP, 0x01008018
 .set AUXV, 0x01008020
 .set TLS_BASE, 0x01008040
+.set ARENA_BASE, 0x010080c0
+.set ARENA_OFFSET, 0x010080c8
 .set SIGACTION, 0x01008080
 .set ALTSTACK, 0x010080a0
 .set ALTSTACK_MEM, 0x01008100
@@ -76,6 +78,22 @@ _start:
     mov r10d, 8
     mov eax, 13
     syscall
+    xor edi, edi
+    mov esi, 0x4000000
+    mov edx, 3
+    mov r10d, 0x21
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9
+    syscall
+    test rax, rax
+    js .arena_fail
+    mov qword ptr [ARENA_BASE], rax
+    mov qword ptr [rax], 0
+    jmp .arena_ready
+.arena_fail:
+    mov qword ptr [ARENA_BASE], 0
+.arena_ready:
     mov rdi, [rsp]       # argc
     lea rsi, [rsp+8]     # argv
     call __pl_entry
@@ -1739,39 +1757,43 @@ pl_str_trim:
     mov r8, [rdi]
     lea r9, [rdi+8]
     xor r10d, r10d
-    mov r11, r8
-.str_trim_start:
-    cmp r10, r11
+    xor r12d, r12d
+    xor r11d, r11d
+.str_trim_scan:
+    cmp r10, r8
     jae .str_trim_ready
+    lea rdi, [r9+r10]
+    mov rsi, r8
+    sub rsi, r10
+    call .utf8_space
+    test eax, eax
+    jz .str_trim_content
+    add r10, rax
+    jmp .str_trim_scan
+.str_trim_content:
+    test r11, r11
+    jnz .str_trim_have_start
+    mov r12, r10
+.str_trim_have_start:
     movzx eax, byte ptr [r9+r10]
-    cmp al, ' '
-    je .str_trim_start_yes
-    cmp al, 9
-    jb .str_trim_start_no
-    cmp al, 13
-    jbe .str_trim_start_yes
-    jmp .str_trim_start_no
-.str_trim_start_yes:
-    inc r10
-    jmp .str_trim_start
-.str_trim_start_no:
-.str_trim_end:
-    cmp r11, r10
-    jbe .str_trim_ready
-    movzx eax, byte ptr [r9+r11-1]
-    cmp al, ' '
-    je .str_trim_end_yes
-    cmp al, 9
-    jb .str_trim_ready
-    cmp al, 13
-    ja .str_trim_ready
-.str_trim_end_yes:
-    dec r11
-    jmp .str_trim_end
+    mov ecx, 1
+    cmp al, 0x80
+    jb .str_trim_advance
+    mov ecx, 2
+    cmp al, 0xE0
+    jb .str_trim_advance
+    mov ecx, 3
+    cmp al, 0xF0
+    jb .str_trim_advance
+    mov ecx, 4
+.str_trim_advance:
+    add r10, rcx
+    mov r11, r10
+    jmp .str_trim_scan
 .str_trim_ready:
     mov r8, r11
-    sub r8, r10
-    add r10, r9
+    sub r8, r12
+    add r12, r9
     mov r9, r8
     add r9, 8
     add r9, 15
@@ -1784,10 +1806,92 @@ pl_str_trim:
     mov qword ptr [HEAP_CUR], rcx
     mov [rax], r8
     lea rdi, [rax+8]
-    mov rsi, r10
+    mov rsi, r12
     mov rcx, r8
     rep movsb
     ret
+
+# .utf8_space(ptr, remaining) -> 1/2/3 для Unicode whitespace, иначе 0.
+.utf8_space:
+    test rsi, rsi
+    jz .us_zero
+    movzx eax, byte ptr [rdi]
+    cmp al, ' '
+    je .us_one
+    cmp al, 9
+    jb .us_zero
+    cmp al, 13
+    jbe .us_one
+    cmp al, 0xC2
+    jne .us_e1
+    cmp rsi, 2
+    jb .us_zero
+    movzx edx, byte ptr [rdi+1]
+    cmp dl, 0x85
+    je .us_two
+    cmp dl, 0xA0
+    je .us_two
+    jmp .us_zero
+.us_e1:
+    cmp al, 0xE1
+    jne .us_e2
+    cmp rsi, 3
+    jb .us_zero
+    cmp byte ptr [rdi+1], 0x9A
+    jne .us_zero
+    cmp byte ptr [rdi+2], 0x80
+    jne .us_zero
+    mov eax, 3
+    ret
+.us_e2:
+    cmp al, 0xE2
+    jne .us_e3
+    cmp rsi, 3
+    jb .us_zero
+    movzx edx, byte ptr [rdi+1]
+    cmp dl, 0x80
+    jne .us_e2_81
+    movzx ecx, byte ptr [rdi+2]
+    cmp cl, 0x80
+    jb .us_zero
+    cmp cl, 0x8A
+    jbe .us_three
+    cmp cl, 0xA8
+    je .us_three
+    cmp cl, 0xA9
+    je .us_three
+    cmp cl, 0xAF
+    je .us_three
+    jmp .us_zero
+.us_e2_81:
+    cmp dl, 0x81
+    jne .us_zero
+    cmp byte ptr [rdi+2], 0x9F
+    jne .us_zero
+.us_three:
+    mov eax, 3
+    ret
+.us_e3:
+    cmp al, 0xE3
+    jne .us_zero
+    cmp rsi, 3
+    jb .us_zero
+    cmp byte ptr [rdi+1], 0x80
+    jne .us_zero
+    cmp byte ptr [rdi+2], 0x80
+    jne .us_zero
+    mov eax, 3
+    ret
+.us_one:
+    mov eax, 1
+    ret
+.us_two:
+    mov eax, 2
+    ret
+.us_zero:
+    xor eax, eax
+    ret
+
 .str_oom:
     mov edi, 1
     mov eax, 60
@@ -2165,6 +2269,22 @@ pl_str_slice:
     ja .str_slice_err
     cmp rdx, r8
     ja .str_slice_err
+    test rsi, rsi
+    jz .str_slice_start_ok
+    lea rax, [rdi+rsi+8]
+    movzx eax, byte ptr [rax]
+    and eax, 0xC0
+    cmp eax, 0x80
+    je .str_slice_err
+.str_slice_start_ok:
+    cmp rdx, r8
+    je .str_slice_end_ok
+    lea rax, [rdi+rdx+8]
+    movzx eax, byte ptr [rax]
+    and eax, 0xC0
+    cmp eax, 0x80
+    je .str_slice_err
+.str_slice_end_ok:
     mov r9, rdx
     sub r9, rsi
     mov r10, r9
@@ -2214,7 +2334,7 @@ pl_str_replace:
     mov rax, [rdx]
     mov [rsp+40], rax
     cmp qword ptr [rsp+24], 0
-    je .str_replace_return
+    je .str_replace_empty
     mov rax, [rsp+8]
     cmp rax, [rsp+24]
     jb .str_replace_return
@@ -2314,6 +2434,92 @@ pl_str_replace:
     add rsi, 8
     mov rdi, r11
     rep movsb
+    mov rax, [rsp+56]
+    add rsp, 64
+    ret
+.str_replace_empty:
+    xor r8d, r8d
+    xor r9d, r9d
+.str_replace_empty_count:
+    cmp r9, [rsp+8]
+    jae .str_replace_empty_count_done
+    mov rsi, [rsp]
+    movzx eax, byte ptr [rsi+r9+8]
+    mov ecx, 1
+    cmp al, 0x80
+    jb .str_replace_empty_count_advance
+    mov ecx, 2
+    cmp al, 0xE0
+    jb .str_replace_empty_count_advance
+    mov ecx, 3
+    cmp al, 0xF0
+    jb .str_replace_empty_count_advance
+    mov ecx, 4
+.str_replace_empty_count_advance:
+    add r9, rcx
+    inc r8
+    jmp .str_replace_empty_count
+.str_replace_empty_count_done:
+    lea rax, [r8+1]
+    imul rax, [rsp+40]
+    add rax, [rsp+8]
+    mov rcx, rax
+    add rcx, 8
+    add rcx, 15
+    and rcx, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rcx
+    cmp rdx, qword ptr [HEAP_END]
+    ja .str_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov [rsp+56], rax
+    mov rdx, rax
+    mov rcx, [rsp+8]
+    lea rax, [r8+1]
+    imul rax, [rsp+40]
+    add rax, rcx
+    mov [rdx], rax
+    lea r11, [rdx+8]
+    mov rsi, [rsp+32]
+    add rsi, 8
+    mov rcx, [rsp+40]
+    mov rdi, r11
+    rep movsb
+    mov r11, rdi
+    xor r9d, r9d
+.str_replace_empty_loop:
+    cmp r9, [rsp+8]
+    jae .str_replace_empty_done
+    mov rsi, [rsp]
+    movzx eax, byte ptr [rsi+r9+8]
+    mov r10, 1
+    cmp al, 0x80
+    jb .str_replace_empty_copy
+    mov r10, 2
+    cmp al, 0xE0
+    jb .str_replace_empty_copy
+    mov r10, 3
+    cmp al, 0xF0
+    jb .str_replace_empty_copy
+    mov r10, 4
+.str_replace_empty_copy:
+    mov rsi, [rsp]
+    add rsi, r9
+    add rsi, 8
+    mov rdi, r11
+    mov rcx, r10
+    rep movsb
+    mov r11, rdi
+    mov rsi, [rsp+32]
+    add rsi, 8
+    mov rcx, [rsp+40]
+    mov rdi, r11
+    rep movsb
+    mov r11, rdi
+    add r9, r10
+    jmp .str_replace_empty_loop
+.str_replace_empty_done:
     mov rax, [rsp+56]
     add rsp, 64
     ret
@@ -2750,9 +2956,32 @@ pl_str_split:
     pop rbx
     ret
 .split_empty_sep:
-    mov r8, 1
+    xor r8d, r8d
+    xor r9d, r9d
+.split_empty_count:
+    cmp r9, r12
+    jae .split_empty_count_done
+    movzx eax, byte ptr [rbx+r9]
+    mov ecx, 1
+    cmp al, 0x80
+    jb .split_empty_count_advance
+    mov ecx, 2
+    cmp al, 0xE0
+    jb .split_empty_count_advance
+    mov ecx, 3
+    cmp al, 0xF0
+    jb .split_empty_count_advance
+    mov ecx, 4
+.split_empty_count_advance:
+    add r9, rcx
+    inc r8
+    jmp .split_empty_count
+.split_empty_count_done:
+    add r8, 2
     mov [rsp], r8
-    mov rcx, 16
+    lea rcx, [r8*8+8]
+    add rcx, 15
+    and rcx, -16
     mov rax, qword ptr [HEAP_CUR]
     mov rdx, rax
     add rdx, rcx
@@ -2760,10 +2989,35 @@ pl_str_split:
     ja .split_oom
     mov qword ptr [HEAP_CUR], rdx
     mov r15, rax
-    mov qword ptr [r15], 1
+    mov [r15], r8
     xor r11d, r11d
     mov rdi, rbx
-    mov rsi, r12
+    xor esi, esi
+    call .split_emit
+    xor r9d, r9d
+.split_empty_loop:
+    cmp r9, r12
+    jae .split_empty_final
+    movzx eax, byte ptr [rbx+r9]
+    mov r10, 1
+    cmp al, 0x80
+    jb .split_empty_copy
+    mov r10, 2
+    cmp al, 0xE0
+    jb .split_empty_copy
+    mov r10, 3
+    cmp al, 0xF0
+    jb .split_empty_copy
+    mov r10, 4
+.split_empty_copy:
+    lea rdi, [rbx+r9]
+    mov rsi, r10
+    call .split_emit
+    add r9, r10
+    jmp .split_empty_loop
+.split_empty_final:
+    mov rdi, rbx
+    xor esi, esi
     call .split_emit
     mov rax, r15
     add rsp, 64
@@ -2818,23 +3072,34 @@ pl_str_split_whitespace:
 .sw_count:
     cmp r9, r12
     jae .sw_count_done
-    movzx eax, byte ptr [rbx+r9]
-    cmp al, ' '
-    je .sw_space
-    cmp al, 9
-    jb .sw_word
-    cmp al, 13
-    jbe .sw_space
-.sw_word:
+    lea rdi, [rbx+r9]
+    mov rsi, r12
+    sub rsi, r9
+    call .utf8_space
+    test eax, eax
+    jnz .sw_count_space
     test r10, r10
-    jnz .sw_next
+    jnz .sw_count_content
     inc r8
     mov r10, 1
-    jmp .sw_next
-.sw_space:
+.sw_count_content:
+    movzx eax, byte ptr [rbx+r9]
+    mov ecx, 1
+    cmp al, 0x80
+    jb .sw_count_advance
+    mov ecx, 2
+    cmp al, 0xE0
+    jb .sw_count_advance
+    mov ecx, 3
+    cmp al, 0xF0
+    jb .sw_count_advance
+    mov ecx, 4
+.sw_count_advance:
+    add r9, rcx
+    jmp .sw_count
+.sw_count_space:
     xor r10d, r10d
-.sw_next:
-    inc r9
+    add r9, rax
     jmp .sw_count
 .sw_count_done:
     mov rcx, r8
@@ -2858,27 +3123,38 @@ pl_str_split_whitespace:
 .sw_skip:
     cmp r9, r12
     jae .sw_done
-    movzx eax, byte ptr [rbx+r9]
-    cmp al, ' '
-    je .sw_skip_inc
-    cmp al, 9
-    jb .sw_word_start
-    cmp al, 13
-    jbe .sw_skip_inc
+    lea rdi, [rbx+r9]
+    mov rsi, r12
+    sub rsi, r9
+    call .utf8_space
+    test eax, eax
+    jz .sw_word_start
+    add r9, rax
+    jmp .sw_skip
 .sw_word_start:
     mov r10, r9
 .sw_find_end:
     cmp r9, r12
     jae .sw_emit
+    lea rdi, [rbx+r9]
+    mov rsi, r12
+    sub rsi, r9
+    call .utf8_space
+    test eax, eax
+    jnz .sw_emit
     movzx eax, byte ptr [rbx+r9]
-    cmp al, ' '
-    je .sw_emit
-    cmp al, 9
-    jb .sw_advance
-    cmp al, 13
-    jbe .sw_emit
-.sw_advance:
-    inc r9
+    mov ecx, 1
+    cmp al, 0x80
+    jb .sw_find_advance
+    mov ecx, 2
+    cmp al, 0xE0
+    jb .sw_find_advance
+    mov ecx, 3
+    cmp al, 0xF0
+    jb .sw_find_advance
+    mov ecx, 4
+.sw_find_advance:
+    add r9, rcx
     jmp .sw_find_end
 .sw_emit:
     lea rdi, [rbx+r10]
@@ -2886,9 +3162,6 @@ pl_str_split_whitespace:
     sub rsi, r10
     call .split_emit
     jmp .sw_emit_loop
-.sw_skip_inc:
-    inc r9
-    jmp .sw_skip
 .sw_done:
     mov rax, r15
     add rsp, 64
@@ -2899,12 +3172,23 @@ pl_str_split_whitespace:
     pop rbx
     ret
 
-
 # pl_spawn_begin() -> Task* [pid, fd].
 .p2align 4
 .global pl_spawn_begin
 pl_spawn_begin:
     sub rsp, 64
+    mov rdx, qword ptr [ARENA_BASE]
+    test rdx, rdx
+    jz .spawn_err
+    mov rax, 0x400000
+    lock xadd qword ptr [rdx], rax
+    mov rcx, rax
+    add rcx, 0x400000
+    cmp rcx, 0x3fffff8
+    ja .spawn_err
+    add rdx, 8
+    add rdx, rax
+    mov [rsp+32], rdx
     lea rdi, [rsp]
     mov esi, 0x80000
     mov eax, 293
@@ -2926,6 +3210,10 @@ pl_spawn_begin:
     mov [rax], rcx
     test rcx, rcx
     jnz .spawn_parent
+    mov rax, [rsp+32]
+    mov qword ptr [0x01000000], rax
+    add rax, 0x400000
+    mov qword ptr [0x01000008], rax
     mov edi, [rsp]
     mov eax, 3
     syscall
@@ -2980,26 +3268,12 @@ pl_task_return:
     jne .task_return_fail
     jmp .task_return_close
 .task_return_string:
-    mov rsi, [rsp]
-    mov r9, [rsi]
-    mov [rsp+16], r9
     mov rsi, rsp
-    add rsi, 16
     mov edx, 8
     mov edi, r8d
     mov eax, 1
     syscall
     cmp rax, 8
-    jne .task_return_fail
-    mov rdx, [rsp+16]
-    test rdx, rdx
-    jz .task_return_close
-    mov rsi, [rsp]
-    add rsi, 8
-    mov edi, r8d
-    mov eax, 1
-    syscall
-    cmp rax, [rsp+16]
     jne .task_return_fail
 .task_return_close:
     mov edi, r8d
@@ -3040,24 +3314,10 @@ pl_task_await:
     jmp .task_await_finish
 .task_await_string:
     mov rdi, r8
-    lea rsi, [rsp+16]
+    lea rsi, [rsp+8]
     mov edx, 8
     call .task_read_exact
-    mov r9, [rsp+16]
-    mov rax, qword ptr [HEAP_CUR]
-    lea rcx, [rax+r9+8]
-    add rcx, 15
-    and rcx, -16
-    cmp rcx, qword ptr [HEAP_END]
-    ja .task_await_err
-    mov qword ptr [HEAP_CUR], rcx
-    mov [rax], r9
-    mov [rsp+24], rax
-    mov rdi, r8
-    lea rsi, [rax+8]
-    mov rdx, r9
-    call .task_read_exact
-    mov rax, [rsp+24]
+    mov rax, [rsp+8]
 .task_await_finish:
     mov [rsp+40], rax
     mov edi, r8d

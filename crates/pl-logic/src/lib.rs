@@ -627,13 +627,7 @@ impl<'a> Solver<'a> {
                 }
                 Ok(())
             }
-            LogicGoal::Not { goal, span } => {
-                if !goal_is_ground(goal, base) {
-                    return Err(format!(
-                        "`not` требует ground-аргументов (строка {})",
-                        span.start
-                    ));
-                }
+            LogicGoal::Not { goal, .. } => {
                 let mut inner = Vec::new();
                 let mut inner_cut = false;
                 self.prove(goal, base, &mut inner, &mut inner_cut, depth + 1, None)?;
@@ -820,20 +814,6 @@ fn term_key(term: &LogicTerm) -> String {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
-    }
-}
-
-fn goal_is_ground(goal: &LogicGoal, subst: &Subst) -> bool {
-    match goal {
-        LogicGoal::Atom { args, .. } => args.iter().all(|arg| is_ground(&resolve_term(arg, subst))),
-        LogicGoal::And { goals, .. } | LogicGoal::Or { goals, .. } => {
-            goals.iter().all(|goal| goal_is_ground(goal, subst))
-        }
-        LogicGoal::Not { goal, .. } => goal_is_ground(goal, subst),
-        LogicGoal::Is { target, expr, .. } => {
-            is_ground(&resolve_term(target, subst)) && eval_arith(expr, subst).is_ok()
-        }
-        LogicGoal::Cut { .. } | LogicGoal::True { .. } => true,
     }
 }
 

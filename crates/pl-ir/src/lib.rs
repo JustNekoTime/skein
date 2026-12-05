@@ -2048,6 +2048,9 @@ impl<'a> FunctionLowerer<'a> {
     where
         F: FnOnce(&mut Self) -> Result<Value, LowerError>,
     {
+        let start = self.function.body.len();
+        let value = child(self)?;
+        let child_insts: Vec<Inst> = self.function.body.drain(start..).collect();
         let task = self.alloc_reg(Type::Int);
         self.emit(Inst::SpawnBegin { dst: task });
         let pid = self.alloc_reg(Type::Int);
@@ -2073,23 +2076,7 @@ impl<'a> FunctionLowerer<'a> {
             else_label: parent_label,
         });
         self.emit(Inst::Label(child_label));
-        let value = child(self)?;
-        let supported = matches!(
-            value.ty,
-            Type::Unit
-                | Type::Int
-                | Type::Float
-                | Type::Bool
-                | Type::Char
-                | Type::Str
-                | Type::Bytes
-        );
-        if !supported {
-            return Err(LowerError::new(
-                format!("native spawn пока не умеет возвращать {}", value.ty.name()),
-                Span::default(),
-            ));
-        }
+        self.function.body.extend(child_insts);
         self.emit(Inst::TaskReturn {
             task,
             value: value.reg,

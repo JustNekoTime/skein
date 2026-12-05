@@ -5080,6 +5080,19 @@ fn main() {
     }
 
     #[test]
+    fn runs_logic_non_ground_negation() {
+        let output = run_src(
+            r#"rel p(Int)
+fact p(1)
+rel q(X: Int) { not p(X) }
+table q/1
+fn main() { println(len(solve q(?x))) }"#,
+        )
+        .unwrap();
+        assert_eq!(output, "0\n");
+    }
+
+    #[test]
     fn runs_logic_empty_mutual_tabling() {
         let output = run_src(
             r#"rel a(X: Int) { b(X) }

@@ -33,6 +33,14 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **12:05–12:53 — остаточные ограничения.** non-ground `not` как NAF;
+  структурированный `spawn` (список/запись/ADT) теперь параллелен через
+  глобальную shared mmap-арену 64 MiB (чанки 4 MiB, вложенный spawn
+  работает); `slice` проверяет UTF-8 boundaries;
+  `trim`/`split_whitespace` понимают Unicode whitespace; `split("")`/
+  `replace("", ...)` совпадают с Rust. Зачем: убрать реальные хвосты
+  M10f. Дало: тесты `runs_logic_non_ground_negation`,
+  `runs_native_structured_spawn`, `runs_native_unicode_text`.
 - **11:53–12:05 — native logic, параллельный async, blocking pool.**
   `pl-logic` вынесен в отдельный crate; native `solve` строит реальные
   `[record]`; `spawn`/`async fn` через pipe2+fork/clone, `await` читает
@@ -123,7 +131,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–12:05 — проверка.** 256 тестов, clippy чист, все примеры,
+- **23:35–12:53 — проверка.** 259 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

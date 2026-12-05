@@ -1177,9 +1177,7 @@ fn compile_function(
                     Type::Unit => 0,
                     Type::Int | Type::Bool | Type::Char => 1,
                     Type::Float => 2,
-                    Type::Str => 3,
-                    Type::Bytes => 4,
-                    _ => 1,
+                    Type::Str | Type::Bytes | Type::List(_) | Type::Record(_) | Type::Adt(_) => 3,
                 };
                 let kind = builder.ins().iconst(cl::I64, kind);
                 let callee = compiled
@@ -4033,6 +4031,104 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout),
                 "21\nhello\n2.500000\ntrue\n10\ndone\n"
             );
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_structured_spawn() {
+        let source = "type Boxed = Box(Int) | Empty\n\
+             fn main() {\n\
+             \x20 let xs = spawn { [1, 2, 3] }\n\
+             \x20 println(len(await xs))\n\
+             \x20 let r = spawn { %{name: \"Ada\", age: 36} }\n\
+             \x20 println((await r).name)\n\
+             \x20 let b = spawn { Box(9) }\n\
+             \x20 match await b { Box(v) => println(v), Empty => println(0) }\n\
+             \x20 let p = spawn { sleep(100); [1, 2] }\n\
+             \x20 let q = spawn { sleep(100); [3, 4] }\n\
+             \x20 println(len(await p) + len(await q))\n\
+             \x20 let outer = spawn {\n\
+             \x20   let inner = spawn { [5, 6] }\n\
+             \x20   await inner\n\
+             \x20 }\n\
+             \x20 println(len(await outer))\n\
+             }";
+        let expected = "3\nAda\n9\n4\n2\n";
+        let started = std::time::Instant::now();
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        let elapsed = started.elapsed();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        assert!(
+            elapsed < std::time::Duration::from_millis(350),
+            "structured parallel spawn took {elapsed:?}"
+        );
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_struct_spawn_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_unicode_text() {
+        let source = "fn main() {\n\
+             \x20 println(trim(&\"\\u{00a0} hi \\u{3000}\"))\n\
+             \x20 let parts = split_whitespace(&\"\\u{00a0}a\\u{3000}b\\u{2028}c \")\n\
+             \x20 for p in parts { println(p) }\n\
+             }";
+        let expected = "hi\na\nb\nc\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_unicode_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
             assert_eq!(output.status.code(), Some(0));
         }
     }
