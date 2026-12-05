@@ -5363,8 +5363,17 @@ mod tests {
              \x20 let text = \"hello\"\n\
              \x20 let c = &text[1]\n\
              \x20 println(*c)\n\
+             \x20 let a = 1\n\
+             \x20 let b = 2\n\
+             \x20 let refs: [&Int] = [&a, &b]\n\
+             \x20 println(*refs[0])\n\
+             \x20 println(*refs[1])\n\
+             \x20 let rec: %{a: &Int, b: &Int} = %{a: &a, b: &b}\n\
+             \x20 println(*rec.a)\n\
+             \x20 println(*rec.b)\n\
+             \x20 println(show(refs))\n\
              }";
-        let expected = "42\n42\nBob\n42\n10\ne\n";
+        let expected = "42\n42\nBob\n42\n10\ne\n1\n2\n1\n2\n[<ref>, <ref>]\n";
         let elf = compile_src(source);
         let output = run_elf(&elf);
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
@@ -5454,12 +5463,14 @@ mod tests {
 
         let programs = [
             (
-                "fn identity[T](x: T) -> T { x }\n\
+                "type Color = Red | Green\n\
+                 fn identity[T](x: T) -> T { x }\n\
                  fn pair[A, B](a: A, b: B) -> (A, B) { (a, b) }\n\
                  fn max_of[T: Ord](a: T, b: T) -> T { if compare(a, b) > 0 { a } else { b } }\n\
                  fn double[T: Add](x: T) -> T { add(x, x) }\n\
                  fn same[T: Eq](a: T, b: T) -> Bool { eq(a, b) }\n\
                  fn render[T: Show](x: T) -> Str { show(x) }\n\
+                 fn empty[T]() -> [T] { [] }\n\
                  fn main() {\n\
                  \x20 println(identity(42))\n\
                  \x20 println(identity(\"hi\"))\n\
@@ -5472,8 +5483,14 @@ mod tests {
                  \x20 println(same(\"a\", \"b\"))\n\
                  \x20 println(render(123))\n\
                  \x20 println([1, 2, 3])\n\
+                 \x20 println(show([1, 2]))\n\
+                 \x20 println(show((1, \"x\")))\n\
+                 \x20 println(show(Some(3)))\n\
+                 \x20 println(show(Red))\n\
+                 \x20 let empty_ints: [Int] = empty()\n\
+                 \x20 println(len(empty_ints))\n\
                  }",
-                "42\nhi\n(1, x)\n7\nb\n42\nabab\ntrue\nfalse\n123\n[1, 2, 3]\n",
+                "42\nhi\n(1, x)\n7\nb\n42\nabab\ntrue\nfalse\n123\n[1, 2, 3]\n[1, 2]\n(1, x)\nSome(3)\nRed()\n0\n",
             ),
             (
                 "trait Describe[T] {\n\

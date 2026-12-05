@@ -33,6 +33,12 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **16:21–16:37 — native show/str агрегатов и мелкие детали.**
+  `show`/`str` для списков/tuple/записей/ADT, `println` ADT, display-
+  order записей, `show` для File/Task/handle-типов, ссылки в списках и
+  записях (`ElemType::Ref`), вывод type-параметра из expected-типа для
+  return-only generic. Зачем: закрыть мелкие расхождения. Дало:
+  `show([1,2])`, `show(Some(3))`, `[&Int]`, `fn empty[T]() -> [T]`.
 - **15:58–16:21 — native generics/traits/modules/rows/stack effects.**
   мономорфизация generic-функций, builtin `add`/`sub`/`mul`/`div`/
   `compare`, trait-резолвинг с impl'ами/default/generic impl, сбор
@@ -181,7 +187,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–16:21 — проверка.** 273 теста, clippy чист, все примеры,
+- **23:35–16:37 — проверка.** 273 теста, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).
