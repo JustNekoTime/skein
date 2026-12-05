@@ -107,7 +107,8 @@ fn cl_type(ty: Type) -> Option<cl::Type> {
         | Type::List(_)
         | Type::NestedList(_)
         | Type::Record(_)
-        | Type::Adt(_) => Some(cl::I64),
+        | Type::Adt(_)
+        | Type::Ref(_) => Some(cl::I64),
         Type::Float => Some(cl::F64),
         Type::Bool => Some(cl::I8),
         Type::Unit => None,
@@ -1350,7 +1351,7 @@ fn compile_function(
                 };
                 let kind = match ty {
                     Type::Unit => 0,
-                    Type::Int | Type::Bool | Type::Char => 1,
+                    Type::Int | Type::Bool | Type::Char | Type::Ref(_) => 1,
                     Type::Float => 2,
                     Type::Str
                     | Type::Bytes
@@ -2123,6 +2124,44 @@ fn compile_function(
                         .store(MemFlags::new(), value, ptr, (index as i32) * 8);
                 }
                 builder.def_var(variables[dst.0 as usize], ptr);
+            }
+            Inst::BoxNew { dst, value, ty } => {
+                let size = builder.ins().iconst(cl::I64, 8);
+                let alloc = compiled
+                    .module
+                    .declare_func_in_func(compiled.alloc_id, builder.func);
+                let call = builder.ins().call(alloc, &[size]);
+                let ptr = builder.inst_results(call)[0];
+                if let Some(value) = value {
+                    let mut value = builder.use_var(variables[value.0 as usize]);
+                    if *ty == Type::Bool {
+                        value = builder.ins().uextend(cl::I64, value);
+                    } else if *ty == Type::Float {
+                        value = builder.ins().bitcast(cl::I64, MemFlags::new(), value);
+                    }
+                    builder.ins().store(MemFlags::new(), value, ptr, 0);
+                }
+                builder.def_var(variables[dst.0 as usize], ptr);
+            }
+            Inst::LoadRef { dst, ptr, ty } => {
+                let ptr = builder.use_var(variables[ptr.0 as usize]);
+                let raw = builder.ins().load(cl::I64, MemFlags::new(), ptr, 0);
+                let value = match ty {
+                    Type::Bool => builder.ins().ireduce(cl::I8, raw),
+                    Type::Float => builder.ins().bitcast(cl::F64, MemFlags::new(), raw),
+                    _ => raw,
+                };
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StoreRef { ptr, value, ty } => {
+                let ptr = builder.use_var(variables[ptr.0 as usize]);
+                let mut value = builder.use_var(variables[value.0 as usize]);
+                if *ty == Type::Bool {
+                    value = builder.ins().uextend(cl::I64, value);
+                } else if *ty == Type::Float {
+                    value = builder.ins().bitcast(cl::I64, MemFlags::new(), value);
+                }
+                builder.ins().store(MemFlags::new(), value, ptr, 0);
             }
             Inst::FieldLoad {
                 dst,
@@ -5281,6 +5320,108 @@ mod tests {
             let elf = compile_src_with(source, Target::Aarch64);
             let path = std::env::temp_dir().join(format!(
                 "pl_native_arm_linear_record_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_references_and_mutation() {
+        let source = "fn add_one(x: &Int) -> Int { *x + 1 }\n\
+             fn main() {\n\
+             \x20 let x = 41\n\
+             \x20 let r = &x\n\
+             \x20 println(add_one(r))\n\
+             \x20 let mut y = 1\n\
+             \x20 { let m = &mut y; *m := 42 }\n\
+             \x20 println(y)\n\
+             \x20 let mut user = %{profile: %{name: \"Ada\", age: 1}}\n\
+             \x20 let name = &mut user.profile.name\n\
+             \x20 let age = &mut user.profile.age\n\
+             \x20 *name := \"Bob\"\n\
+             \x20 *age := 42\n\
+             \x20 println(user.profile.name)\n\
+             \x20 println(user.profile.age)\n\
+             \x20 let mut xs = [1, 2]\n\
+             \x20 let first = &mut xs[0]\n\
+             \x20 *first := 10\n\
+             \x20 println(xs[0])\n\
+             \x20 let text = \"hello\"\n\
+             \x20 let c = &text[1]\n\
+             \x20 println(*c)\n\
+             }";
+        let expected = "42\n42\nBob\n42\n10\ne\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_refs_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_reference_functions_and_bytes() {
+        let source = "fn identity_ref(x: &Int) -> &Int { x }\n\
+             fn bytes_len_ref(x: &Bytes) -> Int { bytes_len(x) }\n\
+             fn main() {\n\
+             \x20 let x = 41\n\
+             \x20 let r = identity_ref(&x)\n\
+             \x20 println(*r)\n\
+             \x20 let data = b\"abc\"\n\
+             \x20 println(bytes_len_ref(&data))\n\
+             \x20 let s = \"hello\"\n\
+             \x20 println(starts_with(&s, \"he\"))\n\
+             }";
+        let expected = "41\n3\ntrue\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_ref_funcs_{}_{}.elf",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

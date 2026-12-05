@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **15:32–15:58 — native references/borrowing.** `Type::Ref`,
+  `BoxNew`/`LoadRef`/`StoreRef`, упаковка локалей в ref-функциях;
+  `&`/`&mut`/`*`, присваивание через ссылки, borrow splitting по полям,
+  индексам списков/tuple и строкам; ref-параметры/возвраты; deref
+  ref-аргументов builtins; `eq` для Bytes/Str; `text[i]` → `Char`.
+  Зачем: закрыть крупный блок ссылок. Дало: native `borrow*.pl`,
+  `nll.pl`, `return_ref.pl`, `elf_patch.pl` на x86-64/ARM64.
 - **15:10–15:32 — native polish.** `print`; вывод `T` для `chan()` из
   `send`/`recv`; рекурсивные generic ADT через placeholder-layout;
   record-алиасы (`linear type Ticket = %{...}`); совместимость
@@ -167,7 +174,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–15:32 — проверка.** 270 тестов, clippy чист, все примеры,
+- **23:35–15:58 — проверка.** 272 теста, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

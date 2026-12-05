@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.53 (черновик)
+**Версия:** 0.54 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.53 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.27).
+- [x] Дизайн-док v0.54 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.28).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.27 — 270.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.28 — 272.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1186,7 +1186,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 270 тестов после M10a–f.27 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs, TCP/Chan/Shared/Mutex, print, shared heap).
+- 272 теста после M10a–f.28 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing).
 
 ---
 
@@ -1413,6 +1413,7 @@ fn main() {
 - [x] **M10f.25:** native nested lists and generic ADTs.
 - [x] **M10f.26:** native TCP, Chan/Shared/Mutex, type_of shapes.
 - [x] **M10f.27:** native print, recursive generics, shared heap, float trim.
+- [x] **M10f.28:** native references and borrowing.
 - [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,

@@ -64,6 +64,15 @@ pub struct RecordLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AdtId(pub u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RefId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefInfo {
+    pub mutable: bool,
+    pub inner: Type,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdtVariant {
     pub name: String,
@@ -91,6 +100,7 @@ pub enum Type {
     Record(RecordId),
     Adt(AdtId),
     NestedList(u32),
+    Ref(RefId),
 }
 
 impl Type {
@@ -107,6 +117,7 @@ impl Type {
             Type::Record(id) => format!("record#{}", id.0),
             Type::Adt(id) => format!("adt#{}", id.0),
             Type::NestedList(_) => "list".to_string(),
+            Type::Ref(_) => "Ref".to_string(),
         }
     }
 }
@@ -596,6 +607,21 @@ pub enum Inst {
         offset: u32,
         ty: ElemType,
     },
+    BoxNew {
+        dst: Reg,
+        value: Option<Reg>,
+        ty: Type,
+    },
+    LoadRef {
+        dst: Reg,
+        ptr: Reg,
+        ty: Type,
+    },
+    StoreRef {
+        ptr: Reg,
+        value: Reg,
+        ty: Type,
+    },
     AdtMake {
         dst: Reg,
         adt: AdtId,
@@ -695,6 +721,7 @@ struct Layouts {
     adt_by_name: HashMap<String, AdtId>,
     builtin_adts: HashMap<(String, Vec<ElemType>), AdtId>,
     list_elems: Vec<ElemType>,
+    refs: Vec<RefInfo>,
     generic_adts: HashMap<String, pl_ast::TypeDecl>,
     record_aliases: HashMap<String, TypeExpr>,
     generic_constructors: HashMap<String, GenericConstructor>,
@@ -867,6 +894,19 @@ impl Layouts {
             max_fields,
         };
         Ok(Type::Adt(id))
+    }
+
+    fn intern_ref(&mut self, mutable: bool, inner: Type) -> RefId {
+        if let Some(index) = self
+            .refs
+            .iter()
+            .position(|info| info.mutable == mutable && info.inner == inner)
+        {
+            return RefId(index as u32);
+        }
+        let id = RefId(self.refs.len() as u32);
+        self.refs.push(RefInfo { mutable, inner });
+        id
     }
 
     fn intern_list_elem(&mut self, elem: ElemType) -> u32 {
@@ -1059,12 +1099,35 @@ fn lower_function(
         next_label: 0,
         task_types: HashMap::new(),
         pending_chans: HashMap::new(),
+        box_locals: block_has_ref(&decl.body),
+        boxed_regs: HashMap::new(),
     };
 
     for (param, ty) in decl.params.iter().zip(signature.params.iter()) {
         let reg = lowerer.alloc_reg(*ty);
         lowerer.function.params.push(reg);
         lowerer.locals[0].insert(param.name.name.clone(), Value::scalar(*ty, reg));
+    }
+    if lowerer.box_locals {
+        for (param, ty) in decl.params.iter().zip(signature.params.iter()) {
+            if matches!(ty, Type::Ref(_)) {
+                continue;
+            }
+            let Some(value) = lowerer.locals[0].get(&param.name.name).copied() else {
+                continue;
+            };
+            let Some(reg) = value.reg else {
+                continue;
+            };
+            let box_reg = lowerer.alloc_reg(Type::Int);
+            lowerer.emit(Inst::BoxNew {
+                dst: box_reg,
+                value: Some(reg),
+                ty: *ty,
+            });
+            lowerer.boxed_regs.insert(box_reg, *ty);
+            lowerer.locals[0].insert(param.name.name.clone(), Value::scalar(*ty, box_reg));
+        }
     }
 
     let value = if lowerer.function.ret == Type::Unit {
@@ -1110,7 +1173,7 @@ fn lower_function(
                             elems: Vec::new(),
                         });
                     }
-                    Type::Record(_) | Type::Adt(_) => {
+                    Type::Record(_) | Type::Adt(_) | Type::Ref(_) => {
                         lowerer.emit(Inst::ConstInt { dst: reg, value: 0 });
                     }
                     Type::Unit => {}
@@ -1255,6 +1318,10 @@ fn elem_type_from(ty: Type, span: Span, layouts: &mut Layouts) -> Result<ElemTyp
         Type::NestedList(id) => Ok(ElemType::List(id)),
         Type::Adt(id) => Ok(ElemType::Adt(id)),
         Type::Record(id) => Ok(ElemType::Record(id)),
+        Type::Ref(_) => Err(LowerError::new(
+            "ссылки внутри агрегатов в native пока не поддерживаются",
+            span,
+        )),
         other => Err(LowerError::new(
             format!(
                 "значение типа {} пока не поддерживается здесь",
@@ -1267,6 +1334,10 @@ fn elem_type_from(ty: Type, span: Span, layouts: &mut Layouts) -> Result<ElemTyp
 
 fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerError> {
     match ty {
+        TypeExpr::Ref { mutable, inner, .. } => {
+            let inner = type_from_expr(inner, layouts)?;
+            Ok(Type::Ref(layouts.intern_ref(*mutable, inner)))
+        }
         TypeExpr::Named { path, args, span } => {
             let Some(name) = path.last() else {
                 return Err(LowerError::new("пустой тип", *span));
@@ -1411,6 +1482,62 @@ fn is_integer_type(name: &str) -> bool {
             | "isize"
             | "usize"
     )
+}
+
+fn block_has_ref(block: &Block) -> bool {
+    block.stmts.iter().any(stmt_has_ref)
+}
+
+fn stmt_has_ref(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Let { value, .. } => expr_has_ref(value),
+        Stmt::Assign { target, value, .. } => expr_has_ref(target) || expr_has_ref(value),
+        Stmt::Expr(expr) => expr_has_ref(expr),
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has_ref),
+        Stmt::While { cond, body, .. } => expr_has_ref(cond) || block_has_ref(body),
+        Stmt::For { iterable, body, .. } => expr_has_ref(iterable) || block_has_ref(body),
+        Stmt::Break { .. } | Stmt::Continue { .. } => false,
+    }
+}
+
+fn expr_has_ref(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ref { .. } => true,
+        Expr::List { items, .. } | Expr::Tuple { items, .. } => items.iter().any(expr_has_ref),
+        Expr::Record { fields, .. } => fields.iter().any(|(_, value)| expr_has_ref(value)),
+        Expr::Unary { expr, .. } | Expr::Question { expr, .. } | Expr::Await { expr, .. } => {
+            expr_has_ref(expr)
+        }
+        Expr::Binary { lhs, rhs, .. } => expr_has_ref(lhs) || expr_has_ref(rhs),
+        Expr::Pipeline { stages, .. } => stages.iter().any(expr_has_ref),
+        Expr::Call { callee, args, .. } => expr_has_ref(callee) || args.iter().any(expr_has_ref),
+        Expr::Field { base, .. } => expr_has_ref(base),
+        Expr::Index { base, index, .. } => expr_has_ref(base) || expr_has_ref(index),
+        Expr::Lambda { body, .. } => expr_has_ref(body),
+        Expr::If {
+            cond,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            expr_has_ref(cond)
+                || block_has_ref(then_block)
+                || else_branch.as_deref().is_some_and(expr_has_ref)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_has_ref(scrutinee)
+                || arms.iter().any(|arm| {
+                    arm.guard.as_ref().is_some_and(expr_has_ref) || expr_has_ref(&arm.body)
+                })
+        }
+        Expr::Block(block) => block_has_ref(block),
+        Expr::SectionLeft { lhs, .. } => expr_has_ref(lhs),
+        Expr::SectionRight { rhs, .. } => expr_has_ref(rhs),
+        Expr::Spawn { block, .. } => block_has_ref(block),
+        _ => false,
+    }
 }
 
 fn expr_diverges(expr: &Expr) -> bool {
@@ -1566,6 +1693,8 @@ struct FunctionLowerer<'a> {
     next_label: u32,
     task_types: HashMap<Reg, Type>,
     pending_chans: HashMap<Reg, Option<ElemType>>,
+    box_locals: bool,
+    boxed_regs: HashMap<Reg, Type>,
 }
 
 impl<'a> FunctionLowerer<'a> {
@@ -1600,7 +1729,34 @@ impl<'a> FunctionLowerer<'a> {
         })
     }
 
+    fn load_local(&mut self, value: Value) -> Result<Value, LowerError> {
+        if let Some(reg) = value.reg {
+            if let Some(ty) = self.boxed_regs.get(&reg).copied() {
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::LoadRef { dst, ptr: reg, ty });
+                return Ok(Value::scalar(ty, dst));
+            }
+        }
+        Ok(value)
+    }
+
     fn define(&mut self, name: String, value: Value) {
+        if self.box_locals && value.ty != Type::Unit {
+            if let Some(reg) = value.reg {
+                let box_reg = self.alloc_reg(Type::Int);
+                self.emit(Inst::BoxNew {
+                    dst: box_reg,
+                    value: Some(reg),
+                    ty: value.ty,
+                });
+                self.boxed_regs.insert(box_reg, value.ty);
+                self.locals
+                    .last_mut()
+                    .expect("local scope")
+                    .insert(name, Value::scalar(value.ty, box_reg));
+                return;
+            }
+        }
         self.locals
             .last_mut()
             .expect("local scope")
@@ -1665,26 +1821,94 @@ impl<'a> FunctionLowerer<'a> {
                 span,
                 ..
             } => {
-                let Expr::Ident(ident) = target else {
-                    return Err(LowerError::new(
-                        "нативный бэкенд M4a поддерживает присваивание только переменным",
-                        *span,
-                    ));
-                };
-                let target = self.lookup(&ident.name, ident.span)?;
-                let value = self.lower_expr(value)?;
-                if target.ty != value.ty {
-                    return Err(LowerError::new(
-                        format!(
-                            "несовместимые типы присваивания: {} и {}",
-                            target.ty.name(),
-                            value.ty.name()
-                        ),
-                        *span,
-                    ));
-                }
-                if let (Some(dst), Some(src)) = (target.reg, value.reg) {
-                    self.emit(Inst::Copy { dst, src });
+                match target {
+                    Expr::Ident(ident) => {
+                        let target = self.lookup(&ident.name, ident.span)?;
+                        let value = self.lower_expr(value)?;
+                        if !self.types_compatible(target.ty, value.ty) {
+                            return Err(LowerError::new(
+                                format!(
+                                    "несовместимые типы присваивания: {} и {}",
+                                    target.ty.name(),
+                                    value.ty.name()
+                                ),
+                                *span,
+                            ));
+                        }
+                        let (Some(dst), Some(src)) = (target.reg, value.reg) else {
+                            return Err(LowerError::new("присваивание без регистра", *span));
+                        };
+                        if self.boxed_regs.contains_key(&dst) {
+                            self.emit(Inst::StoreRef {
+                                ptr: dst,
+                                value: src,
+                                ty: target.ty,
+                            });
+                        } else {
+                            self.emit(Inst::Copy { dst, src });
+                        }
+                    }
+                    Expr::Unary {
+                        op: UnOp::Deref,
+                        expr,
+                        ..
+                    } => {
+                        let reference = self.lower_expr(expr)?;
+                        let Type::Ref(id) = reference.ty else {
+                            return Err(LowerError::new(
+                                "присваивание по `*` ожидает ссылку",
+                                *span,
+                            ));
+                        };
+                        let info = self.layouts.refs[id.0 as usize];
+                        let value = self.lower_expr(value)?;
+                        if !self.types_compatible(info.inner, value.ty) {
+                            return Err(LowerError::new(
+                                format!(
+                                    "несовместимые типы присваивания: {} и {}",
+                                    info.inner.name(),
+                                    value.ty.name()
+                                ),
+                                *span,
+                            ));
+                        }
+                        let (Some(ptr), Some(src)) = (reference.reg, value.reg) else {
+                            return Err(LowerError::new("присваивание без регистра", *span));
+                        };
+                        self.emit(Inst::StoreRef {
+                            ptr,
+                            value: src,
+                            ty: info.inner,
+                        });
+                    }
+                    Expr::Field { .. } | Expr::Index { .. } => {
+                        let (ptr, ty) = self.lower_lvalue(target, true, *span)?;
+                        let value = self.lower_expr(value)?;
+                        if !self.types_compatible(ty, value.ty) {
+                            return Err(LowerError::new(
+                                format!(
+                                    "несовместимые типы присваивания: {} и {}",
+                                    ty.name(),
+                                    value.ty.name()
+                                ),
+                                *span,
+                            ));
+                        }
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("значение без регистра", *span));
+                        };
+                        self.emit(Inst::StoreRef {
+                            ptr,
+                            value: src,
+                            ty,
+                        });
+                    }
+                    _ => {
+                        return Err(LowerError::new(
+                            "нативный бэкенд не поддерживает такое присваивание",
+                            *span,
+                        ));
+                    }
                 }
                 Ok(Value::unit())
             }
@@ -1798,6 +2022,7 @@ impl<'a> FunctionLowerer<'a> {
                                     *span,
                                 )
                             })?;
+                            let value = self.load_local(value)?;
                             match value.ty {
                                 Type::Str => value,
                                 Type::Int => {
@@ -1895,7 +2120,15 @@ impl<'a> FunctionLowerer<'a> {
             Expr::Pipeline { stages, span } => self.lower_pipeline(stages, *span),
             Expr::Question { expr, span } => self.lower_question(expr, *span),
             Expr::Solve { goal, span } => self.lower_solve(goal, *span),
-            Expr::Ref { expr, .. } => self.lower_expr(expr),
+            Expr::Ref {
+                mutable,
+                expr,
+                span,
+            } => {
+                let (ptr, inner) = self.lower_lvalue(expr, *mutable, *span)?;
+                let id = self.layouts.intern_ref(*mutable, inner);
+                Ok(Value::scalar(Type::Ref(id), ptr))
+            }
             Expr::Spawn { block, .. } => self.lower_spawn(block),
             Expr::Await { expr, .. } => self.lower_await(expr),
             Expr::Bytes { value, .. } => {
@@ -1908,6 +2141,13 @@ impl<'a> FunctionLowerer<'a> {
             }
             Expr::Ident(ident) => {
                 if let Some(value) = self.try_lookup(&ident.name) {
+                    if let Some(reg) = value.reg {
+                        if let Some(ty) = self.boxed_regs.get(&reg).copied() {
+                            let dst = self.alloc_reg(ty);
+                            self.emit(Inst::LoadRef { dst, ptr: reg, ty });
+                            return Ok(Value::scalar(ty, dst));
+                        }
+                    }
                     return Ok(value);
                 }
                 if let Some(info) = self.layouts.constructors.get(&ident.name).cloned() {
@@ -1941,6 +2181,9 @@ impl<'a> FunctionLowerer<'a> {
             } => self.lower_match(scrutinee, arms, *span, None),
             Expr::Unary { op, expr, span } => {
                 let value = self.lower_expr(expr)?;
+                if matches!(op, UnOp::Deref) {
+                    return self.deref_value(value, *span);
+                }
                 let (op, ty) = match op {
                     UnOp::Neg if value.ty == Type::Int => (UnaryOp::Neg, Type::Int),
                     UnOp::Neg if value.ty == Type::Float => (UnaryOp::Neg, Type::Float),
@@ -2052,6 +2295,23 @@ impl<'a> FunctionLowerer<'a> {
                     self.emit(Inst::Label(ok));
                     return Ok(Value::unit());
                 }
+                if name == "eq" && args.len() == 2 {
+                    let left = self.lower_expr(&args[0])?;
+                    let right = self.lower_expr(&args[1])?;
+                    if left.ty == Type::Bytes || right.ty == Type::Bytes {
+                        return self.lower_bytes_binary(AstBinOp::Eq, left, right, *span);
+                    }
+                    if left.ty == Type::Str || right.ty == Type::Str {
+                        return self.lower_string_binary(AstBinOp::Eq, left, right, *span);
+                    }
+                    let (op, ty) = binary_type(AstBinOp::Eq, left.ty, right.ty, *span)?;
+                    let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
+                        return Err(LowerError::new("eq без регистра", *span));
+                    };
+                    let dst = self.alloc_reg(ty);
+                    self.emit(Inst::Binary { dst, op, lhs, rhs });
+                    return Ok(Value::scalar(ty, dst));
+                }
                 if name == "assert_eq" && args.len() == 2 {
                     let left = self.lower_expr(&args[0])?;
                     let right = self.lower_expr(&args[1])?;
@@ -2087,7 +2347,7 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 2 {
                         return Err(LowerError::new(format!("{name} ожидает две Str"), *span));
                     }
-                    let text = self.lower_expr(&args[0])?;
+                    let text = self.lower_ref_arg(&args[0])?;
                     let pattern = self.lower_expr(&args[1])?;
                     if text.ty != Type::Str || pattern.ty != Type::Str {
                         return Err(LowerError::new(format!("{name} ожидает две Str"), *span));
@@ -2107,7 +2367,7 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 1 {
                         return Err(LowerError::new("trim ожидает Str", *span));
                     }
-                    let text = self.lower_expr(&args[0])?;
+                    let text = self.lower_ref_arg(&args[0])?;
                     if text.ty != Type::Str {
                         return Err(LowerError::new("trim ожидает Str", args[0].span()));
                     }
@@ -2122,7 +2382,7 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 1 {
                         return Err(LowerError::new("split_whitespace ожидает Str", *span));
                     }
-                    let text = self.lower_expr(&args[0])?;
+                    let text = self.lower_ref_arg(&args[0])?;
                     if text.ty != Type::Str {
                         return Err(LowerError::new(
                             "split_whitespace ожидает Str",
@@ -2141,7 +2401,7 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 2 {
                         return Err(LowerError::new("split ожидает две Str", *span));
                     }
-                    let text = self.lower_expr(&args[0])?;
+                    let text = self.lower_ref_arg(&args[0])?;
                     let separator = self.lower_expr(&args[1])?;
                     if text.ty != Type::Str || separator.ty != Type::Str {
                         return Err(LowerError::new("split ожидает две Str", *span));
@@ -2162,7 +2422,7 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 3 {
                         return Err(LowerError::new("replace ожидает три Str", *span));
                     }
-                    let text = self.lower_expr(&args[0])?;
+                    let text = self.lower_ref_arg(&args[0])?;
                     let from = self.lower_expr(&args[1])?;
                     let to = self.lower_expr(&args[2])?;
                     if text.ty != Type::Str || from.ty != Type::Str || to.ty != Type::Str {
@@ -2184,7 +2444,7 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 3 {
                         return Err(LowerError::new("slice ожидает Str, Int и Int", *span));
                     }
-                    let text = self.lower_expr(&args[0])?;
+                    let text = self.lower_ref_arg(&args[0])?;
                     let start = self.lower_expr(&args[1])?;
                     let end = self.lower_expr(&args[2])?;
                     if text.ty != Type::Str || start.ty != Type::Int || end.ty != Type::Int {
@@ -2213,8 +2473,8 @@ impl<'a> FunctionLowerer<'a> {
                             *span,
                         ));
                     }
-                    let data = self.lower_expr(&args[0])?;
-                    let section = self.lower_expr(&args[1])?;
+                    let data = self.lower_ref_arg(&args[0])?;
+                    let section = self.lower_ref_arg(&args[1])?;
                     if data.ty != Type::Bytes || section.ty != Type::Str {
                         return Err(LowerError::new(
                             format!("{name} ожидает Bytes и Str"),
@@ -2243,7 +2503,7 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 1 {
                         return Err(LowerError::new("elf_is_valid ожидает Bytes", *span));
                     }
-                    let data = self.lower_expr(&args[0])?;
+                    let data = self.lower_ref_arg(&args[0])?;
                     if data.ty != Type::Bytes {
                         return Err(LowerError::new(
                             "elf_is_valid ожидает Bytes",
@@ -2264,7 +2524,7 @@ impl<'a> FunctionLowerer<'a> {
                             *span,
                         ));
                     }
-                    let data = self.lower_expr(&args[0])?;
+                    let data = self.lower_ref_arg(&args[0])?;
                     let offset = self.lower_expr(&args[1])?;
                     if data.ty != Type::Bytes || offset.ty != Type::Int {
                         return Err(LowerError::new(
@@ -2290,7 +2550,7 @@ impl<'a> FunctionLowerer<'a> {
                             *span,
                         ));
                     }
-                    let data = self.lower_expr(&args[0])?;
+                    let data = self.lower_ref_arg(&args[0])?;
                     let offset = self.lower_expr(&args[1])?;
                     let value = self.lower_expr(&args[2])?;
                     if data.ty != Type::Bytes || offset.ty != Type::Int || value.ty != Type::Int {
@@ -2341,7 +2601,7 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 1 {
                         return Err(LowerError::new("parse_float ожидает Str", *span));
                     }
-                    let text = self.lower_expr(&args[0])?;
+                    let text = self.lower_ref_arg(&args[0])?;
                     if text.ty != Type::Str {
                         return Err(LowerError::new("parse_float ожидает Str", args[0].span()));
                     }
@@ -2356,7 +2616,7 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 1 {
                         return Err(LowerError::new("parse_int ожидает Str", *span));
                     }
-                    let text = self.lower_expr(&args[0])?;
+                    let text = self.lower_ref_arg(&args[0])?;
                     if text.ty != Type::Str {
                         return Err(LowerError::new("parse_int ожидает Str", args[0].span()));
                     }
@@ -3337,14 +3597,14 @@ impl<'a> FunctionLowerer<'a> {
             }
             "read" => {
                 arity(1)?;
-                let file = self.lower_expr(&args[0])?;
+                let file = self.lower_maybe_ref_arg(&args[0])?;
                 let base = self.file_parts(file, span)?;
                 let content = self.file_field_load(base, 0)?;
                 Ok(Some(Value::scalar(Type::Str, content)))
             }
             "write" | "append" => {
                 arity(2)?;
-                let file = self.lower_expr(&args[0])?;
+                let file = self.lower_maybe_ref_arg(&args[0])?;
                 let data = self.lower_expr(&args[1])?;
                 if data.ty != Type::Str {
                     return Err(LowerError::new("write ожидает Str", span));
@@ -3448,7 +3708,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "read_line" => {
                 arity(1)?;
-                let file = self.lower_expr(&args[0])?;
+                let file = self.lower_maybe_ref_arg(&args[0])?;
                 let base = self.file_parts(file, span)?;
                 let content = self.file_field_load(base, 0)?;
                 let cursor = self.file_field_load(base, 1)?;
@@ -3527,7 +3787,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "read_bytes" => {
                 arity(2)?;
-                let file = self.lower_expr(&args[0])?;
+                let file = self.lower_maybe_ref_arg(&args[0])?;
                 let count = self.lower_expr(&args[1])?;
                 if count.ty != Type::Int {
                     return Err(LowerError::new("read_bytes ожидает Int", span));
@@ -3582,7 +3842,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "seek" => {
                 arity(2)?;
-                let file = self.lower_expr(&args[0])?;
+                let file = self.lower_maybe_ref_arg(&args[0])?;
                 let position = self.lower_expr(&args[1])?;
                 if position.ty != Type::Int {
                     return Err(LowerError::new("seek ожидает Int", span));
@@ -3596,7 +3856,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "truncate" => {
                 arity(1)?;
-                let file = self.lower_expr(&args[0])?;
+                let file = self.lower_maybe_ref_arg(&args[0])?;
                 let base = self.file_parts(file, span)?;
                 let content = self.file_field_load(base, 0)?;
                 let cursor = self.file_field_load(base, 1)?;
@@ -3623,7 +3883,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "close" => {
                 arity(1)?;
-                let file = self.lower_expr(&args[0])?;
+                let file = self.lower_maybe_ref_arg(&args[0])?;
                 let base = self.file_parts(file, span)?;
                 let content = self.file_field_load(base, 0)?;
                 let path = self.file_field_load(base, 3)?;
@@ -4321,6 +4581,9 @@ impl<'a> FunctionLowerer<'a> {
                 return Err(LowerError::new("map: список списков не поддержан", span));
             }
             Type::NestedList(id) => ElemType::List(id),
+            Type::Ref(_) => {
+                return Err(LowerError::new("map: ссылки в списке не поддержаны", span));
+            }
             Type::Unit => return Err(LowerError::new("map: лямбда вернула Unit", span)),
         };
         let out_ty = Type::List(out_elem);
@@ -5004,7 +5267,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "chars" => {
                 arity(1)?;
-                let value = self.lower_expr(&args[0])?;
+                let value = self.lower_ref_arg(&args[0])?;
                 if value.ty != Type::Str {
                     return Err(LowerError::new("chars ожидает Str", span));
                 }
@@ -5833,7 +6096,7 @@ impl<'a> FunctionLowerer<'a> {
                     elems: Vec::new(),
                 });
             }
-            Type::Record(_) | Type::Adt(_) => {
+            Type::Record(_) | Type::Adt(_) | Type::Ref(_) => {
                 self.emit(Inst::ConstInt { dst, value: 0 });
             }
             Type::Unit => {
@@ -6510,13 +6773,267 @@ impl<'a> FunctionLowerer<'a> {
         Ok(Value::scalar(Type::Record(id), dst))
     }
 
+    fn ptr_offset(&mut self, base: Reg, offset: i64) -> Result<Reg, LowerError> {
+        let offset_reg = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: offset_reg,
+            value: offset,
+        });
+        let dst = self.alloc_reg(Type::Int);
+        self.emit(Inst::Binary {
+            dst,
+            op: BinaryOp::Add,
+            lhs: base,
+            rhs: offset_reg,
+        });
+        Ok(dst)
+    }
+
+    fn ptr_offset_reg(&mut self, base: Reg, offset: Reg) -> Result<Reg, LowerError> {
+        let dst = self.alloc_reg(Type::Int);
+        self.emit(Inst::Binary {
+            dst,
+            op: BinaryOp::Add,
+            lhs: base,
+            rhs: offset,
+        });
+        Ok(dst)
+    }
+
+    fn deref_value(&mut self, value: Value, span: Span) -> Result<Value, LowerError> {
+        let Type::Ref(id) = value.ty else {
+            return Err(LowerError::new(
+                format!("`*` не применим к {}", value.ty.name()),
+                span,
+            ));
+        };
+        let info = self.layouts.refs[id.0 as usize];
+        let Some(ptr) = value.reg else {
+            return Err(LowerError::new("ссылка без регистра", span));
+        };
+        let dst = self.alloc_reg(info.inner);
+        self.emit(Inst::LoadRef {
+            dst,
+            ptr,
+            ty: info.inner,
+        });
+        Ok(Value::scalar(info.inner, dst))
+    }
+
+    fn lower_ref_arg(&mut self, expr: &Expr) -> Result<Value, LowerError> {
+        let value = self.lower_expr(expr)?;
+        self.deref_value(value, expr.span())
+    }
+
+    fn lower_maybe_ref_arg(&mut self, expr: &Expr) -> Result<Value, LowerError> {
+        let value = self.lower_expr(expr)?;
+        if matches!(value.ty, Type::Ref(_)) {
+            self.deref_value(value, expr.span())
+        } else {
+            Ok(value)
+        }
+    }
+
+    fn lower_auto_deref(&mut self, expr: &Expr) -> Result<Value, LowerError> {
+        let mut value = self.lower_expr(expr)?;
+        while let Type::Ref(_) = value.ty {
+            value = self.deref_value(value, expr.span())?;
+        }
+        Ok(value)
+    }
+
+    fn lower_lvalue_list(
+        &mut self,
+        base_reg: Reg,
+        elem: ElemType,
+        index: &Expr,
+        span: Span,
+    ) -> Result<(Reg, Type), LowerError> {
+        let index_value = self.lower_expr(index)?;
+        if index_value.ty != Type::Int {
+            return Err(LowerError::new("индекс списка должен быть Int", span));
+        }
+        let Some(index_reg) = index_value.reg else {
+            return Err(LowerError::new("индекс без регистра", span));
+        };
+        let eight = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: eight,
+            value: 8,
+        });
+        let scaled = self.alloc_reg(Type::Int);
+        self.emit(Inst::Binary {
+            dst: scaled,
+            op: BinaryOp::Mul,
+            lhs: index_reg,
+            rhs: eight,
+        });
+        let base_off = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: base_off,
+            value: 8,
+        });
+        let offset = self.ptr_offset_reg(scaled, base_off)?;
+        let ptr = self.ptr_offset_reg(base_reg, offset)?;
+        Ok((ptr, elem.ty()))
+    }
+
+    fn lower_lvalue(
+        &mut self,
+        expr: &Expr,
+        mutable: bool,
+        span: Span,
+    ) -> Result<(Reg, Type), LowerError> {
+        match expr {
+            Expr::Ident(ident) => {
+                let value = self.lookup(&ident.name, ident.span)?;
+                let Some(reg) = value.reg else {
+                    return Err(LowerError::new("переменная без значения", ident.span));
+                };
+                if self.boxed_regs.contains_key(&reg) {
+                    return Ok((reg, value.ty));
+                }
+                if mutable {
+                    return Err(LowerError::new(
+                        "`&mut` требует изменяемую локальную переменную",
+                        span,
+                    ));
+                }
+                let box_reg = self.alloc_reg(Type::Int);
+                self.emit(Inst::BoxNew {
+                    dst: box_reg,
+                    value: Some(reg),
+                    ty: value.ty,
+                });
+                Ok((box_reg, value.ty))
+            }
+            Expr::Field { base, field, .. } => {
+                let base = self.lower_auto_deref(base)?;
+                let Type::Record(id) = base.ty else {
+                    return Err(LowerError::new(
+                        "адрес поля поддерживается только для записей",
+                        span,
+                    ));
+                };
+                let Some(base_reg) = base.reg else {
+                    return Err(LowerError::new("запись без регистра", span));
+                };
+                let layout = self.layouts.records[id.0 as usize].clone();
+                let Some((index, field_layout)) = layout
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, item)| item.name == field.name)
+                else {
+                    return Err(LowerError::new(
+                        format!("в записи нет поля `{}`", field.name),
+                        field.span,
+                    ));
+                };
+                let ptr = self.ptr_offset(base_reg, (index as i64) * 8)?;
+                Ok((ptr, field_layout.ty.ty()))
+            }
+            Expr::Index { base, index, .. } => {
+                let base_value = self.lower_auto_deref(base)?;
+                let Some(base_reg) = base_value.reg else {
+                    return Err(LowerError::new("база индекса без регистра", span));
+                };
+                match base_value.ty {
+                    Type::Record(id) => {
+                        let Expr::Int { value, .. } = index.as_ref() else {
+                            return Err(LowerError::new(
+                                "индекс кортежа должен быть литералом",
+                                index.span(),
+                            ));
+                        };
+                        let layout = self.layouts.records[id.0 as usize].clone();
+                        let name = value.to_string();
+                        let Some((field_index, field)) = layout
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, field)| field.name == name)
+                        else {
+                            return Err(LowerError::new("индекс кортежа вне диапазона", span));
+                        };
+                        let ptr = self.ptr_offset(base_reg, (field_index as i64) * 8)?;
+                        Ok((ptr, field.ty.ty()))
+                    }
+                    Type::List(elem) => self.lower_lvalue_list(base_reg, elem, index, span),
+                    Type::NestedList(id) => {
+                        let elem = self.layouts.list_elems[id as usize];
+                        self.lower_lvalue_list(base_reg, elem, index, span)
+                    }
+                    Type::Str => {
+                        let value = self.lower_index(base, index, span)?;
+                        let Some(reg) = value.reg else {
+                            return Err(LowerError::new("символ без регистра", span));
+                        };
+                        let box_reg = self.alloc_reg(Type::Int);
+                        self.emit(Inst::BoxNew {
+                            dst: box_reg,
+                            value: Some(reg),
+                            ty: Type::Char,
+                        });
+                        Ok((box_reg, Type::Char))
+                    }
+                    Type::Bytes => {
+                        let value = self.lower_index(base, index, span)?;
+                        let Some(reg) = value.reg else {
+                            return Err(LowerError::new("байт без регистра", span));
+                        };
+                        let box_reg = self.alloc_reg(Type::Int);
+                        self.emit(Inst::BoxNew {
+                            dst: box_reg,
+                            value: Some(reg),
+                            ty: Type::Int,
+                        });
+                        Ok((box_reg, Type::Int))
+                    }
+                    other => Err(LowerError::new(
+                        format!("адрес индекса не поддержан для {}", other.name()),
+                        span,
+                    )),
+                }
+            }
+            Expr::Unary {
+                op: UnOp::Deref,
+                expr,
+                ..
+            } => {
+                let value = self.lower_expr(expr)?;
+                let Type::Ref(id) = value.ty else {
+                    return Err(LowerError::new("`&*` ожидает ссылку", span));
+                };
+                let info = self.layouts.refs[id.0 as usize];
+                let Some(ptr) = value.reg else {
+                    return Err(LowerError::new("ссылка без регистра", span));
+                };
+                Ok((ptr, info.inner))
+            }
+            other => {
+                let value = self.lower_expr(other)?;
+                let Some(reg) = value.reg else {
+                    return Err(LowerError::new("значение без регистра", span));
+                };
+                let box_reg = self.alloc_reg(Type::Int);
+                self.emit(Inst::BoxNew {
+                    dst: box_reg,
+                    value: Some(reg),
+                    ty: value.ty,
+                });
+                Ok((box_reg, value.ty))
+            }
+        }
+    }
+
     fn lower_field(
         &mut self,
         base: &Expr,
         field: &pl_ast::Ident,
         span: Span,
     ) -> Result<Value, LowerError> {
-        let base = self.lower_expr(base)?;
+        let base = self.lower_auto_deref(base)?;
         let Type::Record(id) = base.ty else {
             return Err(LowerError::new(
                 "нативный доступ к полю пока поддерживает только записи",
@@ -6841,7 +7358,7 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_index(&mut self, base: &Expr, index: &Expr, span: Span) -> Result<Value, LowerError> {
-        let base = self.lower_expr(base)?;
+        let base = self.lower_auto_deref(base)?;
         if let Type::Record(id) = base.ty {
             let Expr::Int {
                 value,
@@ -6900,6 +7417,32 @@ impl<'a> FunctionLowerer<'a> {
                 elem,
             });
             return Ok(Value::scalar(ty, dst));
+        }
+        if base.ty == Type::Str {
+            let Some(src) = base.reg else {
+                return Err(LowerError::new("Str без регистра", span));
+            };
+            let index_value = self.lower_expr(index)?;
+            if index_value.ty != Type::Int {
+                return Err(LowerError::new(
+                    "индекс строки должен быть Int",
+                    index.span(),
+                ));
+            }
+            let Some(index_reg) = index_value.reg else {
+                return Err(LowerError::new("индекс без регистра", index.span()));
+            };
+            let chars_ty = Type::List(ElemType::Char);
+            let chars = self.alloc_reg(chars_ty);
+            self.emit(Inst::StrChars { dst: chars, src });
+            let dst = self.alloc_reg(Type::Char);
+            self.emit(Inst::ListIndex {
+                dst,
+                list: chars,
+                index: index_reg,
+                elem: ElemType::Char,
+            });
+            return Ok(Value::scalar(Type::Char, dst));
         }
         if base.ty == Type::Bytes {
             let Some(src) = base.reg else {
@@ -7055,7 +7598,7 @@ impl<'a> FunctionLowerer<'a> {
         match name {
             "bytes_len" => {
                 expect(args, 1)?;
-                let value = self.lower_expr(&args[0])?;
+                let value = self.lower_ref_arg(&args[0])?;
                 if value.ty != Type::Bytes {
                     return Err(LowerError::new("bytes_len ожидает Bytes", args[0].span()));
                 }
@@ -7068,7 +7611,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "bytes_get" => {
                 expect(args, 2)?;
-                let value = self.lower_expr(&args[0])?;
+                let value = self.lower_ref_arg(&args[0])?;
                 let index = self.lower_expr(&args[1])?;
                 if value.ty != Type::Bytes || index.ty != Type::Int {
                     return Err(LowerError::new("bytes_get ожидает Bytes и Int", span));
@@ -7082,7 +7625,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "bytes_slice" => {
                 expect(args, 3)?;
-                let value = self.lower_expr(&args[0])?;
+                let value = self.lower_ref_arg(&args[0])?;
                 let start = self.lower_expr(&args[1])?;
                 let end = self.lower_expr(&args[2])?;
                 if value.ty != Type::Bytes || start.ty != Type::Int || end.ty != Type::Int {
@@ -7105,8 +7648,8 @@ impl<'a> FunctionLowerer<'a> {
             }
             "bytes_concat" => {
                 expect(args, 2)?;
-                let left = self.lower_expr(&args[0])?;
-                let right = self.lower_expr(&args[1])?;
+                let left = self.lower_ref_arg(&args[0])?;
+                let right = self.lower_ref_arg(&args[1])?;
                 if left.ty != Type::Bytes || right.ty != Type::Bytes {
                     return Err(LowerError::new("bytes_concat ожидает два Bytes", span));
                 }
@@ -7119,7 +7662,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "bytes_patch" => {
                 expect(args, 3)?;
-                let value = self.lower_expr(&args[0])?;
+                let value = self.lower_ref_arg(&args[0])?;
                 let offset = self.lower_expr(&args[1])?;
                 let replacement = self.lower_expr(&args[2])?;
                 if value.ty != Type::Bytes
@@ -7147,7 +7690,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             "bytes_to_str" => {
                 expect(args, 1)?;
-                let value = self.lower_expr(&args[0])?;
+                let value = self.lower_ref_arg(&args[0])?;
                 if value.ty != Type::Bytes {
                     return Err(LowerError::new(
                         "bytes_to_str ожидает Bytes",
