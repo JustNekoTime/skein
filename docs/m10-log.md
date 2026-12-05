@@ -138,3 +138,45 @@ ARM64. Float и format specs пока отвергаются.
 - Все примеры `pl check`/`pl run`.
 - Native x86-64/ARM64 smoke, DWARF проверен вручную через
   `readelf`/`addr2line`.
+
+## 2026-12-05 17:47–18:01 — Shared arena: free-list и copy-out
+
+**Что:** заголовок арены расширен до 32 байт: bump offset, chunk
+free-list, small-lock и small free-list. `pl_arena_alloc` использует
+first-fit/split, `pl_arena_free` — top-rewind/merge; добавлены
+`ArenaFree`, `AllocHeap`, `HeapStrClone`, `deep_copy_to_heap`.
+`shared_get`/`mutex_get`/`rw_read`/`recv` копируют значение в
+per-process heap, а `mutex_set`/`rw_write`/`recv`/`mutex_update`
+освобождают старое arena-значение. Временные heap-значения после
+deep-copy в shared-арену тоже освобождаются.
+
+**Зачем:** закрыть ограничение «shared-arena значения живут до конца
+процесса» и утечку временных списков в `mutex_set`/`send`.
+
+**Что дало:** 1M циклов `mutex_set`/`mutex_get` + `send`/`recv` с
+`[[Int]]` без OOM на x86-64/ARM64; 200k циклов map/push/reverse.
+Тест `runs_native_drop_reclaims_memory` расширен.
+
+## 2026-12-05 18:01–18:17 — Консервативный Drop handle-типов
+
+**Что:** handle-типы (`Shared`/`Mutex`/`RwLock`/`Chan`/TCP) получили
+консервативный Drop: если handle не «убегает» из функции, его
+arena-блок, stored-значение и heap-обёртка освобождаются; если handle
+передан в пользовательскую функцию, сохранён в агрегате или захвачен
+`spawn` — он остаётся жить до конца процесса. `deep_free` больше не
+трогает handle-поля; escape-пометки выставляются в `emit` для `Call`,
+агрегатов, `HandleNew/Set`, `ChanSend`, `FieldStore`, `StoreRef`,
+`Copy`, `FromRaw/ToRaw`, `FieldLoad`, `ListIndex`, `Await`.
+
+**Зачем:** закрыть утечку immutable `Shared`-ячеек и handle-блоков в
+циклах и убрать use-after-free/double-free, когда Copy-handle
+передавался в функцию, которая его не использовала.
+
+**Что дало:** 10M циклов `shared([i])` + `shared_get`, 1M циклов
+создания `Mutex`/`Chan` без OOM на x86-64/ARM64; `handle_ignore`
+больше не падает; alias/copy-семантика handle сохранена. Тест
+`runs_native_handle_copy_semantics`, drop-тест расширен; 276 тестов.
+
+**Ограничение:** handle, ушедший в агрегат/функцию/задачу, не
+освобождается; для него нужен refcount или escape-анализ с
+клонированием.

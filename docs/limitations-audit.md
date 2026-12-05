@@ -36,8 +36,9 @@
 - **Линейность:** аффинные типы, `Task` линеен, generic `T` считается Copy.
 - **Native subset:** Drop освобождает per-process heap; shared-get/read/
   recv копируют в heap, set/write/recv/update освобождают старое
-  arena-значение; immutable `Shared`-ячейки и handle-блоки живут до
-  конца процесса; элементы, попавшие в результат list-builtins, не
+  arena-значение; handle-блоки освобождаются, если handle не ушёл из
+  функции; ушедшие в агрегат/функцию/задачу handle живут до конца
+  процесса; элементы, попавшие в результат list-builtins, не
   освобождаются повторно; native TCP использует блокирующие syscalls на
   задачу и не имеет общего epoll-реактора (отмена через `cancel`
   работает).
@@ -52,7 +53,7 @@
 
 ## M10 — прогресс
 
-M10a–f.34 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.35 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -70,10 +71,10 @@ M10a–f.34 закрыты (см. [m10-log.md](m10-log.md)):
   nested/recursive generic ADTs/functions, traits, modules, open records,
   stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/
   borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/
-  free-list, shallow-free list containers, shared-arena copy-out/free.
+  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop.
 
-M10f закрыт. Остаточные ограничения: immutable Shared-ячейки/handle-
-блоки, copy-retaining элементы и общий epoll-реактор в native TCP.
+M10f закрыт. Остаточные ограничения: refcount для ушедших handle,
+copy-retaining элементы и общий epoll-реактор в native TCP.
 
 ## Итог
 

@@ -5800,6 +5800,35 @@ mod tests {
              \x20 }\n\
              \x20 println(\"done\")\n\
              }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let s: Shared[[Int]] = shared([i, i + 1])\n\
+             \x20   let xs = shared_get(s)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let m: Mutex[[Int]] = mutex([i])\n\
+             \x20   mutex_set(m, [i, i + 1])\n\
+             \x20   let xs = mutex_get(m)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let ch: Chan[[Int]] = chan()\n\
+             \x20   send(ch, [i])\n\
+             \x20   let xs = recv(ch)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
         ];
         exercise(&programs, Target::X86_64);
         if Command::new("qemu-aarch64-static")
@@ -5808,6 +5837,40 @@ mod tests {
             .is_ok()
         {
             exercise(&programs, Target::Aarch64);
+        }
+    }
+
+    #[test]
+    fn runs_native_handle_copy_semantics() {
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let output = run_elf(&elf);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n7\n7\n7\n2\n");
+            assert_eq!(output.status.code(), Some(0));
+        }
+
+        let source = "fn ignore(s: Shared[Int]) -> Int { 0 }\n\
+             fn identity(s: Shared[Int]) -> Shared[Int] { s }\n\
+             fn main() {\n\
+             \x20 let s: Shared[Int] = shared(7)\n\
+             \x20 println(ignore(s))\n\
+             \x20 println(shared_get(s))\n\
+             \x20 let t = identity(s)\n\
+             \x20 println(shared_get(t))\n\
+             \x20 let xs = [s, t]\n\
+             \x20 println(shared_get(head(xs)))\n\
+             \x20 let m: Mutex[Int] = mutex(1)\n\
+             \x20 let n = m\n\
+             \x20 mutex_set(n, 2)\n\
+             \x20 println(mutex_get(m))\n\
+             }";
+        exercise(source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(source, Target::Aarch64);
         }
     }
 

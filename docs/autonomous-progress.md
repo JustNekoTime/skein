@@ -5,6 +5,18 @@
 
 ## 2026-12-05
 
+### 18:01–18:17 — консервативный Drop handle-типов
+- `Shared`/`Mutex`/`RwLock`/`Chan`/TCP освобождаются, если handle не
+  ушёл из функции; escape-пометки в `emit` для вызовов, агрегатов,
+  `HandleNew/Set`, `ChanSend`, `FieldStore/StoreRef`, `Copy`,
+  `FromRaw/ToRaw`, `FieldLoad/ListIndex`, `Await`.
+- `deep_free` не трогает handle-поля; исправлен use-after-free при
+  передаче Copy-handle в функцию, которая его не использует.
+- Дало: 10M циклов `shared`+`shared_get`, 1M создания Mutex/Chan без
+  OOM на x86-64/ARM64; 276 тестов.
+- Осталось: handle, ушедшие в агрегат/функцию/задачу, живут до конца
+  процесса (нужен refcount); epoll.
+
 ### 13:46–14:27 — `ad91339` Native file handles
 - `open`/`create`/`read`/`write`/`append`/`read_line`/`read_bytes`/`seek`/`truncate`/`close`.
 - Дало: потоковый fs-stdlib в native, roundtrip на x86-64/ARM64.
@@ -50,6 +62,15 @@
 - Дало: 5M циклов с аллокациями, `len(s)`, `consume(s)`, `s + "c"`,
   `int(s)` без OOM.
 
+### 17:38–17:47 — copy-retaining builtins shallow-free
+- list-builtins (`map`/`where`/`fold`/`each`/`push`/`reverse`/`take`/
+  `drop`/`head`/`last`/`sum`/`join`) освобождают контейнер-источник.
+- Убран leak старого list-аккумулятора в `map`/`where` и `value_to_str`;
+  `int`/`float`/`read_file`/`write_file`/`str_bytes` и Str/Bytes-операции
+  возвращают владение.
+- Дало: 200k циклов map/push/reverse без OOM; тест drop расширен.
+- Осталось: shared-arena refcount/Drop и epoll-реактор.
+
 ### 17:47–18:01 — shared arena free-list и copy-out
 - Арена: 32-байтный заголовок (offset, chunk free-list, lock, small
   free-list); `pl_arena_alloc` first-fit/split, `pl_arena_free`
@@ -60,12 +81,3 @@
   shared-copy освобождаются.
 - Дало: 1M циклов mutex/chan с `[[Int]]` без OOM на x86-64/ARM64.
 - Осталось: immutable Shared-ячейки/handle-блоки и epoll.
-
-### 17:38–17:47 — copy-retaining builtins shallow-free
-- list-builtins (`map`/`where`/`fold`/`each`/`push`/`reverse`/`take`/
-  `drop`/`head`/`last`/`sum`/`join`) освобождают контейнер-источник.
-- Убран leak старого list-аккумулятора в `map`/`where` и `value_to_str`;
-  `int`/`float`/`read_file`/`write_file`/`str_bytes` и Str/Bytes-операции
-  возвращают владение.
-- Дало: 200k циклов map/push/reverse без OOM; тест drop расширен.
-- Осталось: shared-arena refcount/Drop и epoll-реактор.

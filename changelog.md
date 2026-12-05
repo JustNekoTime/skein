@@ -33,6 +33,16 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **18:01–18:17 — консервативный Drop handle-типов.** handle
+  (`Shared`/`Mutex`/`RwLock`/`Chan`/TCP) освобождается, если не ушёл из
+  функции; escape-пометки в `emit` для вызовов, агрегатов, `HandleNew/
+  Set`, `ChanSend`, `FieldStore/StoreRef`, `Copy`, `FromRaw/ToRaw`,
+  `FieldLoad/ListIndex`, `Await`; `deep_free` не трогает handle-поля.
+  Зачем: убрать утечку shared-ячеек/handle-блоков в циклах и
+  use-after-free при Copy-передаче handle. Дало: 10M циклов
+  `shared`+`shared_get`, 1M циклов создания Mutex/Chan без OOM;
+  alias/copy-семантика сохранена. Ограничение: ушедшие handle живут до
+  конца процесса.
 - **17:47–18:01 — shared arena free-list и copy-out.** арена получила
   small free-list/lock, `pl_arena_alloc` first-fit/split и
   `pl_arena_free` top-rewind/merge; `ArenaFree`/`AllocHeap`/
@@ -217,7 +227,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–18:01 — проверка.** 275 тестов, clippy чист, все примеры,
+- **23:35–18:17 — проверка.** 276 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

@@ -1248,6 +1248,7 @@ fn lower_function(
         boxed_regs: HashMap::new(),
         owned_regs: HashMap::new(),
         moved_regs: HashSet::new(),
+        escaped_regs: HashSet::new(),
         generic,
         type_subst,
     };
@@ -1258,6 +1259,9 @@ fn lower_function(
         lowerer.locals[0].insert(param.name.name.clone(), Value::scalar(*ty, reg));
         if !lowerer.box_locals && FunctionLowerer::owns_memory(*ty) {
             lowerer.owned_regs.insert(reg, *ty);
+        }
+        if lowerer.is_handle_type(*ty) {
+            lowerer.escaped_regs.insert(reg);
         }
     }
     if lowerer.box_locals {
@@ -2075,6 +2079,7 @@ struct FunctionLowerer<'a> {
     boxed_regs: HashMap<Reg, Type>,
     owned_regs: HashMap<Reg, Type>,
     moved_regs: HashSet<Reg>,
+    escaped_regs: HashSet<Reg>,
     generic: &'a mut Monomorph,
     type_subst: HashMap<String, Type>,
 }
@@ -2087,6 +2092,48 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn emit(&mut self, inst: Inst) {
+        let mut escapes: Vec<Reg> = Vec::new();
+        match &inst {
+            Inst::ListMake { elems, .. } => escapes.extend(elems.iter().copied()),
+            Inst::ListPush { value, .. } => escapes.push(*value),
+            Inst::RecordMake { values, .. } => escapes.extend(values.iter().copied()),
+            Inst::FieldStore { value, .. } => escapes.push(*value),
+            Inst::AdtMake { values, .. } => escapes.extend(values.iter().copied()),
+            Inst::Call { dst, args, .. } => {
+                escapes.extend(args.iter().copied());
+                if let Some(dst) = dst {
+                    escapes.push(*dst);
+                }
+            }
+            Inst::HandleNew { value, .. } => escapes.extend(value.iter().copied()),
+            Inst::HandleSet { value, .. } | Inst::HandleWriteRaw { value, .. } => {
+                escapes.push(*value);
+            }
+            Inst::ChanSend { value, .. } => escapes.push(*value),
+            Inst::HandleGet { dst, .. }
+            | Inst::ChanRecv { dst, .. }
+            | Inst::FromRaw { dst, .. }
+            | Inst::FieldLoad { dst, .. }
+            | Inst::ListIndex { dst, .. }
+            | Inst::ListIndexSafe { dst, .. }
+            | Inst::LoadRef { dst, .. } => escapes.push(*dst),
+            Inst::ToRaw { src, .. } => escapes.push(*src),
+            Inst::Copy { dst, src } => {
+                escapes.push(*dst);
+                escapes.push(*src);
+            }
+            Inst::BoxNew { value, .. } => escapes.extend(value.iter().copied()),
+            Inst::StoreRef { value, .. } => escapes.push(*value),
+            Inst::Await { dst, .. } => escapes.extend(dst.iter().copied()),
+            _ => {}
+        }
+        for reg in escapes {
+            if let Some(ty) = self.function.regs.get(reg.0 as usize) {
+                if self.is_handle_type(*ty) {
+                    self.escaped_regs.insert(reg);
+                }
+            }
+        }
         self.function.body.push(inst);
     }
 
@@ -3332,6 +3379,27 @@ impl<'a> FunctionLowerer<'a> {
             .ok_or_else(|| LowerError::new("File без регистра", span))
     }
 
+    fn handle_info(&self, ty: Type) -> Option<(u8, ElemType, AdtId)> {
+        let Type::Adt(id) = ty else {
+            return None;
+        };
+        let layout = self.layouts.adts.get(id.0 as usize)?;
+        let kind = match layout.name.as_str() {
+            "Shared" => 0,
+            "Mutex" => 1,
+            "RwLock" => 2,
+            "Chan" => 3,
+            "TcpListener" | "TcpStream" => 4,
+            _ => return None,
+        };
+        let elem = self.handle_elem(id).unwrap_or(ElemType::Int);
+        Some((kind, elem, id))
+    }
+
+    fn is_handle_type(&self, ty: Type) -> bool {
+        self.handle_info(ty).is_some()
+    }
+
     fn handle_elem(&self, id: AdtId) -> Option<ElemType> {
         self.layouts
             .builtin_adts
@@ -3612,6 +3680,19 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_handle_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Value>, LowerError> {
+        let result = self.lower_handle_builtin_inner(name, args, span);
+        if result.is_ok() {
+            self.restore_direct_args(args);
+        }
+        result
+    }
+
+    fn lower_handle_builtin_inner(
         &mut self,
         name: &str,
         args: &[Expr],
@@ -3928,6 +4009,19 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower_tcp_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Option<Value>, LowerError> {
+        let result = self.lower_tcp_builtin_inner(name, args, span);
+        if result.is_ok() {
+            self.restore_direct_args(args);
+        }
+        result
+    }
+
+    fn lower_tcp_builtin_inner(
         &mut self,
         name: &str,
         args: &[Expr],
@@ -6258,6 +6352,13 @@ impl<'a> FunctionLowerer<'a> {
     where
         F: FnOnce(&mut Self) -> Result<Value, LowerError>,
     {
+        let handles: Vec<Reg> = self
+            .owned_regs
+            .iter()
+            .filter(|(_, ty)| self.is_handle_type(**ty))
+            .map(|(reg, _)| *reg)
+            .collect();
+        self.escaped_regs.extend(handles);
         let start = self.function.body.len();
         let value = child(self)?;
         let child_insts: Vec<Inst> = self.function.body.drain(start..).collect();
@@ -6507,8 +6608,58 @@ impl<'a> FunctionLowerer<'a> {
         )
     }
 
+    fn free_handle_value(&mut self, wrapper: Reg, ty: Type) -> Result<(), LowerError> {
+        let Some((kind, elem, id)) = self.handle_info(ty) else {
+            return Ok(());
+        };
+        let wrapper_size = 8 + self.layouts.adts[id.0 as usize].max_fields as i64 * 8;
+        if kind == 4 {
+            let size = self.const_int(wrapper_size);
+            self.emit(Inst::Free { ptr: wrapper, size });
+            return Ok(());
+        }
+        let block = self.alloc_reg(Type::Int);
+        self.emit(Inst::FieldLoad {
+            dst: block,
+            base: wrapper,
+            offset: 8,
+            ty: ElemType::Int,
+        });
+        match kind {
+            0 => {
+                let value = self.alloc_reg(elem.ty());
+                self.emit(Inst::FieldLoad {
+                    dst: value,
+                    base: block,
+                    offset: 0,
+                    ty: elem,
+                });
+                self.deep_free(Value::scalar(elem.ty(), value), 0, true)?;
+            }
+            1 | 2 => {
+                let value = self.alloc_reg(elem.ty());
+                self.emit(Inst::FieldLoad {
+                    dst: value,
+                    base: block,
+                    offset: 8,
+                    ty: elem,
+                });
+                self.deep_free(Value::scalar(elem.ty(), value), 0, true)?;
+            }
+            _ => {}
+        }
+        let size = self.const_int(if kind == 3 { 544 } else { 16 });
+        self.emit(Inst::ArenaFree { ptr: block, size });
+        let wrapper_size = self.const_int(wrapper_size);
+        self.emit(Inst::Free {
+            ptr: wrapper,
+            size: wrapper_size,
+        });
+        Ok(())
+    }
+
     fn deep_free(&mut self, value: Value, depth: usize, arena: bool) -> Result<(), LowerError> {
-        if depth > 16 || !Self::owns_memory(value.ty) {
+        if depth > 16 || !Self::owns_memory(value.ty) || self.is_handle_type(value.ty) {
             return Ok(());
         }
         let Some(src) = value.reg else {
@@ -6710,7 +6861,14 @@ impl<'a> FunctionLowerer<'a> {
         for reg in regs {
             if let Some(ty) = self.owned_regs.remove(&reg) {
                 self.moved_regs.remove(&reg);
-                self.deep_free(Value::scalar(ty, reg), 0, false)?;
+                if self.is_handle_type(ty) {
+                    if self.escaped_regs.contains(&reg) {
+                        continue;
+                    }
+                    self.free_handle_value(reg, ty)?;
+                } else {
+                    self.deep_free(Value::scalar(ty, reg), 0, false)?;
+                }
             }
         }
         Ok(())
