@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **19:14–19:18 — refcount возвращаемых handle.** `Return` для
+  handle клонирует обёртку/refcount, если значение взято из агрегата
+  или контейнера, иначе передаёт владение; `Call dst` для не-async
+  handle больше не escape-ится. Зачем: закрыть утечку handle,
+  возвращаемых из функций. Дало: 1M циклов `make()`/`identity()` без
+  OOM; 277 тестов. Ограничение: handle в агрегатах/`spawn` и
+  временные значения read-only builtins.
 - **18:55–19:14 — refcount handle-аргументов функций.** у
   `Shared`/`Mutex`/`RwLock`/`Chan`-блоков появился атомарный refcount
   (`HandleClone`/`HandleUnref`, `pl_handle_clone`/`pl_handle_unref`);
@@ -244,7 +251,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–19:14 — проверка.** 277 тестов, clippy чист, все примеры,
+- **23:35–19:18 — проверка.** 277 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

@@ -5925,6 +5925,21 @@ mod tests {
              \x20 }\n\
              \x20 println(\"done\")\n\
              }",
+            "fn make(n: Int) -> Shared[[Int]] { shared([n]) }\n\
+             fn identity(s: Shared[[Int]]) -> Shared[[Int]] { s }\n\
+             fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let a = make(i)\n\
+             \x20   let xs = shared_get(a)\n\
+             \x20   let n = len(xs)\n\
+             \x20   let b = identity(a)\n\
+             \x20   let ys = shared_get(b)\n\
+             \x20   let m = len(ys)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
         ];
         exercise(&programs, Target::X86_64);
         if Command::new("qemu-aarch64-static")

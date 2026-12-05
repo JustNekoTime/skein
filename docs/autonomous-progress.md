@@ -5,6 +5,15 @@
 
 ## 2026-12-05
 
+### 19:14–19:18 — refcount возвращаемых handle
+- `Return` для handle: если значение escape-илось (взято из агрегата/
+  контейнера), возвращается refcount-клон обёртки; иначе владение
+  передаётся. `Call dst` для не-async handle больше не escape-ится.
+- Дало: 1M циклов `make()`/`identity()` с возвратом `Shared` без OOM
+  на x86-64/ARM64; 277 тестов.
+- Осталось: handle в агрегатах/`spawn` и временные значения read-only
+  builtins.
+
 ### 18:55–19:14 — refcount handle-аргументов функций
 - У блоков `Shared`/`Mutex`/`RwLock`/`Chan` появился атомарный
   refcount; `HandleClone`/`HandleUnref`, `pl_handle_clone`/

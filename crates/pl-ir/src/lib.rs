@@ -2113,11 +2113,8 @@ impl<'a> FunctionLowerer<'a> {
             Inst::RecordMake { values, .. } => escapes.extend(values.iter().copied()),
             Inst::FieldStore { value, .. } => escapes.push(*value),
             Inst::AdtMake { values, .. } => escapes.extend(values.iter().copied()),
-            Inst::Call { dst, args, .. } => {
+            Inst::Call { args, .. } => {
                 escapes.extend(args.iter().copied());
-                if let Some(dst) = dst {
-                    escapes.push(*dst);
-                }
             }
             Inst::HandleNew { value, .. } => escapes.extend(value.iter().copied()),
             Inst::HandleSet { value, .. } | Inst::HandleWriteRaw { value, .. } => {
@@ -2376,12 +2373,19 @@ impl<'a> FunctionLowerer<'a> {
             Stmt::Expr(expr) => self.lower_expr(expr),
             Stmt::Return { value, span } => {
                 let diverges = value.as_ref().is_some_and(expr_diverges);
-                let lowered = match value {
+                let mut lowered = match value {
                     Some(expr) => self.lower_expr_expected(expr, self.function.ret)?,
                     None => Value::unit(),
                 };
                 if lowered.ty == Type::Unit && diverges {
                     return Ok(Value::unit());
+                }
+                if self.handle_info(lowered.ty).is_some()
+                    && lowered
+                        .reg
+                        .is_some_and(|reg| self.escaped_regs.contains(&reg))
+                {
+                    lowered = self.clone_handle_value(lowered)?;
                 }
                 match (self.function.ret, lowered.reg) {
                     (Type::Unit, _) => self.emit(Inst::Return(None)),
@@ -3276,6 +3280,11 @@ impl<'a> FunctionLowerer<'a> {
                         } else {
                             Some(lowerer.alloc_reg(ret))
                         };
+                        if let Some(dst) = dst {
+                            if lowerer.handle_info(ret).is_some() {
+                                lowerer.escaped_regs.insert(dst);
+                            }
+                        }
                         lowerer.emit(Inst::Call {
                             dst,
                             function: name,
@@ -5263,6 +5272,13 @@ impl<'a> FunctionLowerer<'a> {
         } else {
             Some(self.alloc_reg(signature.ret))
         };
+        if signature.is_async {
+            if let Some(dst) = dst {
+                if self.handle_info(signature.ret).is_some() {
+                    self.escaped_regs.insert(dst);
+                }
+            }
+        }
         self.emit(Inst::Call {
             dst,
             function: name.to_string(),
@@ -6644,6 +6660,36 @@ impl<'a> FunctionLowerer<'a> {
             elem,
             ElemType::Int | ElemType::Float | ElemType::Bool | ElemType::Char
         )
+    }
+
+    fn clone_handle_value(&mut self, value: Value) -> Result<Value, LowerError> {
+        let Some((kind, _, adt)) = self.handle_info(value.ty) else {
+            return Ok(value);
+        };
+        let Some(reg) = value.reg else {
+            return Ok(value);
+        };
+        let block = self.alloc_reg(Type::Int);
+        self.emit(Inst::FieldLoad {
+            dst: block,
+            base: reg,
+            offset: 8,
+            ty: ElemType::Int,
+        });
+        if kind != 4 {
+            self.emit(Inst::HandleClone {
+                handle: block,
+                kind,
+            });
+        }
+        let cloned = self.alloc_reg(value.ty);
+        self.emit(Inst::AdtMake {
+            dst: cloned,
+            adt,
+            variant: 0,
+            values: vec![block],
+        });
+        Ok(Value::scalar(value.ty, cloned))
     }
 
     fn free_handle_value(&mut self, wrapper: Reg, ty: Type) -> Result<(), LowerError> {
