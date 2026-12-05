@@ -63,7 +63,7 @@ M10 добавляет module visibility для функций, типов, ти
 (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
 с UTF-8 и Str-интерполяцию
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 256 тестов; native stdlib/logic, параллельный async и blocking pool реализованы, ограничения ниже.
+проверяет типы; `--no-check` отключает это. 273 теста; native stdlib/logic, параллельный async и blocking pool реализованы, ограничения ниже.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
