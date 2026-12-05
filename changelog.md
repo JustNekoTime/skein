@@ -33,6 +33,23 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **11:53–12:05 — native logic, параллельный async, blocking pool.**
+  `pl-logic` вынесен в отдельный crate; native `solve` строит реальные
+  `[record]`; `spawn`/`async fn` через pipe2+fork/clone, `await` читает
+  сериализованный результат, `cancel` убивает процесс; fs-вызовы
+  интерпретатора ушли в blocking pool с отменой. Зачем: закрыть
+  оставшиеся крупные пункты M10f. Дало: native ancestor-запросы,
+  параллельные sleep-задачи (<350 мс), отмена FIFO-read; тесты
+  `runs_native_logic_solve`, `runs_native_parallel_spawn`,
+  `cancels_blocking_file_read`, `runs_logic_suspension_resume`.
+- **11:37–11:53 — native ELF-секции и остаток text.** настоящий
+  ELF64-разбор `.shstrtab`/секций (`elf_section_*`); `slice`, `replace`,
+  `parse_float`, `fmt_fixed`, `split`, `split_whitespace` с настоящими
+  `[Str]`. Зачем: закрыть native ELF и text stdlib. Дало: `.text`
+  offset/size/addr на реальном ELF, `fmt_fixed(2.567,2) == "2.57"`,
+  split/split_whitespace на x86-64/ARM64; тесты
+  `runs_native_elf_sections`, `runs_native_text_remainder`. Исправлены
+  пустая строка `""` и регистры экспоненты в `parse_float`.
 - **01:04–01:06 — native endian и ELF magic.** `read_u32_le`/
   `read_u64_le`/`write_u32_le`/`write_u64_le` с проверкой границ и
   `elf_is_valid` (magic); заглушки x86-64/ARM64. Зачем: бинарный stdlib.
@@ -106,7 +123,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–01:06 — проверка.** 249 тестов, clippy чист, все примеры,
+- **23:35–12:05 — проверка.** 256 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

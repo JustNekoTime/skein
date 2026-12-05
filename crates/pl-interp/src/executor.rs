@@ -14,6 +14,50 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
+type BlockingJob = Box<dyn FnOnce() + Send + 'static>;
+
+pub(crate) struct BlockingPool {
+    sender: mpsc::Sender<BlockingJob>,
+}
+
+impl BlockingPool {
+    fn new(threads: usize) -> Self {
+        let (sender, receiver) = mpsc::channel::<BlockingJob>();
+        let receiver = Arc::new(Mutex::new(receiver));
+        for id in 0..threads.max(2) {
+            let receiver = receiver.clone();
+            // Потоки намеренно detached: заблокированный fs-вызов не должен
+            // задерживать завершение процесса после отмены задачи.
+            let _ = thread::Builder::new()
+                .name(format!("pl-blocking-{id}"))
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || {
+                    loop {
+                        let job = receiver.lock().expect("blocking receiver").recv();
+                        match job {
+                            Ok(job) => job(),
+                            Err(_) => break,
+                        }
+                    }
+                });
+        }
+        Self { sender }
+    }
+
+    pub(crate) fn submit<F, T>(&self, job: F) -> Receiver<T>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let (sender, receiver) = mpsc::channel();
+        self.sender
+            .send(Box::new(move || {
+                let _ = sender.send(job());
+            }))
+            .expect("blocking pool");
+        receiver
+    }
+}
 
 struct Worker {
     queue: Arc<Mutex<VecDeque<Job>>>,
@@ -26,6 +70,7 @@ pub struct Executor {
     shutdown: Arc<AtomicBool>,
     next: AtomicUsize,
     pub(crate) reactor: Arc<crate::Reactor>,
+    pub(crate) blocking: BlockingPool,
 }
 
 impl Executor {
@@ -74,6 +119,7 @@ impl Executor {
             shutdown,
             next: AtomicUsize::new(0),
             reactor: Arc::new(crate::Reactor::new().expect("epoll_create1")),
+            blocking: BlockingPool::new(threads),
         }
     }
 

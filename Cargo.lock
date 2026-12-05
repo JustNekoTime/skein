@@ -320,6 +320,7 @@ dependencies = [
  "libc",
  "pl-ast",
  "pl-lexer",
+ "pl-logic",
  "pl-parser",
 ]
 
@@ -329,12 +330,21 @@ version = "0.1.0"
 dependencies = [
  "pl-ast",
  "pl-lexer",
+ "pl-logic",
  "pl-parser",
 ]
 
 [[package]]
 name = "pl-lexer"
 version = "0.1.0"
+
+[[package]]
+name = "pl-logic"
+version = "0.1.0"
+dependencies = [
+ "pl-ast",
+ "pl-lexer",
+]
 
 [[package]]
 name = "pl-parser"

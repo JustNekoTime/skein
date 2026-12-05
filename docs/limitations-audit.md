@@ -41,12 +41,12 @@
 - **ELF:** ELF64 little-endian, таблица секций; нет program headers/reлокаций
   в API stdlib.
 - **M5:** полу-наивная delta-таблицация со стратификацией негации;
-  suspension негрунтовых подцелей нет.
+  suspension/resume покрыт тестами; non-ground `not` ограничен.
 - **Диагностика:** один span/ошибка за запуск; multi-error не собирается.
 
 ## M10 — прогресс
 
-M10a–f.15 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.21 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -57,10 +57,12 @@ M10a–f.15 закрыты (см. [m10-log.md](m10-log.md)):
 - стратифицированная таблизация, native последовательный async/text;
 - постоянный epoll reactor с eventfd;
 - SLG-подобная дельта-таблицация со стратификацией;
-- native endian-операции и ELF magic.
+- native endian-операции, ELF magic и ELF-секции;
+- native text remainder (`slice`/`replace`/`parse_float`/`fmt_fixed`/`split*`);
+- native logic, параллельный fork-based async, blocking pool.
 
-Осталось в M10f: native logic/ELF-секции и остаток text, параллельный
-async, blocking pool и suspension негрунтовых подцелей.
+M10f закрыт. Остаточные ограничения: fork-based async без shared-памяти,
+non-ground `not`, ASCII/byte text и статический native `solve`.
 
 ## Итог
 

@@ -8,7 +8,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use pl_ast::{
-    BinOp as AstBinOp, Block, Expr, Item, Literal, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp,
+    BinOp as AstBinOp, Block, Expr, Item, Literal, LogicTerm, MatchArm, Pattern, Program, Stmt,
+    TypeExpr, UnOp,
 };
 use pl_lexer::Span;
 
@@ -289,6 +290,35 @@ pub enum Inst {
         dst: Reg,
         src: Reg,
     },
+    ParseFloat {
+        dst: Reg,
+        src: Reg,
+    },
+    FmtFixed {
+        dst: Reg,
+        value: Reg,
+        digits: Reg,
+    },
+    SpawnBegin {
+        dst: Reg,
+    },
+    TaskPid {
+        dst: Reg,
+        task: Reg,
+    },
+    TaskReturn {
+        task: Reg,
+        value: Option<Reg>,
+        ty: Type,
+    },
+    Await {
+        dst: Option<Reg>,
+        task: Reg,
+        ty: Type,
+    },
+    TaskCancel {
+        task: Reg,
+    },
     ReadU32Le {
         dst: Reg,
         src: Reg,
@@ -314,6 +344,33 @@ pub enum Inst {
     ElfIsValid {
         dst: Reg,
         src: Reg,
+    },
+    ElfSection {
+        dst: Reg,
+        data: Reg,
+        name: Reg,
+        field: u8,
+    },
+    StrSlice {
+        dst: Reg,
+        src: Reg,
+        start: Reg,
+        end: Reg,
+    },
+    StrReplace {
+        dst: Reg,
+        text: Reg,
+        from: Reg,
+        to: Reg,
+    },
+    StrSplit {
+        dst: Reg,
+        text: Reg,
+        separator: Reg,
+    },
+    StrSplitWhitespace {
+        dst: Reg,
+        text: Reg,
     },
     IntToStrFmt {
         dst: Reg,
@@ -496,6 +553,7 @@ impl Layouts {
 struct Signature {
     params: Vec<Type>,
     ret: Type,
+    is_async: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -537,7 +595,14 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
             Some(ty) => type_from_expr(ty, &mut layouts)?,
             None => Type::Unit,
         };
-        signatures.insert(function.name.name.clone(), Signature { params, ret });
+        signatures.insert(
+            function.name.name.clone(),
+            Signature {
+                params,
+                ret,
+                is_async: function.is_async,
+            },
+        );
     }
 
     if !signatures.contains_key("main") {
@@ -547,9 +612,11 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
         ));
     }
 
+    let logic = pl_logic::LogicProgram::collect(&program.items)
+        .map_err(|error| LowerError::new(error, program.span))?;
     let mut functions = Vec::new();
     for function in decls {
-        functions.push(lower_function(function, &signatures, &mut layouts)?);
+        functions.push(lower_function(function, &signatures, &mut layouts, &logic)?);
     }
 
     Ok(Module {
@@ -563,6 +630,7 @@ fn lower_function(
     decl: &pl_ast::FnDecl,
     signatures: &HashMap<String, Signature>,
     layouts: &mut Layouts,
+    logic: &pl_logic::LogicProgram,
 ) -> Result<Function, LowerError> {
     let signature = signatures
         .get(&decl.name.name)
@@ -572,6 +640,7 @@ fn lower_function(
     let mut lowerer = FunctionLowerer {
         signatures,
         layouts,
+        logic,
         function: Function {
             name: decl.name.name.clone(),
             params: Vec::new(),
@@ -582,6 +651,7 @@ fn lower_function(
         locals: vec![HashMap::new()],
         loops: Vec::new(),
         next_label: 0,
+        task_types: HashMap::new(),
     };
 
     for (param, ty) in decl.params.iter().zip(signature.params.iter()) {
@@ -930,6 +1000,20 @@ fn parse_interpolation(text: &str, span: Span) -> Result<Vec<InterpolationPart>,
     Ok(parts)
 }
 
+fn logic_term_kind(term: &LogicTerm) -> &'static str {
+    match term {
+        LogicTerm::Var { .. } => "переменной",
+        LogicTerm::Atom { .. } => "атома",
+        LogicTerm::Int { .. } => "Int",
+        LogicTerm::Float { .. } => "Float",
+        LogicTerm::Str { .. } => "Str",
+        LogicTerm::Bool { .. } => "Bool",
+        LogicTerm::Unit { .. } => "Unit",
+        LogicTerm::List { .. } => "списка",
+        LogicTerm::Record { .. } => "записи",
+    }
+}
+
 fn parse_int_spec(spec: &str) -> (u32, u32, bool) {
     let mut digits = String::new();
     let mut format = None;
@@ -964,10 +1048,12 @@ fn flatten_or_pattern(pattern: &Pattern, out: &mut Vec<Pattern>) {
 struct FunctionLowerer<'a> {
     signatures: &'a HashMap<String, Signature>,
     layouts: &'a mut Layouts,
+    logic: &'a pl_logic::LogicProgram,
     function: Function,
     locals: Vec<HashMap<String, Value>>,
     loops: Vec<(Label, Label)>,
     next_label: u32,
+    task_types: HashMap<Reg, Type>,
 }
 
 impl<'a> FunctionLowerer<'a> {
@@ -1176,6 +1262,14 @@ impl<'a> FunctionLowerer<'a> {
             Expr::Unit { .. } => Ok(Value::unit()),
             Expr::Str { value, span } => {
                 let parts = parse_interpolation(value, *span)?;
+                if parts.is_empty() {
+                    let dst = self.alloc_reg(Type::Str);
+                    self.emit(Inst::ConstStr {
+                        dst,
+                        value: String::new(),
+                    });
+                    return Ok(Value::scalar(Type::Str, dst));
+                }
                 let mut result: Option<Value> = None;
                 for part in parts {
                     let value = match part {
@@ -1285,9 +1379,10 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 result.ok_or_else(|| LowerError::new("пустая интерполяция", *span))
             }
+            Expr::Solve { goal, span } => self.lower_solve(goal, *span),
             Expr::Ref { expr, .. } => self.lower_expr(expr),
-            Expr::Spawn { block, .. } => self.lower_block(block),
-            Expr::Await { expr, .. } => self.lower_expr(expr),
+            Expr::Spawn { block, .. } => self.lower_spawn(block),
+            Expr::Await { expr, .. } => self.lower_await(expr),
             Expr::Bytes { value, .. } => {
                 let dst = self.alloc_reg(Type::Bytes);
                 self.emit(Inst::ConstBytes {
@@ -1493,6 +1588,127 @@ impl<'a> FunctionLowerer<'a> {
                     self.emit(Inst::StrTrim { dst, src });
                     return Ok(Value::scalar(Type::Str, dst));
                 }
+                if name == "split_whitespace" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("split_whitespace ожидает Str", *span));
+                    }
+                    let text = self.lower_expr(&args[0])?;
+                    if text.ty != Type::Str {
+                        return Err(LowerError::new(
+                            "split_whitespace ожидает Str",
+                            args[0].span(),
+                        ));
+                    }
+                    let Some(text) = text.reg else {
+                        return Err(LowerError::new("Str без регистра", args[0].span()));
+                    };
+                    let ty = Type::List(ElemType::Str);
+                    let dst = self.alloc_reg(ty);
+                    self.emit(Inst::StrSplitWhitespace { dst, text });
+                    return Ok(Value::scalar(ty, dst));
+                }
+                if name == "split" {
+                    if args.len() != 2 {
+                        return Err(LowerError::new("split ожидает две Str", *span));
+                    }
+                    let text = self.lower_expr(&args[0])?;
+                    let separator = self.lower_expr(&args[1])?;
+                    if text.ty != Type::Str || separator.ty != Type::Str {
+                        return Err(LowerError::new("split ожидает две Str", *span));
+                    }
+                    let (Some(text), Some(separator)) = (text.reg, separator.reg) else {
+                        return Err(LowerError::new("split без регистра", *span));
+                    };
+                    let ty = Type::List(ElemType::Str);
+                    let dst = self.alloc_reg(ty);
+                    self.emit(Inst::StrSplit {
+                        dst,
+                        text,
+                        separator,
+                    });
+                    return Ok(Value::scalar(ty, dst));
+                }
+                if name == "replace" {
+                    if args.len() != 3 {
+                        return Err(LowerError::new("replace ожидает три Str", *span));
+                    }
+                    let text = self.lower_expr(&args[0])?;
+                    let from = self.lower_expr(&args[1])?;
+                    let to = self.lower_expr(&args[2])?;
+                    if text.ty != Type::Str || from.ty != Type::Str || to.ty != Type::Str {
+                        return Err(LowerError::new("replace ожидает три Str", *span));
+                    }
+                    let (Some(text), Some(from), Some(to)) = (text.reg, from.reg, to.reg) else {
+                        return Err(LowerError::new("replace без регистра", *span));
+                    };
+                    let dst = self.alloc_reg(Type::Str);
+                    self.emit(Inst::StrReplace {
+                        dst,
+                        text,
+                        from,
+                        to,
+                    });
+                    return Ok(Value::scalar(Type::Str, dst));
+                }
+                if name == "slice" {
+                    if args.len() != 3 {
+                        return Err(LowerError::new("slice ожидает Str, Int и Int", *span));
+                    }
+                    let text = self.lower_expr(&args[0])?;
+                    let start = self.lower_expr(&args[1])?;
+                    let end = self.lower_expr(&args[2])?;
+                    if text.ty != Type::Str || start.ty != Type::Int || end.ty != Type::Int {
+                        return Err(LowerError::new("slice ожидает Str, Int и Int", *span));
+                    }
+                    let (Some(src), Some(start), Some(end)) = (text.reg, start.reg, end.reg) else {
+                        return Err(LowerError::new("slice без регистра", *span));
+                    };
+                    let dst = self.alloc_reg(Type::Str);
+                    self.emit(Inst::StrSlice {
+                        dst,
+                        src,
+                        start,
+                        end,
+                    });
+                    return Ok(Value::scalar(Type::Str, dst));
+                }
+                if name == "elf_section_offset"
+                    || name == "elf_section_size"
+                    || name == "elf_section_addr"
+                    || name == "elf_section_exists"
+                {
+                    if args.len() != 2 {
+                        return Err(LowerError::new(
+                            format!("{name} ожидает Bytes и Str"),
+                            *span,
+                        ));
+                    }
+                    let data = self.lower_expr(&args[0])?;
+                    let section = self.lower_expr(&args[1])?;
+                    if data.ty != Type::Bytes || section.ty != Type::Str {
+                        return Err(LowerError::new(
+                            format!("{name} ожидает Bytes и Str"),
+                            *span,
+                        ));
+                    }
+                    let (Some(data), Some(section)) = (data.reg, section.reg) else {
+                        return Err(LowerError::new("ELF-аргумент без регистра", *span));
+                    };
+                    let (field, ty) = match name.as_str() {
+                        "elf_section_exists" => (0u8, Type::Bool),
+                        "elf_section_offset" => (1u8, Type::Int),
+                        "elf_section_size" => (2u8, Type::Int),
+                        _ => (3u8, Type::Int),
+                    };
+                    let dst = self.alloc_reg(ty);
+                    self.emit(Inst::ElfSection {
+                        dst,
+                        data,
+                        name: section,
+                        field,
+                    });
+                    return Ok(Value::scalar(ty, dst));
+                }
                 if name == "elf_is_valid" {
                     if args.len() != 1 {
                         return Err(LowerError::new("elf_is_valid ожидает Bytes", *span));
@@ -1575,6 +1791,37 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     return Ok(Value::scalar(Type::Bytes, dst));
                 }
+                if name == "fmt_fixed" {
+                    if args.len() != 2 {
+                        return Err(LowerError::new("fmt_fixed ожидает Float и Int", *span));
+                    }
+                    let value = self.lower_expr(&args[0])?;
+                    let digits = self.lower_expr(&args[1])?;
+                    if value.ty != Type::Float || digits.ty != Type::Int {
+                        return Err(LowerError::new("fmt_fixed ожидает Float и Int", *span));
+                    }
+                    let (Some(value), Some(digits)) = (value.reg, digits.reg) else {
+                        return Err(LowerError::new("fmt_fixed без регистра", *span));
+                    };
+                    let dst = self.alloc_reg(Type::Str);
+                    self.emit(Inst::FmtFixed { dst, value, digits });
+                    return Ok(Value::scalar(Type::Str, dst));
+                }
+                if name == "parse_float" {
+                    if args.len() != 1 {
+                        return Err(LowerError::new("parse_float ожидает Str", *span));
+                    }
+                    let text = self.lower_expr(&args[0])?;
+                    if text.ty != Type::Str {
+                        return Err(LowerError::new("parse_float ожидает Str", args[0].span()));
+                    }
+                    let Some(src) = text.reg else {
+                        return Err(LowerError::new("Str без регистра", args[0].span()));
+                    };
+                    let dst = self.alloc_reg(Type::Float);
+                    self.emit(Inst::ParseFloat { dst, src });
+                    return Ok(Value::scalar(Type::Float, dst));
+                }
                 if name == "parse_int" {
                     if args.len() != 1 {
                         return Err(LowerError::new("parse_int ожидает Str", *span));
@@ -1629,7 +1876,12 @@ impl<'a> FunctionLowerer<'a> {
                     if args.len() != 1 {
                         return Err(LowerError::new("cancel ожидает одну задачу", *span));
                     }
-                    let _ = self.lower_expr(&args[0])?;
+                    let value = self.lower_expr(&args[0])?;
+                    if let Some(task) = value.reg {
+                        if self.task_types.contains_key(&task) {
+                            self.emit(Inst::TaskCancel { task });
+                        }
+                    }
                     return Ok(Value::unit());
                 }
                 if name == "sleep" && args.len() == 1 {
@@ -1742,6 +1994,25 @@ impl<'a> FunctionLowerer<'a> {
                     };
                     lowered.push(reg);
                 }
+                if signature.is_async {
+                    let ret = signature.ret;
+                    return self.lower_forked(|lowerer| {
+                        let dst = if ret == Type::Unit {
+                            None
+                        } else {
+                            Some(lowerer.alloc_reg(ret))
+                        };
+                        lowerer.emit(Inst::Call {
+                            dst,
+                            function: name,
+                            args: lowered,
+                        });
+                        Ok(match dst {
+                            Some(reg) => Value::scalar(ret, reg),
+                            None => Value::unit(),
+                        })
+                    });
+                }
                 let dst = if signature.ret == Type::Unit {
                     None
                 } else {
@@ -1765,6 +2036,254 @@ impl<'a> FunctionLowerer<'a> {
             other => Err(LowerError::new(
                 "нативный бэкенд M4a пока не поддерживает это выражение",
                 other.span(),
+            )),
+        }
+    }
+
+    fn lower_spawn(&mut self, block: &Block) -> Result<Value, LowerError> {
+        self.lower_forked(|lowerer| lowerer.lower_block(block))
+    }
+
+    fn lower_forked<F>(&mut self, child: F) -> Result<Value, LowerError>
+    where
+        F: FnOnce(&mut Self) -> Result<Value, LowerError>,
+    {
+        let task = self.alloc_reg(Type::Int);
+        self.emit(Inst::SpawnBegin { dst: task });
+        let pid = self.alloc_reg(Type::Int);
+        self.emit(Inst::TaskPid { dst: pid, task });
+        let zero = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: zero,
+            value: 0,
+        });
+        let is_child = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: is_child,
+            op: BinaryOp::Eq,
+            lhs: pid,
+            rhs: zero,
+        });
+        let child_label = self.fresh_label();
+        let parent_label = self.fresh_label();
+        let end_label = self.fresh_label();
+        self.emit(Inst::BrIf {
+            cond: is_child,
+            then_label: child_label,
+            else_label: parent_label,
+        });
+        self.emit(Inst::Label(child_label));
+        let value = child(self)?;
+        let supported = matches!(
+            value.ty,
+            Type::Unit
+                | Type::Int
+                | Type::Float
+                | Type::Bool
+                | Type::Char
+                | Type::Str
+                | Type::Bytes
+        );
+        if !supported {
+            return Err(LowerError::new(
+                format!("native spawn пока не умеет возвращать {}", value.ty.name()),
+                Span::default(),
+            ));
+        }
+        self.emit(Inst::TaskReturn {
+            task,
+            value: value.reg,
+            ty: value.ty,
+        });
+        self.emit(Inst::Jump(end_label));
+        self.emit(Inst::Label(parent_label));
+        self.task_types.insert(task, value.ty);
+        self.emit(Inst::Jump(end_label));
+        self.emit(Inst::Label(end_label));
+        Ok(Value::scalar(Type::Int, task))
+    }
+
+    fn lower_await(&mut self, expr: &Expr) -> Result<Value, LowerError> {
+        let value = self.lower_expr(expr)?;
+        if let Some(reg) = value.reg {
+            if let Some(ty) = self.task_types.get(&reg).copied() {
+                let dst = if ty == Type::Unit {
+                    None
+                } else {
+                    Some(self.alloc_reg(ty))
+                };
+                self.emit(Inst::Await { dst, task: reg, ty });
+                return Ok(match dst {
+                    Some(reg) => Value::scalar(ty, reg),
+                    None => Value::unit(),
+                });
+            }
+        }
+        Ok(value)
+    }
+
+    fn lower_solve(&mut self, goal: &pl_ast::LogicGoal, span: Span) -> Result<Value, LowerError> {
+        let vars = pl_logic::query_variable_names(goal);
+        let solutions = self
+            .logic
+            .solve(goal)
+            .map_err(|error| LowerError::new(format!("native solve: {error}"), span))?;
+        if solutions.is_empty() {
+            let record = self.layouts.intern_record(Vec::new());
+            let ty = Type::List(ElemType::Record(record));
+            let dst = self.alloc_reg(ty);
+            self.emit(Inst::ListMake {
+                dst,
+                elem: ElemType::Record(record),
+                elems: Vec::new(),
+            });
+            return Ok(Value::scalar(ty, dst));
+        }
+        let mut fields = Vec::new();
+        for name in &vars {
+            let term = solutions[0].get(name).ok_or_else(|| {
+                LowerError::new(format!("native solve: нет значения для `{name}`"), span)
+            })?;
+            fields.push((name.clone(), self.logic_term_elem(term, span)?));
+        }
+        let record = self.layouts.intern_record(fields);
+        let layout = self.layouts.records[record.0 as usize].clone();
+        let mut elems = Vec::new();
+        for solution in &solutions {
+            let mut values = Vec::new();
+            for field in &layout.fields {
+                let term = solution.get(&field.name).ok_or_else(|| {
+                    LowerError::new(format!("native solve: нет поля `{}`", field.name), span)
+                })?;
+                values.push(self.logic_term_reg(term, span)?);
+            }
+            let dst = self.alloc_reg(Type::Record(record));
+            self.emit(Inst::RecordMake {
+                dst,
+                record,
+                values,
+            });
+            elems.push(dst);
+        }
+        let ty = Type::List(ElemType::Record(record));
+        let dst = self.alloc_reg(ty);
+        self.emit(Inst::ListMake {
+            dst,
+            elem: ElemType::Record(record),
+            elems,
+        });
+        Ok(Value::scalar(ty, dst))
+    }
+
+    fn logic_term_elem(&mut self, term: &LogicTerm, span: Span) -> Result<ElemType, LowerError> {
+        match term {
+            LogicTerm::Int { .. } => Ok(ElemType::Int),
+            LogicTerm::Float { .. } => Ok(ElemType::Float),
+            LogicTerm::Bool { .. } => Ok(ElemType::Bool),
+            LogicTerm::Str { .. } => Ok(ElemType::Str),
+            LogicTerm::List { items, .. } => {
+                let Some(first) = items.first() else {
+                    return Err(LowerError::new(
+                        "native solve: пустой список в решении не типизируется",
+                        span,
+                    ));
+                };
+                let elem = self.logic_term_elem(first, span)?;
+                Ok(elem)
+            }
+            LogicTerm::Record { fields, .. } => {
+                let mut lowered = Vec::new();
+                for (name, value) in fields {
+                    lowered.push((name.name.clone(), self.logic_term_elem(value, span)?));
+                }
+                Ok(ElemType::Record(self.layouts.intern_record(lowered)))
+            }
+            other => Err(LowerError::new(
+                format!(
+                    "native solve: тип {} пока не поддерживается",
+                    logic_term_kind(other)
+                ),
+                span,
+            )),
+        }
+    }
+
+    fn logic_term_reg(&mut self, term: &LogicTerm, span: Span) -> Result<Reg, LowerError> {
+        match term {
+            LogicTerm::Int { value, .. } => {
+                let dst = self.alloc_reg(Type::Int);
+                self.emit(Inst::ConstInt { dst, value: *value });
+                Ok(dst)
+            }
+            LogicTerm::Float { value, .. } => {
+                let dst = self.alloc_reg(Type::Float);
+                self.emit(Inst::ConstFloat { dst, value: *value });
+                Ok(dst)
+            }
+            LogicTerm::Bool { value, .. } => {
+                let dst = self.alloc_reg(Type::Bool);
+                self.emit(Inst::ConstBool { dst, value: *value });
+                Ok(dst)
+            }
+            LogicTerm::Str { value, .. } => {
+                let dst = self.alloc_reg(Type::Str);
+                self.emit(Inst::ConstStr {
+                    dst,
+                    value: value.clone(),
+                });
+                Ok(dst)
+            }
+            LogicTerm::List { items, .. } => {
+                let Some(first) = items.first() else {
+                    return Err(LowerError::new(
+                        "native solve: пустой список в решении не типизируется",
+                        span,
+                    ));
+                };
+                let elem = self.logic_term_elem(first, span)?;
+                let mut elems = Vec::new();
+                for item in items {
+                    elems.push(self.logic_term_reg(item, span)?);
+                }
+                let ty = Type::List(elem);
+                let dst = self.alloc_reg(ty);
+                self.emit(Inst::ListMake { dst, elem, elems });
+                Ok(dst)
+            }
+            LogicTerm::Record { fields, .. } => {
+                let mut lowered = Vec::new();
+                for (name, value) in fields {
+                    lowered.push((name.name.clone(), self.logic_term_elem(value, span)?));
+                }
+                let record = self.layouts.intern_record(lowered);
+                let layout = self.layouts.records[record.0 as usize].clone();
+                let mut values = Vec::new();
+                for field in &layout.fields {
+                    let (_, value) = fields
+                        .iter()
+                        .find(|(name, _)| name.name == field.name)
+                        .ok_or_else(|| {
+                            LowerError::new(
+                                format!("native solve: нет поля `{}`", field.name),
+                                span,
+                            )
+                        })?;
+                    values.push(self.logic_term_reg(value, span)?);
+                }
+                let dst = self.alloc_reg(Type::Record(record));
+                self.emit(Inst::RecordMake {
+                    dst,
+                    record,
+                    values,
+                });
+                Ok(dst)
+            }
+            other => Err(LowerError::new(
+                format!(
+                    "native solve: значение {} пока не поддерживается",
+                    logic_term_kind(other)
+                ),
+                span,
             )),
         }
     }

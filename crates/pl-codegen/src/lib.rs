@@ -163,11 +163,22 @@ struct CompiledModule {
     str_ends_id: FuncId,
     str_trim_id: FuncId,
     parse_int_id: FuncId,
+    parse_float_id: FuncId,
+    fmt_fixed_id: FuncId,
     read_u32_id: FuncId,
     read_u64_id: FuncId,
     write_u32_id: FuncId,
     write_u64_id: FuncId,
     elf_is_valid_id: FuncId,
+    elf_section_id: FuncId,
+    str_slice_id: FuncId,
+    str_replace_id: FuncId,
+    str_split_id: FuncId,
+    str_split_whitespace_id: FuncId,
+    spawn_begin_id: FuncId,
+    task_return_id: FuncId,
+    task_await_id: FuncId,
+    task_cancel_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
     list_get_safe_id: FuncId,
@@ -380,6 +391,25 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let parse_int_id = object_module
         .declare_function("pl_parse_int", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_parse_int: {error}")))?;
+    let parse_float_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::F64));
+        sig
+    };
+    let parse_float_id = object_module
+        .declare_function("pl_parse_float", Linkage::Import, &parse_float_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_parse_float: {error}")))?;
+    let fmt_fixed_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(cl::F64));
+        sig.params.push(AbiParam::new(cl::I64));
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let fmt_fixed_id = object_module
+        .declare_function("pl_fmt_fixed", Linkage::Import, &fmt_fixed_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_fmt_fixed: {error}")))?;
     let read_u32_id = object_module
         .declare_function("pl_read_u32", Linkage::Import, &str_binary_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_read_u32: {error}")))?;
@@ -401,6 +431,45 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let elf_is_valid_id = object_module
         .declare_function("pl_elf_is_valid", Linkage::Import, &elf_is_valid_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_elf_is_valid: {error}")))?;
+    let elf_section_id = object_module
+        .declare_function("pl_elf_section", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_elf_section: {error}")))?;
+    let str_slice_id = object_module
+        .declare_function("pl_str_slice", Linkage::Import, &bytes_three_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_slice: {error}")))?;
+    let str_replace_id = object_module
+        .declare_function("pl_str_replace", Linkage::Import, &bytes_three_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_replace: {error}")))?;
+    let str_split_id = object_module
+        .declare_function("pl_str_split", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_split: {error}")))?;
+    let str_split_whitespace_id = object_module
+        .declare_function("pl_str_split_whitespace", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_str_split_whitespace: {error}")))?;
+    let spawn_begin_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let spawn_begin_id = object_module
+        .declare_function("pl_spawn_begin", Linkage::Import, &spawn_begin_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_spawn_begin: {error}")))?;
+    let task_return_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        for _ in 0..3 {
+            sig.params.push(AbiParam::new(cl::I64));
+        }
+        sig
+    };
+    let task_return_id = object_module
+        .declare_function("pl_task_return", Linkage::Import, &task_return_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_task_return: {error}")))?;
+    let task_await_id = object_module
+        .declare_function("pl_task_await", Linkage::Import, &str_len_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_task_await: {error}")))?;
+    let task_cancel_id = object_module
+        .declare_function("pl_task_cancel", Linkage::Import, &println_str_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_task_cancel: {error}")))?;
     let alloc_id = object_module
         .declare_function("pl_alloc", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_alloc: {error}")))?;
@@ -556,11 +625,22 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         str_ends_id,
         str_trim_id,
         parse_int_id,
+        parse_float_id,
+        fmt_fixed_id,
         read_u32_id,
         read_u64_id,
         write_u32_id,
         write_u64_id,
         elf_is_valid_id,
+        elf_section_id,
+        str_slice_id,
+        str_replace_id,
+        str_split_id,
+        str_split_whitespace_id,
+        spawn_begin_id,
+        task_return_id,
+        task_await_id,
+        task_cancel_id,
         alloc_id,
         list_get_id,
         list_get_safe_id,
@@ -1067,6 +1147,69 @@ fn compile_function(
                     .declare_func_in_func(compiled.write_file_id, builder.func);
                 builder.ins().call(callee, &[path, content]);
             }
+            Inst::SpawnBegin { dst } => {
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.spawn_begin_id, builder.func);
+                let call = builder.ins().call(callee, &[]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::TaskPid { dst, task } => {
+                let task = builder.use_var(variables[task.0 as usize]);
+                let value = builder.ins().load(cl::I64, MemFlags::new(), task, 0);
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::TaskReturn { task, value, ty } => {
+                let task = builder.use_var(variables[task.0 as usize]);
+                let raw = match value {
+                    Some(reg) => {
+                        let value = builder.use_var(variables[reg.0 as usize]);
+                        match ty {
+                            Type::Bool => builder.ins().uextend(cl::I64, value),
+                            Type::Float => builder.ins().bitcast(cl::I64, MemFlags::new(), value),
+                            _ => value,
+                        }
+                    }
+                    None => builder.ins().iconst(cl::I64, 0),
+                };
+                let kind = match ty {
+                    Type::Unit => 0,
+                    Type::Int | Type::Bool | Type::Char => 1,
+                    Type::Float => 2,
+                    Type::Str => 3,
+                    Type::Bytes => 4,
+                    _ => 1,
+                };
+                let kind = builder.ins().iconst(cl::I64, kind);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.task_return_id, builder.func);
+                builder.ins().call(callee, &[task, raw, kind]);
+            }
+            Inst::Await { dst, task, ty } => {
+                let task = builder.use_var(variables[task.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.task_await_id, builder.func);
+                let call = builder.ins().call(callee, &[task]);
+                if let Some(dst) = dst {
+                    let value = builder.inst_results(call)[0];
+                    let value = match ty {
+                        Type::Float => builder.ins().bitcast(cl::F64, MemFlags::new(), value),
+                        Type::Bool => builder.ins().ireduce(cl::I8, value),
+                        _ => value,
+                    };
+                    builder.def_var(variables[dst.0 as usize], value);
+                }
+            }
+            Inst::TaskCancel { task } => {
+                let task = builder.use_var(variables[task.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.task_cancel_id, builder.func);
+                builder.ins().call(callee, &[task]);
+            }
             Inst::StrStartsWith { dst, text, pattern } => {
                 let text = builder.use_var(variables[text.0 as usize]);
                 let pattern = builder.use_var(variables[pattern.0 as usize]);
@@ -1094,6 +1237,85 @@ fn compile_function(
                     .declare_func_in_func(compiled.str_trim_id, builder.func);
                 let call = builder.ins().call(callee, &[value]);
                 let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrSplitWhitespace { dst, text } => {
+                let text = builder.use_var(variables[text.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_split_whitespace_id, builder.func);
+                let call = builder.ins().call(callee, &[text]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrSplit {
+                dst,
+                text,
+                separator,
+            } => {
+                let text = builder.use_var(variables[text.0 as usize]);
+                let separator = builder.use_var(variables[separator.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_split_id, builder.func);
+                let call = builder.ins().call(callee, &[text, separator]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrReplace {
+                dst,
+                text,
+                from,
+                to,
+            } => {
+                let text = builder.use_var(variables[text.0 as usize]);
+                let from = builder.use_var(variables[from.0 as usize]);
+                let to = builder.use_var(variables[to.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_replace_id, builder.func);
+                let call = builder.ins().call(callee, &[text, from, to]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::StrSlice {
+                dst,
+                src,
+                start,
+                end,
+            } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let start = builder.use_var(variables[start.0 as usize]);
+                let end = builder.use_var(variables[end.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.str_slice_id, builder.func);
+                let call = builder.ins().call(callee, &[value, start, end]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ElfSection {
+                dst,
+                data,
+                name,
+                field,
+            } => {
+                let data = builder.use_var(variables[data.0 as usize]);
+                let name = builder.use_var(variables[name.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.elf_section_id, builder.func);
+                let call = builder.ins().call(callee, &[data, name]);
+                let result = builder.inst_results(call)[0];
+                let value =
+                    builder
+                        .ins()
+                        .load(cl::I64, MemFlags::new(), result, i32::from(*field) * 8);
+                let value = if *field == 0 {
+                    builder.ins().ireduce(cl::I8, value)
+                } else {
+                    value
+                };
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::ElfIsValid { dst, src } => {
@@ -1140,6 +1362,25 @@ fn compile_function(
                 };
                 let callee = compiled.module.declare_func_in_func(id, builder.func);
                 let call = builder.ins().call(callee, &[data, offset, number]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::FmtFixed { dst, value, digits } => {
+                let value = builder.use_var(variables[value.0 as usize]);
+                let digits = builder.use_var(variables[digits.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.fmt_fixed_id, builder.func);
+                let call = builder.ins().call(callee, &[value, digits]);
+                let value = builder.inst_results(call)[0];
+                builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::ParseFloat { dst, src } => {
+                let value = builder.use_var(variables[src.0 as usize]);
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.parse_float_id, builder.func);
+                let call = builder.ins().call(callee, &[value]);
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
@@ -1660,11 +1901,22 @@ struct StubLayout {
     str_ends: usize,
     str_trim: usize,
     parse_int: usize,
+    parse_float: usize,
+    fmt_fixed: usize,
     read_u32: usize,
     read_u64: usize,
     write_u32: usize,
     write_u64: usize,
     elf_is_valid: usize,
+    elf_section: usize,
+    str_slice: usize,
+    str_replace: usize,
+    str_split: usize,
+    str_split_whitespace: usize,
+    spawn_begin: usize,
+    task_return: usize,
+    task_await: usize,
+    task_cancel: usize,
     list_get_safe: usize,
 }
 
@@ -1859,11 +2111,22 @@ fn link_object(
         ("pl_str_ends", Some(stubs.str_ends)),
         ("pl_str_trim", Some(stubs.str_trim)),
         ("pl_parse_int", Some(stubs.parse_int)),
+        ("pl_parse_float", Some(stubs.parse_float)),
+        ("pl_fmt_fixed", Some(stubs.fmt_fixed)),
         ("pl_read_u32", Some(stubs.read_u32)),
         ("pl_read_u64", Some(stubs.read_u64)),
         ("pl_write_u32", Some(stubs.write_u32)),
         ("pl_write_u64", Some(stubs.write_u64)),
         ("pl_elf_is_valid", Some(stubs.elf_is_valid)),
+        ("pl_elf_section", Some(stubs.elf_section)),
+        ("pl_str_slice", Some(stubs.str_slice)),
+        ("pl_str_replace", Some(stubs.str_replace)),
+        ("pl_str_split", Some(stubs.str_split)),
+        ("pl_str_split_whitespace", Some(stubs.str_split_whitespace)),
+        ("pl_spawn_begin", Some(stubs.spawn_begin)),
+        ("pl_task_return", Some(stubs.task_return)),
+        ("pl_task_await", Some(stubs.task_await)),
+        ("pl_task_cancel", Some(stubs.task_cancel)),
         ("pl_args_list", stubs.args_list),
     ] {
         if let Some(offset) = offset {
@@ -3528,6 +3791,248 @@ mod tests {
             let output = run_command(command);
             let _ = std::fs::remove_file(path);
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_elf_sections() {
+        let sample = compile_src("fn main() { println(\"elf\") }");
+        let sample_path = std::env::temp_dir().join(format!(
+            "pl_native_elf_sample_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&sample_path, &sample).expect("write sample");
+        let source = format!(
+            "fn main() {{\n\
+             \x20 let data = read_file_bytes(\"{path}\")\n\
+             \x20 println(elf_section_exists(&data, &\".text\"))\n\
+             \x20 println(elf_section_offset(&data, &\".text\"))\n\
+             \x20 println(elf_section_size(&data, &\".text\"))\n\
+             \x20 println(elf_section_addr(&data, &\".text\"))\n\
+             \x20 println(elf_section_exists(&data, &\".nope\"))\n\
+             }}",
+            path = sample_path.display()
+        );
+        let check = |stdout: &[u8]| {
+            let text = String::from_utf8_lossy(stdout);
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 5, "{text}");
+            assert_eq!(lines[0], "true");
+            assert_eq!(lines[1], "4096");
+            assert!(lines[2].parse::<u64>().unwrap() > 0, "{text}");
+            assert_eq!(lines[3], "4198400");
+            assert_eq!(lines[4], "false");
+        };
+        let elf = compile_src(&source);
+        let output = run_elf(&elf);
+        check(&output.stdout);
+        assert_eq!(output.status.code(), Some(0));
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(&source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_elf_sections_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            check(&output.stdout);
+            assert_eq!(output.status.code(), Some(0));
+        }
+        let _ = std::fs::remove_file(sample_path);
+    }
+
+    #[test]
+    fn runs_native_text_remainder() {
+        let source = "fn main() {\n\
+             \x20 println(slice(&\"abcdef\", 1, 4))\n\
+             \x20 println(replace(&\"a,b,c\", \",\", \"-\"))\n\
+             \x20 println(replace(&\"banana\", \"na\", \"NA\"))\n\
+             \x20 println(fmt_fixed(parse_float(&\"2.5\"), 2))\n\
+             \x20 println(fmt_fixed(parse_float(&\"-0.125\"), 3))\n\
+             \x20 println(fmt_fixed(parse_float(&\"1e3\"), 2))\n\
+             \x20 println(fmt_fixed(parse_float(&\"2.567\"), 2))\n\
+             \x20 let parts = split(&\"a,b,c\", \",\")\n\
+             \x20 for p in parts { println(p) }\n\
+             \x20 println(len(split(&\"\", \",\")))\n\
+             }";
+        let expected = "bcd\na-b-c\nbaNANA\n2.50\n-0.125\n1000.00\n2.57\na\nb\nc\n1\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_text_remainder_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_logic_solve() {
+        let source = "rel parent(Str, Str)\n\
+             fact parent(\"Alice\", \"Bob\")\n\
+             fact parent(\"Bob\", \"Carol\")\n\
+             rel ancestor(A: Str, B: Str) {\n\
+             \x20 parent(A, B)\n\
+             \x20 or (parent(A, M) and ancestor(M, B))\n\
+             }\n\
+             table ancestor/2\n\
+             rel numbered(N: Int, S: Str) {\n\
+             \x20 N is 7 and parent(\"Alice\", S)\n\
+             }\n\
+             table numbered/2\n\
+             fn main() {\n\
+             \x20 for sol in solve ancestor(\"Alice\", ?who) { println(sol.who) }\n\
+             \x20 for sol in solve numbered(?n, ?s) { println(sol.n); println(sol.s) }\n\
+             }";
+        let expected = "Bob\nCarol\n7\nBob\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_logic_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+            assert_eq!(output.status.code(), Some(0));
+        }
+    }
+
+    #[test]
+    fn runs_native_parallel_spawn() {
+        let source = "async fn twice(x: Int) -> Int { x * 2 }\n\
+             async fn slow() -> Int { sleep(100); 1 }\n\
+             fn main() {\n\
+             \x20 let t = spawn { 21 }\n\
+             \x20 println(await t)\n\
+             \x20 let s = spawn { \"hello\" }\n\
+             \x20 println(await s)\n\
+             \x20 let f = spawn { 2.5 }\n\
+             \x20 println(await f)\n\
+             \x20 let b = spawn { true }\n\
+             \x20 println(await b)\n\
+             \x20 println(await twice(5))\n\
+             \x20 let a = slow()\n\
+             \x20 let c = slow()\n\
+             \x20 await a\n\
+             \x20 await c\n\
+             \x20 println(\"done\")\n\
+             }";
+        let started = std::time::Instant::now();
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        let elapsed = started.elapsed();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "21\nhello\n2.500000\ntrue\n10\ndone\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+        assert!(
+            elapsed < std::time::Duration::from_millis(350),
+            "parallel spawn took {elapsed:?}"
+        );
+
+        let cancel_source = "fn main() {\n\
+             \x20 let t = spawn { sleep(5000); 1 }\n\
+             \x20 sleep(50)\n\
+             \x20 cancel(t)\n\
+             \x20 println(\"cancelled\")\n\
+             }";
+        let started = std::time::Instant::now();
+        let elf = compile_src(cancel_source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "cancelled\n");
+        assert_eq!(output.status.code(), Some(0));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "cancel took {:?}",
+            started.elapsed()
+        );
+
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            let elf = compile_src_with(source, Target::Aarch64);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_arm_parallel_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let mut command = Command::new("qemu-aarch64-static");
+            command.arg(&path);
+            let output = run_command(command);
+            let _ = std::fs::remove_file(path);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "21\nhello\n2.500000\ntrue\n10\ndone\n"
+            );
             assert_eq!(output.status.code(), Some(0));
         }
     }

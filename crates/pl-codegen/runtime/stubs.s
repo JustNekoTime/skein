@@ -2009,3 +2009,1114 @@ pl_elf_is_valid:
 .elf_invalid:
     xor eax, eax
     ret
+
+
+# pl_elf_section(Bytes* data, Str* name) -> *[found, offset, size, addr].
+# Возвращает указатель на 4 u64; found=0, если секции нет или ELF невалиден.
+.p2align 4
+.global pl_elf_section
+pl_elf_section:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 64
+    mov rbx, rdi
+    lea r12, [rsi+8]
+    mov r13, [rsi]
+    mov rax, [rdi]
+    mov [rsp+56], rax
+    cmp rax, 64
+    jb .elf_section_not_found
+    lea rbx, [rdi+8]
+    cmp byte ptr [rbx], 0x7f
+    jne .elf_section_not_found
+    cmp byte ptr [rbx+1], 'E'
+    jne .elf_section_not_found
+    cmp byte ptr [rbx+2], 'L'
+    jne .elf_section_not_found
+    cmp byte ptr [rbx+3], 'F'
+    jne .elf_section_not_found
+    cmp byte ptr [rbx+4], 2
+    jne .elf_section_not_found
+    cmp byte ptr [rbx+5], 1
+    jne .elf_section_not_found
+    mov r14, [rbx+0x28]
+    movzx eax, word ptr [rbx+0x3A]
+    mov [rsp], rax
+    cmp rax, 64
+    jb .elf_section_not_found
+    movzx eax, word ptr [rbx+0x3C]
+    mov [rsp+32], rax
+    test rax, rax
+    jz .elf_section_not_found
+    movzx eax, word ptr [rbx+0x3E]
+    mov [rsp+8], rax
+    cmp rax, [rsp+32]
+    jae .elf_section_not_found
+    mov rax, [rsp+32]
+    imul rax, [rsp]
+    jo .elf_section_not_found
+    add rax, r14
+    jc .elf_section_not_found
+    cmp rax, [rsp+56]
+    ja .elf_section_not_found
+    mov rax, [rsp+8]
+    imul rax, [rsp]
+    jo .elf_section_not_found
+    add rax, r14
+    jc .elf_section_not_found
+    mov rcx, rax
+    add rcx, 64
+    jc .elf_section_not_found
+    cmp rcx, [rsp+56]
+    ja .elf_section_not_found
+    lea rsi, [rbx+rax]
+    mov rax, [rsi+24]
+    mov [rsp+16], rax
+    mov rax, [rsi+32]
+    mov [rsp+24], rax
+    mov rcx, [rsp+16]
+    add rcx, [rsp+24]
+    jc .elf_section_not_found
+    cmp rcx, [rsp+56]
+    ja .elf_section_not_found
+    xor r15d, r15d
+.elf_section_loop:
+    cmp r15, [rsp+32]
+    jae .elf_section_not_found
+    mov rax, r15
+    imul rax, [rsp]
+    jo .elf_section_not_found
+    add rax, r14
+    jc .elf_section_not_found
+    lea rsi, [rbx+rax]
+    mov [rsp+40], rsi
+    mov eax, [rsi]
+    cmp rax, [rsp+24]
+    jae .elf_section_next
+    add rax, [rsp+16]
+    jc .elf_section_next
+    lea rdi, [rbx+rax]
+    mov rcx, rdi
+    sub rcx, rbx
+    cmp rcx, [rsp+56]
+    jae .elf_section_next
+    xor edx, edx
+.elf_section_cmp:
+    cmp rdx, r13
+    jae .elf_section_name_done
+    lea rax, [rcx+rdx]
+    cmp rax, [rsp+56]
+    jae .elf_section_next
+    mov al, [rdi+rdx]
+    cmp al, [r12+rdx]
+    jne .elf_section_next
+    inc rdx
+    jmp .elf_section_cmp
+.elf_section_name_done:
+    lea rax, [rcx+rdx]
+    cmp rax, [rsp+56]
+    jae .elf_section_next
+    cmp byte ptr [rdi+rdx], 0
+    jne .elf_section_next
+    mov rax, qword ptr [HEAP_CUR]
+    lea rcx, [rax+32]
+    cmp rcx, qword ptr [HEAP_END]
+    ja .elf_section_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov qword ptr [rax], 1
+    mov rsi, [rsp+40]
+    mov rcx, [rsi+24]
+    mov [rax+8], rcx
+    mov rcx, [rsi+32]
+    mov [rax+16], rcx
+    mov rcx, [rsi+16]
+    mov [rax+24], rcx
+    jmp .elf_section_done
+.elf_section_next:
+    inc r15
+    jmp .elf_section_loop
+.elf_section_not_found:
+    lea rax, [rip + .elf_section_zero]
+.elf_section_done:
+    add rsp, 64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.elf_section_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall
+.elf_section_zero:
+    .quad 0, 0, 0, 0
+
+
+# pl_str_slice(Str*, i64 start, i64 end) -> Str*.
+.p2align 4
+.global pl_str_slice
+pl_str_slice:
+    mov r8, [rdi]
+    cmp rsi, rdx
+    ja .str_slice_err
+    cmp rdx, r8
+    ja .str_slice_err
+    mov r9, rdx
+    sub r9, rsi
+    mov r10, r9
+    add r10, 8
+    add r10, 15
+    and r10, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rax
+    add rcx, r10
+    cmp rcx, qword ptr [HEAP_END]
+    ja .str_oom
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r9
+    lea rdi, [rdi+rsi+8]
+    lea rdx, [rax+8]
+    mov rcx, r9
+    mov rsi, rdi
+    mov rdi, rdx
+    rep movsb
+    ret
+.str_slice_err:
+    lea rsi, [rip + .str_slice_msg]
+    mov edx, offset .str_slice_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.str_slice_msg:
+    .ascii "slice: range is out of bounds\n"
+.set .str_slice_msg_len, . - .str_slice_msg
+
+
+# pl_str_replace(Str*, Str* from, Str* to) -> Str*.
+.p2align 4
+.global pl_str_replace
+pl_str_replace:
+    sub rsp, 64
+    mov [rsp], rdi
+    mov rax, [rdi]
+    mov [rsp+8], rax
+    mov [rsp+16], rsi
+    mov rax, [rsi]
+    mov [rsp+24], rax
+    mov [rsp+32], rdx
+    mov rax, [rdx]
+    mov [rsp+40], rax
+    cmp qword ptr [rsp+24], 0
+    je .str_replace_return
+    mov rax, [rsp+8]
+    cmp rax, [rsp+24]
+    jb .str_replace_return
+    xor r8d, r8d
+    xor r9d, r9d
+.str_replace_count:
+    mov rax, [rsp+8]
+    sub rax, [rsp+24]
+    cmp r9, rax
+    ja .str_replace_count_done
+    xor r10d, r10d
+.str_replace_count_cmp:
+    cmp r10, [rsp+24]
+    jae .str_replace_count_match
+    mov rsi, [rsp]
+    lea rcx, [r9+r10]
+    mov al, [rsi+rcx+8]
+    mov rdi, [rsp+16]
+    cmp al, [rdi+r10+8]
+    jne .str_replace_count_next
+    inc r10
+    jmp .str_replace_count_cmp
+.str_replace_count_match:
+    inc r8
+    add r9, [rsp+24]
+    jmp .str_replace_count
+.str_replace_count_next:
+    inc r9
+    jmp .str_replace_count
+.str_replace_count_done:
+    mov rax, [rsp+40]
+    sub rax, [rsp+24]
+    imul rax, r8
+    add rax, [rsp+8]
+    test rax, rax
+    js .str_replace_bad
+    mov [rsp+48], rax
+    mov rcx, rax
+    add rcx, 8
+    add rcx, 15
+    and rcx, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rcx
+    cmp rdx, qword ptr [HEAP_END]
+    ja .str_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov [rsp+56], rax
+    mov rdx, [rsp+48]
+    mov [rax], rdx
+    lea r11, [rax+8]
+    xor r8d, r8d
+    xor r9d, r9d
+.str_replace_copy:
+    mov rax, [rsp+8]
+    sub rax, [rsp+24]
+    cmp r8, rax
+    ja .str_replace_tail
+    xor r10d, r10d
+.str_replace_copy_cmp:
+    cmp r10, [rsp+24]
+    jae .str_replace_copy_match
+    mov rsi, [rsp]
+    lea rcx, [r8+r10]
+    mov al, [rsi+rcx+8]
+    mov rdi, [rsp+16]
+    cmp al, [rdi+r10+8]
+    jne .str_replace_copy_next
+    inc r10
+    jmp .str_replace_copy_cmp
+.str_replace_copy_match:
+    mov rcx, r8
+    sub rcx, r9
+    mov rsi, [rsp]
+    add rsi, r9
+    add rsi, 8
+    mov rdi, r11
+    rep movsb
+    mov r11, rdi
+    mov rsi, [rsp+32]
+    add rsi, 8
+    mov rcx, [rsp+40]
+    mov rdi, r11
+    rep movsb
+    mov r11, rdi
+    add r8, [rsp+24]
+    mov r9, r8
+    jmp .str_replace_copy
+.str_replace_copy_next:
+    inc r8
+    jmp .str_replace_copy
+.str_replace_tail:
+    mov rcx, [rsp+8]
+    sub rcx, r9
+    mov rsi, [rsp]
+    add rsi, r9
+    add rsi, 8
+    mov rdi, r11
+    rep movsb
+    mov rax, [rsp+56]
+    add rsp, 64
+    ret
+.str_replace_return:
+    mov rax, [rsp]
+    add rsp, 64
+    ret
+.str_replace_bad:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+
+# pl_parse_float(Str*) -> f64.
+.p2align 4
+.global pl_parse_float
+pl_parse_float:
+    push rbx
+    push r12
+    mov r8, [rdi]
+    lea r9, [rdi+8]
+    xor r10d, r10d
+    xor ebx, ebx
+    mov esi, 1
+.parsef_skip_leading:
+    cmp r10, r8
+    jae .parsef_err
+    movzx eax, byte ptr [r9+r10]
+    cmp al, ' '
+    je .parsef_leading_space
+    cmp al, 9
+    jb .parsef_sign
+    cmp al, 13
+    ja .parsef_sign
+.parsef_leading_space:
+    inc r10
+    jmp .parsef_skip_leading
+.parsef_sign:
+    mov r11d, 1
+    cmp al, '-'
+    jne .parsef_plus
+    mov r11d, -1
+    inc r10
+    jmp .parsef_digits
+.parsef_plus:
+    cmp al, '+'
+    jne .parsef_digits
+    inc r10
+.parsef_digits:
+    xor eax, eax
+    xor ecx, ecx
+    xor edi, edi
+.parsef_int_loop:
+    cmp r10, r8
+    jae .parsef_after_int
+    movzx edx, byte ptr [r9+r10]
+    cmp dl, '0'
+    jb .parsef_after_int
+    cmp dl, '9'
+    ja .parsef_after_int
+    imul rax, rax, 10
+    sub rdx, '0'
+    add rax, rdx
+    inc rdi
+    inc r10
+    jmp .parsef_int_loop
+.parsef_after_int:
+    cmp r10, r8
+    jae .parsef_check_digits
+    cmp byte ptr [r9+r10], '.'
+    jne .parsef_check_exp
+    inc r10
+.parsef_frac_loop:
+    cmp r10, r8
+    jae .parsef_check_digits
+    movzx edx, byte ptr [r9+r10]
+    cmp dl, '0'
+    jb .parsef_check_digits
+    cmp dl, '9'
+    ja .parsef_check_digits
+    imul rax, rax, 10
+    sub rdx, '0'
+    add rax, rdx
+    inc rcx
+    inc rdi
+    inc r10
+    jmp .parsef_frac_loop
+.parsef_check_digits:
+    test rdi, rdi
+    jz .parsef_err
+.parsef_check_exp:
+    cmp r10, r8
+    jae .parsef_trailing
+    movzx edx, byte ptr [r9+r10]
+    cmp dl, 'e'
+    je .parsef_exp
+    cmp dl, 'E'
+    jne .parsef_trailing
+.parsef_exp:
+    inc r10
+    mov esi, 1
+    cmp r10, r8
+    jae .parsef_err
+    movzx edx, byte ptr [r9+r10]
+    cmp dl, '-'
+    jne .parsef_exp_plus
+    mov esi, -1
+    inc r10
+    jmp .parsef_exp_digits
+.parsef_exp_plus:
+    cmp dl, '+'
+    jne .parsef_exp_digits
+    inc r10
+.parsef_exp_digits:
+    xor ebx, ebx
+    xor r12d, r12d
+.parsef_exp_loop:
+    cmp r10, r8
+    jae .parsef_exp_done
+    movzx edx, byte ptr [r9+r10]
+    cmp dl, '0'
+    jb .parsef_exp_done
+    cmp dl, '9'
+    ja .parsef_exp_done
+    imul rbx, rbx, 10
+    sub rdx, '0'
+    add rbx, rdx
+    inc r12
+    inc r10
+    jmp .parsef_exp_loop
+.parsef_exp_done:
+    test r12, r12
+    jz .parsef_err
+.parsef_trailing:
+    cmp r10, r8
+    jae .parsef_convert
+    movzx edx, byte ptr [r9+r10]
+    cmp dl, ' '
+    je .parsef_trailing_space
+    cmp dl, 9
+    jb .parsef_err
+    cmp dl, 13
+    ja .parsef_err
+.parsef_trailing_space:
+    inc r10
+    jmp .parsef_trailing
+.parsef_convert:
+    cvtsi2sd xmm0, rax
+    test rcx, rcx
+    jz .parsef_exp_apply
+.parsef_frac_scale:
+    mulsd xmm0, qword ptr [rip + .parsef_tenth]
+    dec rcx
+    jnz .parsef_frac_scale
+.parsef_exp_apply:
+    test rbx, rbx
+    jz .parsef_sign_apply
+    cmp esi, 0
+    jl .parsef_exp_negative
+.parsef_exp_positive:
+    mulsd xmm0, qword ptr [rip + .parsef_ten]
+    dec rbx
+    jnz .parsef_exp_positive
+    jmp .parsef_sign_apply
+.parsef_exp_negative:
+    mulsd xmm0, qword ptr [rip + .parsef_tenth]
+    dec rbx
+    jnz .parsef_exp_negative
+.parsef_sign_apply:
+    cmp r11d, 0
+    jg .parsef_done
+    mulsd xmm0, qword ptr [rip + .parsef_minus_one]
+.parsef_done:
+    pop r12
+    pop rbx
+    ret
+.parsef_err:
+    lea rsi, [rip + .parse_float_msg]
+    mov edx, offset .parse_float_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.parse_float_msg:
+    .ascii "parse_float: invalid number\n"
+.set .parse_float_msg_len, . - .parse_float_msg
+.p2align 3
+.parsef_ten:
+    .double 10.0
+.parsef_tenth:
+    .double 0.1
+.parsef_minus_one:
+    .double -1.0
+
+
+# pl_fmt_fixed(f64 value, i64 digits) -> Str*.
+.p2align 4
+.global pl_fmt_fixed
+pl_fmt_fixed:
+    sub rsp, 160
+    cmp rdi, 0
+    jge .fmtf_digits_nonneg
+    xor edi, edi
+.fmtf_digits_nonneg:
+    cmp rdi, 18
+    jle .fmtf_digits_ok
+    mov edi, 18
+.fmtf_digits_ok:
+    mov [rsp], rdi
+    mov rax, rdi
+    movsd xmm2, qword ptr [rip + .fmtf_one]
+    test rax, rax
+    jz .fmtf_scaled
+    movsd xmm1, qword ptr [rip + .fmtf_ten]
+.fmtf_scale:
+    mulsd xmm2, xmm1
+    dec rax
+    jnz .fmtf_scale
+.fmtf_scaled:
+    mulsd xmm0, xmm2
+    cvtsd2si rax, xmm0
+    xor r8d, r8d
+    test rax, rax
+    jns .fmtf_positive
+    mov r8d, 1
+    neg rax
+.fmtf_positive:
+    mov [rsp+8], r8
+    lea r9, [rsp+128]
+    mov r10, 10
+    mov rcx, r9
+    test rax, rax
+    jnz .fmtf_convert
+    dec rcx
+    mov byte ptr [rcx], '0'
+    jmp .fmtf_digits_done
+.fmtf_convert:
+    xor edx, edx
+    div r10
+    add dl, '0'
+    dec rcx
+    mov [rcx], dl
+    test rax, rax
+    jnz .fmtf_convert
+.fmtf_digits_done:
+    mov [rsp+40], r9
+    sub qword ptr [rsp+40], rcx
+    mov [rsp+48], rcx
+    mov rax, [rsp+40]
+    mov rdi, [rsp]
+    test rdi, rdi
+    jz .fmtf_no_pad
+    lea rdx, [rdi+1]
+    cmp rax, rdx
+    jae .fmtf_no_pad
+    mov rax, rdx
+.fmtf_no_pad:
+    mov [rsp+16], rax
+    sub rax, rdi
+    mov [rsp+24], rax
+    mov rax, [rsp+16]
+    add rax, [rsp+8]
+    cmp qword ptr [rsp], 0
+    je .fmtf_len_ready
+    inc rax
+.fmtf_len_ready:
+    mov [rsp+56], rax
+    mov rcx, rax
+    add rcx, 8
+    add rcx, 15
+    and rcx, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rcx
+    cmp rdx, qword ptr [HEAP_END]
+    ja .str_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov [rsp+32], rax
+    mov rdx, [rsp+56]
+    mov [rax], rdx
+    lea rdi, [rax+8]
+    cmp qword ptr [rsp+8], 0
+    je .fmtf_no_sign
+    mov byte ptr [rdi], '-'
+    inc rdi
+.fmtf_no_sign:
+    xor ecx, ecx
+.fmtf_output_loop:
+    cmp rcx, [rsp+16]
+    jae .fmtf_output_done
+    cmp rcx, [rsp+24]
+    jne .fmtf_no_dot
+    cmp qword ptr [rsp], 0
+    je .fmtf_no_dot
+    mov byte ptr [rdi], '.'
+    inc rdi
+.fmtf_no_dot:
+    mov rdx, rcx
+    add rdx, [rsp+40]
+    sub rdx, [rsp+16]
+    test rdx, rdx
+    js .fmtf_zero_digit
+    cmp rdx, [rsp+40]
+    jae .fmtf_zero_digit
+    mov rsi, [rsp+48]
+    mov al, [rsi+rdx]
+    mov [rdi], al
+    jmp .fmtf_next_digit
+.fmtf_zero_digit:
+    mov byte ptr [rdi], '0'
+.fmtf_next_digit:
+    inc rdi
+    inc rcx
+    jmp .fmtf_output_loop
+.fmtf_output_done:
+    mov rax, [rsp+32]
+    mov rcx, rdi
+    sub rcx, rax
+    sub rcx, 8
+    mov [rax], rcx
+    add rsp, 160
+    ret
+.p2align 3
+.fmtf_one:
+    .double 1.0
+.fmtf_ten:
+    .double 10.0
+
+
+# pl_str_split(Str*, Str* sep) -> [Str].
+.p2align 4
+.global pl_str_split
+pl_str_split:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 64
+    mov rbx, rdi
+    add rbx, 8
+    mov r12, [rdi]
+    mov r13, rsi
+    add r13, 8
+    mov r14, [rsi]
+    test r14, r14
+    jz .split_empty_sep
+    xor r8d, r8d
+    xor r9d, r9d
+    cmp r12, r14
+    jb .split_count_done
+.split_count:
+    mov rax, r12
+    sub rax, r14
+    cmp r9, rax
+    ja .split_count_done
+    xor r10d, r10d
+.split_count_cmp:
+    cmp r10, r14
+    jae .split_count_match
+    lea rcx, [r9+r10]
+    mov al, [rbx+rcx]
+    cmp al, [r13+r10]
+    jne .split_count_next
+    inc r10
+    jmp .split_count_cmp
+.split_count_match:
+    inc r8
+    add r9, r14
+    jmp .split_count
+.split_count_next:
+    inc r9
+    jmp .split_count
+.split_count_done:
+    inc r8
+    mov [rsp], r8
+    lea rcx, [r8*8+8]
+    add rcx, 15
+    and rcx, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rcx
+    cmp rdx, qword ptr [HEAP_END]
+    ja .split_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov r15, rax
+    mov r8, [rsp]
+    mov [r15], r8
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    cmp r12, r14
+    jb .split_final
+.split_scan:
+    mov rax, r12
+    sub rax, r14
+    cmp r9, rax
+    ja .split_final
+    xor edx, edx
+.split_scan_cmp:
+    cmp rdx, r14
+    jae .split_scan_match
+    lea rcx, [r9+rdx]
+    mov al, [rbx+rcx]
+    cmp al, [r13+rdx]
+    jne .split_scan_next
+    inc rdx
+    jmp .split_scan_cmp
+.split_scan_match:
+    lea rdi, [rbx+r10]
+    mov rsi, r9
+    sub rsi, r10
+    call .split_emit
+    mov r10, r9
+    add r10, r14
+    mov r9, r10
+    jmp .split_scan
+.split_scan_next:
+    inc r9
+    jmp .split_scan
+.split_final:
+    lea rdi, [rbx+r10]
+    mov rsi, r12
+    sub rsi, r10
+    call .split_emit
+    mov rax, r15
+    add rsp, 64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.split_empty_sep:
+    mov r8, 1
+    mov [rsp], r8
+    mov rcx, 16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rcx
+    cmp rdx, qword ptr [HEAP_END]
+    ja .split_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov r15, rax
+    mov qword ptr [r15], 1
+    xor r11d, r11d
+    mov rdi, rbx
+    mov rsi, r12
+    call .split_emit
+    mov rax, r15
+    add rsp, 64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.split_emit:
+    mov rax, qword ptr [HEAP_CUR]
+    mov rcx, rsi
+    add rcx, 8
+    add rcx, 15
+    and rcx, -16
+    mov rdx, rax
+    add rdx, rcx
+    cmp rdx, qword ptr [HEAP_END]
+    ja .split_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov [rax], rsi
+    lea rdx, [rax+8]
+    mov rcx, rsi
+    mov rsi, rdi
+    mov rdi, rdx
+    rep movsb
+    mov [r15+r11*8+8], rax
+    inc r11
+    ret
+.split_oom:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+
+# pl_str_split_whitespace(Str*) -> [Str].
+.p2align 4
+.global pl_str_split_whitespace
+pl_str_split_whitespace:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 64
+    mov rbx, rdi
+    add rbx, 8
+    mov r12, [rdi]
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+.sw_count:
+    cmp r9, r12
+    jae .sw_count_done
+    movzx eax, byte ptr [rbx+r9]
+    cmp al, ' '
+    je .sw_space
+    cmp al, 9
+    jb .sw_word
+    cmp al, 13
+    jbe .sw_space
+.sw_word:
+    test r10, r10
+    jnz .sw_next
+    inc r8
+    mov r10, 1
+    jmp .sw_next
+.sw_space:
+    xor r10d, r10d
+.sw_next:
+    inc r9
+    jmp .sw_count
+.sw_count_done:
+    mov rcx, r8
+    shl rcx, 3
+    add rcx, 8
+    add rcx, 15
+    and rcx, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rcx
+    cmp rdx, qword ptr [HEAP_END]
+    ja .split_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov r15, rax
+    mov [r15], r8
+    xor r9d, r9d
+    xor r11d, r11d
+.sw_emit_loop:
+    cmp r9, r12
+    jae .sw_done
+.sw_skip:
+    cmp r9, r12
+    jae .sw_done
+    movzx eax, byte ptr [rbx+r9]
+    cmp al, ' '
+    je .sw_skip_inc
+    cmp al, 9
+    jb .sw_word_start
+    cmp al, 13
+    jbe .sw_skip_inc
+.sw_word_start:
+    mov r10, r9
+.sw_find_end:
+    cmp r9, r12
+    jae .sw_emit
+    movzx eax, byte ptr [rbx+r9]
+    cmp al, ' '
+    je .sw_emit
+    cmp al, 9
+    jb .sw_advance
+    cmp al, 13
+    jbe .sw_emit
+.sw_advance:
+    inc r9
+    jmp .sw_find_end
+.sw_emit:
+    lea rdi, [rbx+r10]
+    mov rsi, r9
+    sub rsi, r10
+    call .split_emit
+    jmp .sw_emit_loop
+.sw_skip_inc:
+    inc r9
+    jmp .sw_skip
+.sw_done:
+    mov rax, r15
+    add rsp, 64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+
+# pl_spawn_begin() -> Task* [pid, fd].
+.p2align 4
+.global pl_spawn_begin
+pl_spawn_begin:
+    sub rsp, 64
+    lea rdi, [rsp]
+    mov esi, 0x80000
+    mov eax, 293
+    syscall
+    test rax, rax
+    js .spawn_err
+    mov eax, 57
+    syscall
+    test rax, rax
+    js .spawn_err
+    mov [rsp+16], rax
+    mov rax, qword ptr [HEAP_CUR]
+    lea rcx, [rax+16]
+    cmp rcx, qword ptr [HEAP_END]
+    ja .spawn_err
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rsp+24], rax
+    mov rcx, [rsp+16]
+    mov [rax], rcx
+    test rcx, rcx
+    jnz .spawn_parent
+    mov edi, [rsp]
+    mov eax, 3
+    syscall
+    mov rax, [rsp+24]
+    mov ecx, [rsp+4]
+    mov [rax+8], rcx
+    mov rax, [rsp+24]
+    add rsp, 64
+    ret
+.spawn_parent:
+    mov edi, [rsp+4]
+    mov eax, 3
+    syscall
+    mov rax, [rsp+24]
+    mov ecx, [rsp]
+    mov [rax+8], rcx
+    mov rax, [rsp+24]
+    add rsp, 64
+    ret
+.spawn_err:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+# pl_task_return(Task*, i64 value, i64 kind).
+.p2align 4
+.global pl_task_return
+pl_task_return:
+    sub rsp, 32
+    mov [rsp], rsi
+    mov [rsp+8], rdx
+    mov r8, [rdi+8]
+    mov rsi, rsp
+    add rsi, 8
+    mov edx, 8
+    mov edi, r8d
+    mov eax, 1
+    syscall
+    cmp rax, 8
+    jne .task_return_fail
+    mov rax, [rsp+8]
+    test rax, rax
+    jz .task_return_close
+    cmp rax, 2
+    ja .task_return_string
+    mov rsi, rsp
+    mov edx, 8
+    mov edi, r8d
+    mov eax, 1
+    syscall
+    cmp rax, 8
+    jne .task_return_fail
+    jmp .task_return_close
+.task_return_string:
+    mov rsi, [rsp]
+    mov r9, [rsi]
+    mov [rsp+16], r9
+    mov rsi, rsp
+    add rsi, 16
+    mov edx, 8
+    mov edi, r8d
+    mov eax, 1
+    syscall
+    cmp rax, 8
+    jne .task_return_fail
+    mov rdx, [rsp+16]
+    test rdx, rdx
+    jz .task_return_close
+    mov rsi, [rsp]
+    add rsi, 8
+    mov edi, r8d
+    mov eax, 1
+    syscall
+    cmp rax, [rsp+16]
+    jne .task_return_fail
+.task_return_close:
+    mov edi, r8d
+    mov eax, 3
+    syscall
+    xor edi, edi
+    mov eax, 60
+    syscall
+.task_return_fail:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+# pl_task_await(Task*) -> i64.
+.p2align 4
+.global pl_task_await
+pl_task_await:
+    sub rsp, 64
+    mov [rsp+32], rdi
+    mov r8, [rdi+8]
+    mov rdi, r8
+    mov rsi, rsp
+    mov edx, 8
+    call .task_read_exact
+    mov rax, [rsp]
+    test rax, rax
+    jz .task_await_unit
+    cmp rax, 2
+    ja .task_await_string
+    mov rdi, r8
+    lea rsi, [rsp+8]
+    mov edx, 8
+    call .task_read_exact
+    mov rax, [rsp+8]
+    jmp .task_await_finish
+.task_await_unit:
+    xor eax, eax
+    jmp .task_await_finish
+.task_await_string:
+    mov rdi, r8
+    lea rsi, [rsp+16]
+    mov edx, 8
+    call .task_read_exact
+    mov r9, [rsp+16]
+    mov rax, qword ptr [HEAP_CUR]
+    lea rcx, [rax+r9+8]
+    add rcx, 15
+    and rcx, -16
+    cmp rcx, qword ptr [HEAP_END]
+    ja .task_await_err
+    mov qword ptr [HEAP_CUR], rcx
+    mov [rax], r9
+    mov [rsp+24], rax
+    mov rdi, r8
+    lea rsi, [rax+8]
+    mov rdx, r9
+    call .task_read_exact
+    mov rax, [rsp+24]
+.task_await_finish:
+    mov [rsp+40], rax
+    mov edi, r8d
+    mov eax, 3
+    syscall
+    mov rdi, [rsp+32]
+    mov rdi, [rdi]
+    test rdi, rdi
+    jz .task_await_done
+    lea rsi, [rsp+48]
+    xor edx, edx
+    xor r10d, r10d
+    mov eax, 61
+    syscall
+.task_await_done:
+    mov rax, [rsp+40]
+    add rsp, 64
+    ret
+.task_read_exact:
+    test rdx, rdx
+    jz .task_read_done
+.task_read_loop:
+    xor eax, eax
+    syscall
+    test rax, rax
+    jle .task_await_err
+    add rsi, rax
+    sub rdx, rax
+    jnz .task_read_loop
+.task_read_done:
+    ret
+.task_await_err:
+    mov edi, 1
+    mov eax, 60
+    syscall
+
+# pl_task_cancel(Task*).
+.p2align 4
+.global pl_task_cancel
+pl_task_cancel:
+    sub rsp, 32
+    mov [rsp], rdi
+    mov rdi, [rdi]
+    test rdi, rdi
+    jz .task_cancel_close
+    mov esi, 15
+    mov eax, 62
+    syscall
+    mov rdi, [rsp]
+    mov rdi, [rdi]
+    lea rsi, [rsp+16]
+    xor edx, edx
+    xor r10d, r10d
+    mov eax, 61
+    syscall
+.task_cancel_close:
+    mov rdi, [rsp]
+    mov edi, [rdi+8]
+    mov eax, 3
+    syscall
+    add rsp, 32
+    ret

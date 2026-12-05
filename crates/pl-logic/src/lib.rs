@@ -40,7 +40,7 @@ impl LogicProgram {
         Ok(Self { relations })
     }
 
-    pub fn solve(&mut self, goal: &LogicGoal) -> Result<Vec<HashMap<String, LogicTerm>>, String> {
+    pub fn solve(&self, goal: &LogicGoal) -> Result<Vec<HashMap<String, LogicTerm>>, String> {
         let mut solver = Solver::new(&self.relations);
         solver.compute_tables()?;
         let mut results = Vec::new();

@@ -15,11 +15,12 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 mod executor;
-mod logic;
+use pl_logic as logic;
 
 use executor::{Executor, TaskHandle};
 
@@ -1274,6 +1275,24 @@ impl Interpreter {
         self.reactor.wait(fd, events, self.cancel.as_deref())
     }
 
+    fn run_blocking<T, F>(&self, job: F) -> Result<T, RuntimeError>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let receiver = self.executor.blocking.submit(job);
+        loop {
+            self.check_cancelled()?;
+            match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(value) => return Ok(value),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(RuntimeError::new("blocking pool закрыт"));
+                }
+            }
+        }
+    }
+
     fn call_value(&mut self, callee: Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
         match callee {
             Value::Function(function) => self.call_user(function, args),
@@ -1793,7 +1812,8 @@ impl Interpreter {
             Builtin::ReadFileBytes => {
                 expect_arity(name, &args, 1)?;
                 let path = expect_str(&args.remove(0), name)?;
-                let data = fs::read(&path)
+                let data = self
+                    .run_blocking(move || fs::read(path))?
                     .map_err(|error| RuntimeError::new(format!("read_file_bytes: {error}")))?;
                 Ok(Value::Bytes(data))
             }
@@ -1802,7 +1822,9 @@ impl Interpreter {
                 let path = expect_str(&args.remove(0), name)?;
                 let data = args.remove(0);
                 with_bytes(&data, name, |bytes| {
-                    fs::write(&path, bytes)
+                    let bytes = bytes.to_vec();
+                    let path = path.clone();
+                    self.run_blocking(move || fs::write(path, bytes))?
                         .map_err(|error| RuntimeError::new(format!("write_file_bytes: {error}")))?;
                     Ok(Value::Unit)
                 })
@@ -1810,7 +1832,8 @@ impl Interpreter {
             Builtin::ReadFile => {
                 expect_arity(name, &args, 1)?;
                 let path = expect_str(&args.remove(0), name)?;
-                let text = fs::read_to_string(&path)
+                let text = self
+                    .run_blocking(move || fs::read_to_string(path))?
                     .map_err(|error| RuntimeError::new(format!("read_file: {error}")))?;
                 Ok(Value::Str(text))
             }
@@ -1818,14 +1841,15 @@ impl Interpreter {
                 expect_arity(name, &args, 2)?;
                 let path = expect_str(&args.remove(0), name)?;
                 let data = expect_str(&args.remove(0), name)?;
-                fs::write(&path, data)
+                self.run_blocking(move || fs::write(path, data))?
                     .map_err(|error| RuntimeError::new(format!("write_file: {error}")))?;
                 Ok(Value::Unit)
             }
             Builtin::FileExists => {
                 expect_arity(name, &args, 1)?;
                 let path = expect_str(&args.remove(0), name)?;
-                Ok(Value::Bool(std::path::Path::new(&path).exists()))
+                let exists = self.run_blocking(move || std::path::Path::new(&path).exists())?;
+                Ok(Value::Bool(exists))
             }
             Builtin::BytesLen => {
                 expect_arity(name, &args, 1)?;
@@ -4780,6 +4804,45 @@ mod tests {
     }
 
     #[test]
+    fn cancels_blocking_file_read() {
+        use std::ffi::CString;
+        use std::time::{Duration, Instant};
+        let path = std::env::temp_dir().join(format!(
+            "pl_fifo_cancel_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let c_path = CString::new(path.display().to_string()).expect("fifo path");
+        let created = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(created, 0, "mkfifo: {}", std::io::Error::last_os_error());
+        let source = format!(
+            r#"fn main() {{
+  let worker = spawn {{ read_file("{path}") }}
+  sleep(50)
+  cancel(worker)
+  println("cancelled")
+}}"#,
+            path = path.display()
+        );
+        let started = Instant::now();
+        let output = run_src(&source).unwrap();
+        assert_eq!(output, "cancelled\n");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel took {:?}",
+            started.elapsed()
+        );
+        // Разблокировать поток blocking pool: открыть FIFO на запись и закрыть.
+        let _ = std::fs::OpenOptions::new().write(true).open(&path);
+        std::thread::sleep(Duration::from_millis(20));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn cancels_blocking_tcp_accept() {
         use std::time::{Duration, Instant};
         let started = Instant::now();
@@ -5014,6 +5077,34 @@ fn main() {
         .unwrap();
         let pairs: Vec<&str> = output.lines().collect();
         assert_eq!(pairs, ["a", "b", "b", "c", "c", "c"]);
+    }
+
+    #[test]
+    fn runs_logic_empty_mutual_tabling() {
+        let output = run_src(
+            r#"rel a(X: Int) { b(X) }
+rel b(X: Int) { a(X) }
+table a/1
+table b/1
+fn main() { println(len(solve a(?x))) }"#,
+        )
+        .unwrap();
+        assert_eq!(output, "0\n");
+    }
+
+    #[test]
+    fn runs_logic_suspension_resume() {
+        let output = run_src(
+            r#"rel base(Int)
+fact base(1)
+rel a(X: Int) { b(X) or base(X) }
+rel b(X: Int) { a(X) }
+table a/1
+table b/1
+fn main() { println(len(solve a(?x))) }"#,
+        )
+        .unwrap();
+        assert_eq!(output, "1\n");
     }
 
     #[test]

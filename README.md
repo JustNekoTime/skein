@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f.15 (modules, epoll reactor/cancellable TCP, DWARF, native Float/Char/Bytes/fs/env/TLS/signals/async/text/endian, SLG-подобная таблизация); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён (modules, epoll reactor, DWARF, native Float/Char/Bytes/fs/env/TLS/signals/logic/parallel async/text/ELF, SLG-подобная таблизация); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -63,7 +63,7 @@ M10 добавляет module visibility для функций, типов, ти
 (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
 с UTF-8 и Str-интерполяцию
 (`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
-проверяет типы; `--no-check` отключает это. 249 тестов; native stdlib/logic, параллельный async и blocking pool остаются в M10f.
+проверяет типы; `--no-check` отключает это. 256 тестов; native stdlib/logic, параллельный async и blocking pool реализованы, ограничения ниже.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
 без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — M10f: native logic/ELF-секции/остаток text, параллельный async, blocking pool и suspension негрунтовых подцелей.
+Дальше — полировка ограничений: fork-based async без shared-памяти, non-ground `not`, Unicode-text.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -369,9 +369,11 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   epoll reactor используется в blocking-вариантах; blocking pool нет.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
   locations и DWARF expressions отсутствуют.
-- Native stdlib/logic, настоящий параллельный async и blocking pool
-  остаются в M10f; таблизация — дельта-fixpoint без suspension
-  негрунтовых подцелей.
+- Native async fork-based: задачи не разделяют память, а через границу
+  процесса передаются только Unit/Int/Float/Bool/Char/Str/Bytes.
+- Native `solve` статический; non-ground `not` требует ground-аргументов.
+- Native text ASCII/byte-oriented; Unicode boundary/whitespace отличается
+  от интерпретатора.
 
 ## Структура
 
@@ -500,4 +502,10 @@ crates/pl-parser/tests/
 - [x] M10f.13: постоянный epoll reactor с eventfd.
 - [x] M10f.14: SLG-подобная дельта-таблицация со стратификацией.
 - [x] M10f.15: native endian-операции и ELF magic.
-- [ ] M10f: native logic/ELF-секции/остаток text, параллельный async, blocking pool; suspension негрунтовых подцелей.
+- [x] M10f.16: native ELF-секции (`elf_section_*`).
+- [x] M10f.17: native text remainder (`slice`/`replace`/`parse_float`/`fmt_fixed`/`split*`).
+- [x] M10f.18: native logic (`solve` → `[record]`).
+- [x] M10f.19: параллельный native async (`spawn`/`async fn`/`await`/`cancel`).
+- [x] M10f.20: blocking pool и отмена блокирующего fs.
+- [x] M10f.21: SLG-подобные suspension/resume тесты.
+- [x] M10f завершён.

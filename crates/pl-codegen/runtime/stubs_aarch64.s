@@ -2199,3 +2199,1137 @@ pl_elf_is_valid:
 .elf_invalid_a:
     mov x0, #0
     ret
+
+
+# pl_elf_section(Bytes* data, Str* name) -> *[found, offset, size, addr].
+.balign 4
+.global pl_elf_section
+pl_elf_section:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    sub sp, sp, #32
+    mov x19, x0
+    add x20, x1, #8
+    ldr x21, [x1]
+    ldr x9, [x0]
+    mov x14, x9
+    cmp x9, #64
+    b.lo .elf_section_not_found_a
+    add x19, x0, #8
+    ldrb w10, [x19]
+    cmp w10, #0x7f
+    b.ne .elf_section_not_found_a
+    ldrb w10, [x19, #1]
+    cmp w10, #69
+    b.ne .elf_section_not_found_a
+    ldrb w10, [x19, #2]
+    cmp w10, #76
+    b.ne .elf_section_not_found_a
+    ldrb w10, [x19, #3]
+    cmp w10, #70
+    b.ne .elf_section_not_found_a
+    ldrb w10, [x19, #4]
+    cmp w10, #2
+    b.ne .elf_section_not_found_a
+    ldrb w10, [x19, #5]
+    cmp w10, #1
+    b.ne .elf_section_not_found_a
+    ldr x22, [x19, #0x28]
+    ldrh w24, [x19, #0x3a]
+    cmp w24, #64
+    b.lo .elf_section_not_found_a
+    ldrh w25, [x19, #0x3c]
+    cbz x25, .elf_section_not_found_a
+    ldrh w26, [x19, #0x3e]
+    cmp x26, x25
+    b.hs .elf_section_not_found_a
+    mul x9, x25, x24
+    add x9, x9, x22
+    cmp x9, x14
+    b.hi .elf_section_not_found_a
+    mul x9, x26, x24
+    add x9, x9, x22
+    add x10, x9, #64
+    cmp x10, x14
+    b.hi .elf_section_not_found_a
+    add x9, x19, x9
+    ldr x27, [x9, #24]
+    ldr x28, [x9, #32]
+    add x10, x27, x28
+    cmp x10, x14
+    b.hi .elf_section_not_found_a
+    mov x23, #0
+.elf_section_loop_a:
+    cmp x23, x25
+    b.hs .elf_section_not_found_a
+    mul x9, x23, x24
+    add x9, x9, x22
+    add x9, x19, x9
+    str x9, [sp, #8]
+    ldr w10, [x9]
+    cmp x10, x28
+    b.hs .elf_section_next_a
+    add x10, x10, x27
+    cmp x10, x14
+    b.hs .elf_section_next_a
+    add x10, x19, x10
+    mov x11, #0
+.elf_section_cmp_a:
+    cmp x11, x21
+    b.hs .elf_section_name_done_a
+    add x12, x10, x11
+    sub x13, x12, x19
+    cmp x13, x14
+    b.hs .elf_section_next_a
+    ldrb w12, [x10, x11]
+    ldrb w13, [x20, x11]
+    cmp w12, w13
+    b.ne .elf_section_next_a
+    add x11, x11, #1
+    b .elf_section_cmp_a
+.elf_section_name_done_a:
+    add x12, x10, x11
+    sub x13, x12, x19
+    cmp x13, x14
+    b.hs .elf_section_next_a
+    ldrb w12, [x10, x11]
+    cbnz w12, .elf_section_next_a
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, #32
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .elf_section_oom_a
+    str x11, [x9]
+    mov x9, #1
+    str x9, [x10]
+    ldr x9, [sp, #8]
+    ldr x11, [x9, #24]
+    str x11, [x10, #8]
+    ldr x11, [x9, #32]
+    str x11, [x10, #16]
+    ldr x11, [x9, #16]
+    str x11, [x10, #24]
+    mov x0, x10
+    b .elf_section_done_a
+.elf_section_next_a:
+    add x23, x23, #1
+    b .elf_section_loop_a
+.elf_section_not_found_a:
+    adr x0, .elf_section_zero_a
+.elf_section_done_a:
+    add sp, sp, #32
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.elf_section_oom_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+.balign 8
+.elf_section_zero_a:
+    .quad 0, 0, 0, 0
+
+
+# pl_str_slice(Str*, i64 start, i64 end) -> Str*.
+.balign 4
+.global pl_str_slice
+pl_str_slice:
+    ldr x9, [x0]
+    cmp x1, x2
+    b.hi .str_slice_err_a
+    cmp x2, x9
+    b.hi .str_slice_err_a
+    sub x16, x2, x1
+    add x11, x16, #8
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .str_oom_a
+    str x14, [x12]
+    str x16, [x13]
+    add x9, x0, #8
+    add x9, x9, x1
+    add x10, x13, #8
+    mov x11, x16
+.str_slice_copy_a:
+    cbz x11, .str_slice_done_a
+    ldrb w12, [x9], #1
+    strb w12, [x10], #1
+    sub x11, x11, #1
+    b .str_slice_copy_a
+.str_slice_done_a:
+    mov x0, x13
+    ret
+.str_slice_err_a:
+    adr x1, .str_slice_msg_a
+    mov x2, #30
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+.balign 4
+.str_slice_msg_a:
+    .ascii "slice: range is out of bounds\n"
+
+
+# pl_str_replace(Str*, Str* from, Str* to) -> Str*.
+.balign 4
+.global pl_str_replace
+pl_str_replace:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    sub sp, sp, #32
+    str x0, [sp]
+    mov x19, x0
+    ldr x20, [x0]
+    add x19, x19, #8
+    mov x21, x1
+    ldr x22, [x1]
+    add x21, x21, #8
+    mov x23, x2
+    ldr x24, [x2]
+    add x23, x23, #8
+    cbz x22, .str_replace_return_a
+    cmp x20, x22
+    b.lo .str_replace_return_a
+    mov x25, #0
+    mov x26, #0
+.str_replace_count_a:
+    sub x9, x20, x22
+    cmp x26, x9
+    b.hi .str_replace_count_done_a
+    mov x10, #0
+.str_replace_count_cmp_a:
+    cmp x10, x22
+    b.hs .str_replace_count_match_a
+    add x11, x26, x10
+    ldrb w12, [x19, x11]
+    ldrb w13, [x21, x10]
+    cmp w12, w13
+    b.ne .str_replace_count_next_a
+    add x10, x10, #1
+    b .str_replace_count_cmp_a
+.str_replace_count_match_a:
+    add x25, x25, #1
+    add x26, x26, x22
+    b .str_replace_count_a
+.str_replace_count_next_a:
+    add x26, x26, #1
+    b .str_replace_count_a
+.str_replace_count_done_a:
+    sub x9, x24, x22
+    mul x9, x25, x9
+    add x9, x9, x20
+    str x9, [sp, #8]
+    add x10, x9, #8
+    add x10, x10, #15
+    and x10, x10, #-16
+    movz x11, #0x0100, lsl #16
+    ldr x27, [x11]
+    add x12, x27, x10
+    ldr x13, [x11, #8]
+    cmp x12, x13
+    b.hi .str_oom_a
+    str x12, [x11]
+    ldr x9, [sp, #8]
+    str x9, [x27]
+    add x28, x27, #8
+    mov x26, #0
+    mov x25, #0
+.str_replace_copy_a:
+    sub x9, x20, x22
+    cmp x26, x9
+    b.hi .str_replace_tail_a
+    mov x10, #0
+.str_replace_copy_cmp_a:
+    cmp x10, x22
+    b.hs .str_replace_copy_match_a
+    add x11, x26, x10
+    ldrb w12, [x19, x11]
+    ldrb w13, [x21, x10]
+    cmp w12, w13
+    b.ne .str_replace_copy_next_a
+    add x10, x10, #1
+    b .str_replace_copy_cmp_a
+.str_replace_copy_match_a:
+    mov x11, x28
+    sub x9, x26, x25
+    cbz x9, .str_replace_copy_to_a
+    add x10, x19, x25
+.str_replace_copy_text_a:
+    cbz x9, .str_replace_copy_text_done_a
+    ldrb w12, [x10], #1
+    strb w12, [x11], #1
+    sub x9, x9, #1
+    b .str_replace_copy_text_a
+.str_replace_copy_text_done_a:
+    mov x28, x11
+.str_replace_copy_to_a:
+    mov x11, x28
+    mov x9, x24
+    cbz x9, .str_replace_copy_to_done_a
+    mov x10, x23
+.str_replace_copy_to_loop_a:
+    cbz x9, .str_replace_copy_to_done_a
+    ldrb w12, [x10], #1
+    strb w12, [x11], #1
+    sub x9, x9, #1
+    b .str_replace_copy_to_loop_a
+.str_replace_copy_to_done_a:
+    mov x28, x11
+    add x26, x26, x22
+    mov x25, x26
+    b .str_replace_copy_a
+.str_replace_copy_next_a:
+    add x26, x26, #1
+    b .str_replace_copy_a
+.str_replace_tail_a:
+    sub x9, x20, x25
+    add x10, x19, x25
+    mov x11, x28
+.str_replace_tail_loop_a:
+    cbz x9, .str_replace_tail_done_a
+    ldrb w12, [x10], #1
+    strb w12, [x11], #1
+    sub x9, x9, #1
+    b .str_replace_tail_loop_a
+.str_replace_tail_done_a:
+    mov x0, x27
+    b .str_replace_done_a
+.str_replace_return_a:
+    ldr x0, [sp]
+.str_replace_done_a:
+    add sp, sp, #32
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+
+
+# pl_parse_float(Str*) -> f64.
+.balign 4
+.global pl_parse_float
+pl_parse_float:
+    ldr x9, [x0]
+    add x10, x0, #8
+    mov x11, #0
+    mov x15, #0
+    mov x16, #1
+.parsef_skip_leading_a:
+    cmp x11, x9
+    b.hs .parsef_err_a
+    ldrb w6, [x10, x11]
+    cmp w6, #32
+    b.eq .parsef_leading_space_a
+    cmp w6, #9
+    b.lo .parsef_sign_a
+    cmp w6, #13
+    b.hi .parsef_sign_a
+.parsef_leading_space_a:
+    add x11, x11, #1
+    b .parsef_skip_leading_a
+.parsef_sign_a:
+    mov x12, #1
+    cmp w6, #45
+    b.ne .parsef_plus_a
+    mov x12, #-1
+    add x11, x11, #1
+    b .parsef_digits_a
+.parsef_plus_a:
+    cmp w6, #43
+    b.ne .parsef_digits_a
+    add x11, x11, #1
+.parsef_digits_a:
+    mov x13, #0
+    mov x14, #0
+    mov x17, #0
+.parsef_int_loop_a:
+    cmp x11, x9
+    b.hs .parsef_after_int_a
+    ldrb w7, [x10, x11]
+    cmp w7, #48
+    b.lo .parsef_after_int_a
+    cmp w7, #57
+    b.hi .parsef_after_int_a
+    mov x6, #10
+    mul x13, x13, x6
+    sub w7, w7, #48
+    add x13, x13, x7
+    add x17, x17, #1
+    add x11, x11, #1
+    b .parsef_int_loop_a
+.parsef_after_int_a:
+    cmp x11, x9
+    b.hs .parsef_check_digits_a
+    ldrb w6, [x10, x11]
+    cmp w6, #46
+    b.ne .parsef_check_exp_a
+    add x11, x11, #1
+.parsef_frac_loop_a:
+    cmp x11, x9
+    b.hs .parsef_check_digits_a
+    ldrb w7, [x10, x11]
+    cmp w7, #48
+    b.lo .parsef_check_digits_a
+    cmp w7, #57
+    b.hi .parsef_check_digits_a
+    mov x6, #10
+    mul x13, x13, x6
+    sub w7, w7, #48
+    add x13, x13, x7
+    add x14, x14, #1
+    add x17, x17, #1
+    add x11, x11, #1
+    b .parsef_frac_loop_a
+.parsef_check_digits_a:
+    cbz x17, .parsef_err_a
+.parsef_check_exp_a:
+    cmp x11, x9
+    b.hs .parsef_trailing_a
+    ldrb w6, [x10, x11]
+    cmp w6, #101
+    b.eq .parsef_exp_a
+    cmp w6, #69
+    b.ne .parsef_trailing_a
+.parsef_exp_a:
+    add x11, x11, #1
+    mov x16, #1
+    cmp x11, x9
+    b.hs .parsef_err_a
+    ldrb w6, [x10, x11]
+    cmp w6, #45
+    b.ne .parsef_exp_plus_a
+    mov x16, #-1
+    add x11, x11, #1
+    b .parsef_exp_digits_a
+.parsef_exp_plus_a:
+    cmp w6, #43
+    b.ne .parsef_exp_digits_a
+    add x11, x11, #1
+.parsef_exp_digits_a:
+    mov x15, #0
+    mov x6, #0
+.parsef_exp_loop_a:
+    cmp x11, x9
+    b.hs .parsef_exp_done_a
+    ldrb w7, [x10, x11]
+    cmp w7, #48
+    b.lo .parsef_exp_done_a
+    cmp w7, #57
+    b.hi .parsef_exp_done_a
+    mov x5, #10
+    mul x15, x15, x5
+    sub w7, w7, #48
+    add x15, x15, x7
+    add x6, x6, #1
+    add x11, x11, #1
+    b .parsef_exp_loop_a
+.parsef_exp_done_a:
+    cbz x6, .parsef_err_a
+.parsef_trailing_a:
+    cmp x11, x9
+    b.hs .parsef_convert_a
+    ldrb w6, [x10, x11]
+    cmp w6, #32
+    b.eq .parsef_trailing_space_a
+    cmp w6, #9
+    b.lo .parsef_err_a
+    cmp w6, #13
+    b.hi .parsef_err_a
+.parsef_trailing_space_a:
+    add x11, x11, #1
+    b .parsef_trailing_a
+.parsef_convert_a:
+    scvtf d0, x13
+    cbz x14, .parsef_exp_apply_a
+    ldr d1, .parsef_tenth_a
+.parsef_frac_scale_a:
+    fmul d0, d0, d1
+    sub x14, x14, #1
+    cbnz x14, .parsef_frac_scale_a
+.parsef_exp_apply_a:
+    cbz x15, .parsef_sign_apply_a
+    cmp x16, #0
+    b.lt .parsef_exp_negative_a
+    ldr d1, .parsef_ten_a
+.parsef_exp_positive_a:
+    fmul d0, d0, d1
+    sub x15, x15, #1
+    cbnz x15, .parsef_exp_positive_a
+    b .parsef_sign_apply_a
+.parsef_exp_negative_a:
+    ldr d1, .parsef_tenth_a
+.parsef_exp_negative_loop_a:
+    fmul d0, d0, d1
+    sub x15, x15, #1
+    cbnz x15, .parsef_exp_negative_loop_a
+.parsef_sign_apply_a:
+    cmp x12, #0
+    b.gt .parsef_done_a
+    fneg d0, d0
+.parsef_done_a:
+    ret
+.parsef_err_a:
+    adr x1, .parse_float_msg_a
+    mov x2, #28
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+.balign 8
+.parsef_ten_a:
+    .double 10.0
+.parsef_tenth_a:
+    .double 0.1
+.balign 4
+.parse_float_msg_a:
+    .ascii "parse_float: invalid number\n"
+
+
+# pl_fmt_fixed(f64 value, i64 digits) -> Str*.
+.balign 4
+.global pl_fmt_fixed
+pl_fmt_fixed:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    sub sp, sp, #128
+    mov x19, x0
+    cmp x19, #0
+    b.ge .fmtf_digits_nonneg_a
+    mov x19, #0
+.fmtf_digits_nonneg_a:
+    cmp x19, #18
+    b.le .fmtf_digits_ok_a
+    mov x19, #18
+.fmtf_digits_ok_a:
+    str x19, [sp]
+    ldr d1, .fmtf_one_a
+    mov x9, x19
+    cbz x9, .fmtf_scaled_a
+    ldr d2, .fmtf_ten_a
+.fmtf_scale_a:
+    fmul d1, d1, d2
+    sub x9, x9, #1
+    cbnz x9, .fmtf_scale_a
+.fmtf_scaled_a:
+    fmul d0, d0, d1
+    fcvtas x9, d0
+    mov x20, #0
+    cmp x9, #0
+    b.ge .fmtf_positive_a
+    mov x20, #1
+    neg x9, x9
+.fmtf_positive_a:
+    str x20, [sp, #8]
+    add x10, sp, #128
+    mov x11, x10
+    mov x12, #10
+    cbnz x9, .fmtf_convert_a
+    sub x11, x11, #1
+    mov w13, #48
+    strb w13, [x11]
+    b .fmtf_digits_done_a
+.fmtf_convert_a:
+    udiv x13, x9, x12
+    msub x14, x13, x12, x9
+    add w14, w14, #48
+    sub x11, x11, #1
+    strb w14, [x11]
+    mov x9, x13
+    cbnz x9, .fmtf_convert_a
+.fmtf_digits_done_a:
+    sub x24, x10, x11
+    str x11, [sp, #48]
+    ldr x19, [sp]
+    mov x21, x24
+    cbz x19, .fmtf_no_pad_a
+    add x9, x19, #1
+    cmp x21, x9
+    b.hs .fmtf_no_pad_a
+    mov x21, x9
+.fmtf_no_pad_a:
+    str x21, [sp, #16]
+    sub x22, x21, x19
+    str x22, [sp, #24]
+    add x26, x21, x20
+    cbz x19, .fmtf_len_ready_a
+    add x26, x26, #1
+.fmtf_len_ready_a:
+    str x26, [sp, #56]
+    add x9, x26, #8
+    add x9, x9, #15
+    and x9, x9, #-16
+    movz x10, #0x0100, lsl #16
+    ldr x23, [x10]
+    add x11, x23, x9
+    ldr x12, [x10, #8]
+    cmp x11, x12
+    b.hi .str_oom_a
+    str x11, [x10]
+    str x26, [x23]
+    add x28, x23, #8
+    cbz x20, .fmtf_no_sign_a
+    mov w10, #45
+    strb w10, [x28]
+    add x28, x28, #1
+.fmtf_no_sign_a:
+    mov x9, #0
+.fmtf_output_loop_a:
+    cmp x9, x21
+    b.hs .fmtf_output_done_a
+    cmp x9, x22
+    b.ne .fmtf_no_dot_a
+    cbz x19, .fmtf_no_dot_a
+    mov w10, #46
+    strb w10, [x28]
+    add x28, x28, #1
+.fmtf_no_dot_a:
+    add x10, x9, x24
+    sub x10, x10, x21
+    cmp x10, #0
+    b.lt .fmtf_zero_digit_a
+    cmp x10, x24
+    b.hs .fmtf_zero_digit_a
+    ldr x11, [sp, #48]
+    ldrb w12, [x11, x10]
+    strb w12, [x28]
+    b .fmtf_next_digit_a
+.fmtf_zero_digit_a:
+    mov w12, #48
+    strb w12, [x28]
+.fmtf_next_digit_a:
+    add x28, x28, #1
+    add x9, x9, #1
+    b .fmtf_output_loop_a
+.fmtf_output_done_a:
+    sub x9, x28, x23
+    sub x9, x9, #8
+    str x9, [x23]
+    mov x0, x23
+    add sp, sp, #128
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.balign 8
+.fmtf_one_a:
+    .double 1.0
+.fmtf_ten_a:
+    .double 10.0
+
+
+# pl_str_split(Str*, Str* sep) -> [Str].
+.balign 4
+.global pl_str_split
+pl_str_split:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    sub sp, sp, #32
+    str x30, [sp, #24]
+    mov x19, x0
+    ldr x20, [x0]
+    add x19, x19, #8
+    mov x21, x1
+    ldr x22, [x1]
+    add x21, x21, #8
+    cbz x22, .split_empty_sep_a
+    mov x27, #0
+    mov x24, #0
+    cmp x20, x22
+    b.lo .split_count_done_a
+.split_count_a:
+    sub x9, x20, x22
+    cmp x24, x9
+    b.hi .split_count_done_a
+    mov x10, #0
+.split_count_cmp_a:
+    cmp x10, x22
+    b.hs .split_count_match_a
+    add x11, x24, x10
+    ldrb w12, [x19, x11]
+    ldrb w13, [x21, x10]
+    cmp w12, w13
+    b.ne .split_count_next_a
+    add x10, x10, #1
+    b .split_count_cmp_a
+.split_count_match_a:
+    add x27, x27, #1
+    add x24, x24, x22
+    b .split_count_a
+.split_count_next_a:
+    add x24, x24, #1
+    b .split_count_a
+.split_count_done_a:
+    add x28, x27, #1
+    add x9, x28, #1
+    lsl x9, x9, #3
+    add x9, x9, #15
+    and x9, x9, #-16
+    movz x10, #0x0100, lsl #16
+    ldr x23, [x10]
+    add x11, x23, x9
+    ldr x12, [x10, #8]
+    cmp x11, x12
+    b.hi .split_oom_a
+    str x11, [x10]
+    str x28, [x23]
+    mov x24, #0
+    mov x25, #0
+    mov x26, #0
+    cmp x20, x22
+    b.lo .split_final_a
+.split_scan_a:
+    sub x9, x20, x22
+    cmp x24, x9
+    b.hi .split_final_a
+    mov x10, #0
+.split_scan_cmp_a:
+    cmp x10, x22
+    b.hs .split_scan_match_a
+    add x11, x24, x10
+    ldrb w12, [x19, x11]
+    ldrb w13, [x21, x10]
+    cmp w12, w13
+    b.ne .split_scan_next_a
+    add x10, x10, #1
+    b .split_scan_cmp_a
+.split_scan_match_a:
+    add x0, x19, x25
+    sub x1, x24, x25
+    bl .split_emit_a
+    add x25, x24, x22
+    mov x24, x25
+    b .split_scan_a
+.split_scan_next_a:
+    add x24, x24, #1
+    b .split_scan_a
+.split_final_a:
+    add x0, x19, x25
+    sub x1, x20, x25
+    bl .split_emit_a
+    mov x0, x23
+    ldr x30, [sp, #24]
+    add sp, sp, #32
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.split_empty_sep_a:
+    mov x9, #16
+    movz x10, #0x0100, lsl #16
+    ldr x23, [x10]
+    add x11, x23, x9
+    ldr x12, [x10, #8]
+    cmp x11, x12
+    b.hi .split_oom_a
+    str x11, [x10]
+    mov x9, #1
+    str x9, [x23]
+    mov x26, #0
+    mov x0, x19
+    mov x1, x20
+    bl .split_emit_a
+    mov x0, x23
+    ldr x30, [sp, #24]
+    add sp, sp, #32
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.split_emit_a:
+    mov x9, x1
+    add x10, x9, #8
+    add x10, x10, #15
+    and x10, x10, #-16
+    movz x11, #0x0100, lsl #16
+    ldr x12, [x11]
+    add x13, x12, x10
+    ldr x14, [x11, #8]
+    cmp x13, x14
+    b.hi .split_oom_a
+    str x13, [x11]
+    str x9, [x12]
+    add x14, x12, #8
+    mov x15, x0
+    mov x16, x9
+.split_emit_copy_a:
+    cbz x16, .split_emit_done_a
+    ldrb w17, [x15], #1
+    strb w17, [x14], #1
+    sub x16, x16, #1
+    b .split_emit_copy_a
+.split_emit_done_a:
+    add x9, x23, #8
+    str x12, [x9, x26, lsl #3]
+    add x26, x26, #1
+    ret
+.split_oom_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+
+# pl_str_split_whitespace(Str*) -> [Str].
+.balign 4
+.global pl_str_split_whitespace
+pl_str_split_whitespace:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    sub sp, sp, #32
+    str x30, [sp, #24]
+    mov x19, x0
+    ldr x20, [x0]
+    add x19, x19, #8
+    mov x27, #0
+    mov x24, #0
+    mov x28, #0
+.sw_count_a:
+    cmp x24, x20
+    b.hs .sw_count_done_a
+    ldrb w9, [x19, x24]
+    cmp w9, #32
+    b.eq .sw_space_a
+    cmp w9, #9
+    b.lo .sw_word_a
+    cmp w9, #13
+    b.hi .sw_word_a
+.sw_space_a:
+    mov x28, #0
+    b .sw_next_a
+.sw_word_a:
+    cbnz x28, .sw_next_a
+    add x27, x27, #1
+    mov x28, #1
+.sw_next_a:
+    add x24, x24, #1
+    b .sw_count_a
+.sw_count_done_a:
+    add x9, x27, #1
+    lsl x9, x9, #3
+    add x9, x9, #15
+    and x9, x9, #-16
+    movz x10, #0x0100, lsl #16
+    ldr x23, [x10]
+    add x11, x23, x9
+    ldr x12, [x10, #8]
+    cmp x11, x12
+    b.hi .split_oom_a
+    str x11, [x10]
+    str x27, [x23]
+    mov x24, #0
+    mov x26, #0
+.sw_emit_loop_a:
+    cmp x24, x20
+    b.hs .sw_done_a
+.sw_skip_a:
+    cmp x24, x20
+    b.hs .sw_done_a
+    ldrb w9, [x19, x24]
+    cmp w9, #32
+    b.eq .sw_skip_inc_a
+    cmp w9, #9
+    b.lo .sw_word_start_a
+    cmp w9, #13
+    b.hi .sw_word_start_a
+.sw_skip_inc_a:
+    add x24, x24, #1
+    b .sw_skip_a
+.sw_word_start_a:
+    mov x25, x24
+.sw_find_end_a:
+    cmp x24, x20
+    b.hs .sw_emit_a
+    ldrb w9, [x19, x24]
+    cmp w9, #32
+    b.eq .sw_emit_a
+    cmp w9, #9
+    b.lo .sw_advance_a
+    cmp w9, #13
+    b.hi .sw_advance_a
+    b .sw_emit_a
+.sw_advance_a:
+    add x24, x24, #1
+    b .sw_find_end_a
+.sw_emit_a:
+    add x0, x19, x25
+    sub x1, x24, x25
+    bl .split_emit_a
+    b .sw_emit_loop_a
+.sw_done_a:
+    mov x0, x23
+    ldr x30, [sp, #24]
+    add sp, sp, #32
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+
+
+# pl_spawn_begin() -> Task* [pid, fd].
+.balign 4
+.global pl_spawn_begin
+pl_spawn_begin:
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #64
+    add x0, sp, #0
+    mov x1, #0x80000
+    mov x8, #59
+    svc #0
+    cmp x0, #0
+    b.lt .spawn_err_a
+    mov x0, #17
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #220
+    svc #0
+    cmp x0, #0
+    b.lt .spawn_err_a
+    mov x19, x0
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, #16
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .spawn_err_a
+    str x11, [x9]
+    mov x20, x10
+    str x19, [x20]
+    cbnz x19, .spawn_parent_a
+    ldr w0, [sp]
+    mov x8, #57
+    svc #0
+    ldr w9, [sp, #4]
+    str x9, [x20, #8]
+    mov x0, x20
+    add sp, sp, #64
+    ldp x19, x20, [sp], #16
+    ret
+.spawn_parent_a:
+    ldr w0, [sp, #4]
+    mov x8, #57
+    svc #0
+    ldr w9, [sp]
+    str x9, [x20, #8]
+    mov x0, x20
+    add sp, sp, #64
+    ldp x19, x20, [sp], #16
+    ret
+.spawn_err_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_task_return(Task*, i64 value, i64 kind).
+.balign 4
+.global pl_task_return
+pl_task_return:
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #32
+    mov x19, x0
+    mov x20, x1
+    str x2, [sp, #8]
+    ldr x9, [x19, #8]
+    mov x0, x9
+    add x1, sp, #8
+    mov x2, #8
+    mov x8, #64
+    svc #0
+    cmp x0, #8
+    b.ne .task_return_fail_a
+    ldr x9, [sp, #8]
+    cbz x9, .task_return_close_a
+    cmp x9, #2
+    b.hi .task_return_string_a
+    str x20, [sp]
+    ldr x9, [x19, #8]
+    mov x0, x9
+    mov x1, sp
+    mov x2, #8
+    mov x8, #64
+    svc #0
+    cmp x0, #8
+    b.ne .task_return_fail_a
+    b .task_return_close_a
+.task_return_string_a:
+    ldr x9, [x20]
+    str x9, [sp, #16]
+    ldr x10, [x19, #8]
+    mov x0, x10
+    add x1, sp, #16
+    mov x2, #8
+    mov x8, #64
+    svc #0
+    cmp x0, #8
+    b.ne .task_return_fail_a
+    ldr x2, [sp, #16]
+    cbz x2, .task_return_close_a
+    ldr x9, [x19, #8]
+    mov x0, x9
+    add x1, x20, #8
+    mov x8, #64
+    svc #0
+    cmp x0, x2
+    b.ne .task_return_fail_a
+.task_return_close_a:
+    ldr x0, [x19, #8]
+    mov x8, #57
+    svc #0
+    mov x0, #0
+    mov x8, #93
+    svc #0
+.task_return_fail_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_task_await(Task*) -> i64.
+.balign 4
+.global pl_task_await
+pl_task_await:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    sub sp, sp, #96
+    str x30, [sp, #88]
+    mov x19, x0
+    ldr x20, [x19, #8]
+    mov x0, x20
+    add x1, sp, #0
+    mov x2, #8
+    bl .task_read_exact_a
+    ldr x9, [sp]
+    cbz x9, .task_await_unit_a
+    cmp x9, #2
+    b.hi .task_await_string_a
+    mov x0, x20
+    add x1, sp, #8
+    mov x2, #8
+    bl .task_read_exact_a
+    ldr x21, [sp, #8]
+    b .task_await_finish_a
+.task_await_unit_a:
+    mov x21, #0
+    b .task_await_finish_a
+.task_await_string_a:
+    mov x0, x20
+    add x1, sp, #16
+    mov x2, #8
+    bl .task_read_exact_a
+    ldr x9, [sp, #16]
+    add x10, x9, #8
+    add x10, x10, #15
+    and x10, x10, #-16
+    movz x11, #0x0100, lsl #16
+    ldr x12, [x11]
+    add x13, x12, x10
+    ldr x14, [x11, #8]
+    cmp x13, x14
+    b.hi .task_await_err_a
+    str x13, [x11]
+    str x9, [x12]
+    str x12, [sp, #24]
+    mov x0, x20
+    add x1, x12, #8
+    mov x2, x9
+    bl .task_read_exact_a
+    ldr x21, [sp, #24]
+.task_await_finish_a:
+    mov x0, x20
+    mov x8, #57
+    svc #0
+    ldr x9, [x19]
+    cbz x9, .task_await_done_a
+    mov x0, x9
+    add x1, sp, #32
+    mov x2, #0
+    mov x3, #0
+    mov x8, #260
+    svc #0
+.task_await_done_a:
+    mov x0, x21
+    ldr x30, [sp, #88]
+    add sp, sp, #96
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.task_read_exact_a:
+    cbz x2, .task_read_done_a
+.task_read_loop_a:
+    mov x8, #63
+    svc #0
+    cmp x0, #0
+    b.le .task_await_err_a
+    add x1, x1, x0
+    sub x2, x2, x0
+    cbnz x2, .task_read_loop_a
+.task_read_done_a:
+    ret
+.task_await_err_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# pl_task_cancel(Task*).
+.balign 4
+.global pl_task_cancel
+pl_task_cancel:
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #32
+    mov x19, x0
+    ldr x9, [x19]
+    cbz x9, .task_cancel_close_a
+    mov x0, x9
+    mov x1, #15
+    mov x8, #129
+    svc #0
+    ldr x0, [x19]
+    add x1, sp, #0
+    mov x2, #0
+    mov x3, #0
+    mov x8, #260
+    svc #0
+.task_cancel_close_a:
+    ldr x0, [x19, #8]
+    mov x8, #57
+    svc #0
+    add sp, sp, #32
+    ldp x19, x20, [sp], #16
+    ret

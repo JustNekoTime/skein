@@ -23,6 +23,7 @@ pl-ast = { path = "crates/pl-ast" }
 pl-parser = { path = "crates/pl-parser" }
 pl-types = { path = "crates/pl-types" }
 pl-interp = { path = "crates/pl-interp" }
+pl-logic = { path = "crates/pl-logic" }
 pl-ir = { path = "crates/pl-ir" }
 pl-codegen = { path = "crates/pl-codegen" }
 
