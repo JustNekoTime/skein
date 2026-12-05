@@ -4683,6 +4683,7 @@ pl_shared_new:
     call .Larena_alloc
     pop rdi
     mov [rax], rdi
+    mov qword ptr [rax+8], 1
     ret
 
 # pl_shared_get(Shared*) -> value.
@@ -4697,11 +4698,12 @@ pl_shared_get:
 .global pl_mutex_new
 pl_mutex_new:
     push rdi
-    mov rdi, 16
+    mov rdi, 24
     call .Larena_alloc
     pop rdi
     mov qword ptr [rax], 0
     mov [rax+8], rdi
+    mov qword ptr [rax+16], 1
     ret
 
 # pl_mutex_lock(Mutex*).
@@ -4755,12 +4757,13 @@ pl_mutex_set:
 .p2align 4
 .global pl_chan_new
 pl_chan_new:
-    mov rdi, 544
+    mov rdi, 560
     call .Larena_alloc
     mov qword ptr [rax], 0
     mov qword ptr [rax+8], 0
     mov qword ptr [rax+16], 0
     mov qword ptr [rax+24], 64
+    mov qword ptr [rax+544], 1
     ret
 
 # pl_chan_send(Chan*, value).
@@ -4817,6 +4820,24 @@ pl_chan_recv:
     mov edi, 21
     mov eax, 60
     syscall
+
+# pl_handle_clone(ptr, ref_offset): atomic increment.
+.p2align 4
+.global pl_handle_clone
+pl_handle_clone:
+    lock inc qword ptr [rdi+rsi]
+    ret
+
+# pl_handle_unref(ptr, ref_offset) -> 1, если refcount стал 0.
+.p2align 4
+.global pl_handle_unref
+pl_handle_unref:
+    mov rax, -1
+    lock xadd qword ptr [rdi+rsi], rax
+    cmp rax, 1
+    sete al
+    movzx eax, al
+    ret
 
 # pl_shared_copy_str(Str*) -> Str* в shared-арене.
 .p2align 4

@@ -219,6 +219,8 @@ struct CompiledModule {
     chan_new_id: FuncId,
     chan_send_id: FuncId,
     chan_recv_id: FuncId,
+    handle_clone_id: FuncId,
+    handle_unref_id: FuncId,
     shared_copy_str_id: FuncId,
     alloc_id: FuncId,
     list_get_id: FuncId,
@@ -235,6 +237,15 @@ struct CompiledModule {
     bytes_data_ids: HashMap<Vec<u8>, DataId>,
     records: Vec<RecordLayout>,
     adts: Vec<AdtLayout>,
+}
+
+fn handle_ref_offset(kind: u8) -> i64 {
+    match kind {
+        0 => 8,
+        1 | 2 => 16,
+        3 => 544,
+        _ => 0,
+    }
 }
 
 fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, CodegenError> {
@@ -639,6 +650,12 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let chan_recv_id = object_module
         .declare_function("pl_chan_recv", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_chan_recv: {error}")))?;
+    let handle_clone_id = object_module
+        .declare_function("pl_handle_clone", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_handle_clone: {error}")))?;
+    let handle_unref_id = object_module
+        .declare_function("pl_handle_unref", Linkage::Import, &str_binary_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_handle_unref: {error}")))?;
     let shared_copy_str_id = object_module
         .declare_function("pl_shared_copy_str", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_shared_copy_str: {error}")))?;
@@ -851,6 +868,8 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         chan_new_id,
         chan_send_id,
         chan_recv_id,
+        handle_clone_id,
+        handle_unref_id,
         shared_copy_str_id,
         alloc_id,
         list_get_id,
@@ -1785,6 +1804,25 @@ fn compile_function(
                 let value = builder.use_var(variables[value.0 as usize]);
                 builder.ins().store(MemFlags::new(), value, handle, 8);
             }
+            Inst::HandleClone { handle, kind } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let offset = builder.ins().iconst(cl::I64, handle_ref_offset(*kind));
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.handle_clone_id, builder.func);
+                builder.ins().call(callee, &[handle, offset]);
+            }
+            Inst::HandleUnref { dst, handle, kind } => {
+                let handle = builder.use_var(variables[handle.0 as usize]);
+                let offset = builder.ins().iconst(cl::I64, handle_ref_offset(*kind));
+                let callee = compiled
+                    .module
+                    .declare_func_in_func(compiled.handle_unref_id, builder.func);
+                let call = builder.ins().call(callee, &[handle, offset]);
+                let value = builder.inst_results(call)[0];
+                let zero = builder.ins().icmp_imm(IntCC::NotEqual, value, 0);
+                builder.def_var(variables[dst.0 as usize], zero);
+            }
             Inst::ChanSend {
                 chan,
                 value,
@@ -2657,6 +2695,8 @@ struct StubLayout {
     chan_new: usize,
     chan_send: usize,
     chan_recv: usize,
+    handle_clone: usize,
+    handle_unref: usize,
     shared_copy_str: usize,
     arena_alloc: usize,
     arena_clone_str: usize,
@@ -2906,6 +2946,8 @@ fn link_object(
         ("pl_chan_new", Some(stubs.chan_new)),
         ("pl_chan_send", Some(stubs.chan_send)),
         ("pl_chan_recv", Some(stubs.chan_recv)),
+        ("pl_handle_clone", Some(stubs.handle_clone)),
+        ("pl_handle_unref", Some(stubs.handle_unref)),
         ("pl_shared_copy_str", Some(stubs.shared_copy_str)),
         ("pl_arena_alloc", Some(stubs.arena_alloc)),
         ("pl_arena_clone_str", Some(stubs.arena_clone_str)),
@@ -5839,6 +5881,46 @@ mod tests {
              \x20   let ch: Chan[[Int]] = chan()\n\
              \x20   send(ch, [i])\n\
              \x20   let xs = recv(ch)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn use_shared(s: Shared[[Int]]) -> Int {\n\
+             \x20 let xs = shared_get(s)\n\
+             \x20 len(xs)\n\
+             }\n\
+             fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let s: Shared[[Int]] = shared([i, i + 1])\n\
+             \x20   let n = use_shared(s)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn use_mutex(m: Mutex[[Int]]) -> Int {\n\
+             \x20 let xs = mutex_get(m)\n\
+             \x20 len(xs)\n\
+             }\n\
+             fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let m: Mutex[[Int]] = mutex([i])\n\
+             \x20   let n = use_mutex(m)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn use_chan(ch: Chan[[Int]]) -> Int {\n\
+             \x20 send(ch, [1])\n\
+             \x20 let xs = recv(ch)\n\
+             \x20 len(xs)\n\
+             }\n\
+             fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 1000000 {\n\
+             \x20   let ch: Chan[[Int]] = chan()\n\
+             \x20   let n = use_chan(ch)\n\
              \x20   i := i + 1\n\
              \x20 }\n\
              \x20 println(\"done\")\n\

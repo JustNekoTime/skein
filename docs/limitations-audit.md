@@ -37,8 +37,10 @@
 - **Native subset:** Drop освобождает per-process heap; shared-get/read/
   recv копируют в heap, set/write/recv/update освобождают старое
   arena-значение; handle-блоки освобождаются, если handle не ушёл из
-  функции; ушедшие в агрегат/функцию/задачу handle живут до конца
-  процесса; элементы, попавшие в результат list-builtins, не
+  функции; handle, переданный в пользовательскую функцию, получает
+  refcount-клон и освобождается на выходе; ушедшие в агрегат/задачу
+  handle живут до конца процесса; элементы, попавшие в результат
+  list-builtins, и временные значения read-only builtins не
   освобождаются повторно; native TCP использует `epoll_wait` с 5 ms
   timeout и per-task cancel-флаг; `cancel` даёт 20 ms на кооперативный
   выход, затем SIGTERM; fs-вызовы не прерываются.
@@ -54,7 +56,7 @@
 
 ## M10 — прогресс
 
-M10a–f.36 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.37 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -72,10 +74,11 @@ M10a–f.36 закрыты (см. [m10-log.md](m10-log.md)):
   nested/recursive generic ADTs/functions, traits, modules, open records,
   stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/
   borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/
-  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation.
+  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments.
 
-M10f закрыт. Остаточные ограничения: refcount для ушедших handle и
-copy-retaining элементы.
+M10f закрыт. Остаточные ограничения: handle в агрегатах/возвратах/
+`spawn`, временные значения read-only builtins и copy-retaining
+элементы.
 
 ## Итог
 

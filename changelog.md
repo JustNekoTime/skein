@@ -33,6 +33,15 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **18:55–19:14 — refcount handle-аргументов функций.** у
+  `Shared`/`Mutex`/`RwLock`/`Chan`-блоков появился атомарный refcount
+  (`HandleClone`/`HandleUnref`, `pl_handle_clone`/`pl_handle_unref`);
+  аргументы пользовательских функций передаются клонами обёрток с
+  `+1`, параметры освобождаются на выходе. Зачем: убрать утечку
+  handle, передаваемых в helper-функции. Дало: 1M циклов
+  `shared`/`mutex`/`chan` через функцию без OOM; 277 тестов.
+  Ограничение: handle в агрегатах/возвратах/`spawn` и временные
+  значения read-only builtins пока живут до конца процесса.
 - **18:17–18:55 — native TCP epoll и кооперативная отмена.** добавлен
   `pl_tcp_wait` (`epoll_wait` 5 ms + per-task cancel-флаг) для
   `tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write`; `TaskSelf`,
@@ -235,7 +244,7 @@
   Str-переменных, `StrConcat`, диагностика для format spec/не-Str.
   Зачем: native раньше печатал `{x}` литералом. Дало: `hello, {name}!`
   без Int/Float; `runs_native_str_interpolation`.
-- **23:35–18:55 — проверка.** 277 тестов, clippy чист, все примеры,
+- **23:35–19:14 — проверка.** 277 тестов, clippy чист, все примеры,
   native x86-64/ARM64, DWARF проверен `readelf`/`addr2line`.
 - M10d: видимость функций/типов/типажей/вариантов завершена.
 - M10e: native Char/UTF-8 и Str-интерполяция (готово).

@@ -5,6 +5,19 @@
 
 ## 2026-12-05
 
+### 18:55–19:14 — refcount handle-аргументов функций
+- У блоков `Shared`/`Mutex`/`RwLock`/`Chan` появился атомарный
+  refcount; `HandleClone`/`HandleUnref`, `pl_handle_clone`/
+  `pl_handle_unref`.
+- Аргументы пользовательских функций передаются как клоны обёрток с
+  `+1` к refcount; параметры-хэндлы принадлежат каллеру/кале и
+  освобождаются на выходе. `shared_get`/`mutex_get`/`recv`/агрегаты/
+  `spawn` по-прежнему escape/leak.
+- Дало: 1M циклов `shared`/`mutex`/`chan`, переданных в helper-функцию,
+  без OOM на x86-64/ARM64; 277 тестов.
+- Осталось: handle в агрегатах/возвратах/`spawn` и временные значения
+  read-only builtins.
+
 ### 18:17–18:55 — native TCP epoll и кооперативная отмена
 - `pl_tcp_wait`: `epoll_wait` с 5 ms timeout и проверкой per-task
   cancel-флага; используется в `tcp_accept`/`tcp_read`/`tcp_read_line`/

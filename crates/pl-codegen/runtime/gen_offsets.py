@@ -104,6 +104,8 @@ FIELDS = [
     ("chan_new", "pl_chan_new"),
     ("chan_send", "pl_chan_send"),
     ("chan_recv", "pl_chan_recv"),
+    ("handle_clone", "pl_handle_clone"),
+    ("handle_unref", "pl_handle_unref"),
     ("shared_copy_str", "pl_shared_copy_str"),
     ("arena_alloc", "pl_arena_alloc"),
     ("arena_clone_str", "pl_arena_clone_str"),

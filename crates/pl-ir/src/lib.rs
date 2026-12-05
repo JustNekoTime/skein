@@ -512,6 +512,15 @@ pub enum Inst {
         handle: Reg,
         value: Reg,
     },
+    HandleClone {
+        handle: Reg,
+        kind: u8,
+    },
+    HandleUnref {
+        dst: Reg,
+        handle: Reg,
+        kind: u8,
+    },
     ChanSend {
         chan: Reg,
         value: Reg,
@@ -1263,8 +1272,10 @@ fn lower_function(
         if !lowerer.box_locals && FunctionLowerer::owns_memory(*ty) {
             lowerer.owned_regs.insert(reg, *ty);
         }
-        if lowerer.is_handle_type(*ty) {
-            lowerer.escaped_regs.insert(reg);
+        if let Some((kind, _, _)) = lowerer.handle_info(*ty) {
+            if kind == 4 {
+                lowerer.escaped_regs.insert(reg);
+            }
         }
     }
     if lowerer.box_locals {
@@ -3251,24 +3262,12 @@ impl<'a> FunctionLowerer<'a> {
                         *span,
                     ));
                 }
-                let mut lowered = Vec::new();
+                let mut values = Vec::new();
                 for (arg, expected) in args.iter().zip(signature.params.iter()) {
-                    let value = self.lower_expr_expected(arg, *expected)?;
-                    if !self.types_compatible(*expected, value.ty) {
-                        return Err(LowerError::new(
-                            format!(
-                                "аргумент `{name}` ожидает {}, получено {}",
-                                expected.name(),
-                                value.ty.name()
-                            ),
-                            arg.span(),
-                        ));
-                    }
-                    let Some(reg) = value.reg else {
-                        return Err(LowerError::new("аргумент без регистра", arg.span()));
-                    };
-                    lowered.push(reg);
+                    values.push(self.lower_expr_expected(arg, *expected)?);
                 }
+                let lowered =
+                    self.prepare_user_call_args(&name, &signature.params, values, *span)?;
                 if signature.is_async {
                     let ret = signature.ret;
                     return self.lower_forked(|lowerer| {
@@ -5190,25 +5189,25 @@ impl<'a> FunctionLowerer<'a> {
         self.lower_user_call_values(&specialized, &signature, values, span)
     }
 
-    fn lower_user_call_values(
+    fn prepare_user_call_args(
         &mut self,
         name: &str,
-        signature: &Signature,
+        params: &[Type],
         values: Vec<Value>,
         span: Span,
-    ) -> Result<Value, LowerError> {
-        if values.len() != signature.params.len() {
+    ) -> Result<Vec<Reg>, LowerError> {
+        if values.len() != params.len() {
             return Err(LowerError::new(
                 format!(
                     "`{name}` ожидает {} аргументов, получено {}",
-                    signature.params.len(),
+                    params.len(),
                     values.len()
                 ),
                 span,
             ));
         }
         let mut regs = Vec::new();
-        for (value, expected) in values.into_iter().zip(signature.params.iter()) {
+        for (value, expected) in values.into_iter().zip(params.iter()) {
             if !self.types_compatible(*expected, value.ty) {
                 return Err(LowerError::new(
                     format!(
@@ -5219,11 +5218,46 @@ impl<'a> FunctionLowerer<'a> {
                     span,
                 ));
             }
-            let Some(reg) = value.reg else {
+            let Some(mut reg) = value.reg else {
                 return Err(LowerError::new("аргумент без регистра", span));
             };
+            if let Some((kind, _, adt)) = self.handle_info(value.ty) {
+                if kind != 4 {
+                    let block = self.alloc_reg(Type::Int);
+                    self.emit(Inst::FieldLoad {
+                        dst: block,
+                        base: reg,
+                        offset: 8,
+                        ty: ElemType::Int,
+                    });
+                    self.emit(Inst::HandleClone {
+                        handle: block,
+                        kind,
+                    });
+                    let cloned = self.alloc_reg(value.ty);
+                    self.emit(Inst::AdtMake {
+                        dst: cloned,
+                        adt,
+                        variant: 0,
+                        values: vec![block],
+                    });
+                    self.moved_regs.remove(&reg);
+                    reg = cloned;
+                }
+            }
             regs.push(reg);
         }
+        Ok(regs)
+    }
+
+    fn lower_user_call_values(
+        &mut self,
+        name: &str,
+        signature: &Signature,
+        values: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let regs = self.prepare_user_call_args(name, &signature.params, values, span)?;
         let dst = if signature.ret == Type::Unit {
             None
         } else {
@@ -6629,6 +6663,20 @@ impl<'a> FunctionLowerer<'a> {
             offset: 8,
             ty: ElemType::Int,
         });
+        let zero = self.alloc_reg(Type::Bool);
+        self.emit(Inst::HandleUnref {
+            dst: zero,
+            handle: block,
+            kind,
+        });
+        let free_label = self.fresh_label();
+        let end_label = self.fresh_label();
+        self.emit(Inst::BrIf {
+            cond: zero,
+            then_label: free_label,
+            else_label: end_label,
+        });
+        self.emit(Inst::Label(free_label));
         match kind {
             0 => {
                 let value = self.alloc_reg(elem.ty());
@@ -6652,8 +6700,14 @@ impl<'a> FunctionLowerer<'a> {
             }
             _ => {}
         }
-        let size = self.const_int(if kind == 3 { 544 } else { 16 });
+        let block_size = match kind {
+            0 => 16,
+            1 | 2 => 24,
+            _ => 560,
+        };
+        let size = self.const_int(block_size);
         self.emit(Inst::ArenaFree { ptr: block, size });
+        self.emit(Inst::Label(end_label));
         let wrapper_size = self.const_int(wrapper_size);
         self.emit(Inst::Free {
             ptr: wrapper,

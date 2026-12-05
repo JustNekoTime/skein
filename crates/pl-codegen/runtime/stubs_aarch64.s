@@ -5050,6 +5050,8 @@ pl_shared_new:
     bl .Larena_alloc_a
     ldr x1, [sp], #16
     str x1, [x0]
+    mov x9, #1
+    str x9, [x0, #8]
     ldp x29, x30, [sp], #16
     ret
 
@@ -5067,11 +5069,13 @@ pl_mutex_new:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     str x0, [sp, #-16]!
-    mov x0, #16
+    mov x0, #24
     bl .Larena_alloc_a
     ldr x1, [sp], #16
     str xzr, [x0]
     str x1, [x0, #8]
+    mov x9, #1
+    str x9, [x0, #16]
     ldp x29, x30, [sp], #16
     ret
 
@@ -5136,13 +5140,15 @@ pl_mutex_set:
 pl_chan_new:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    mov x0, #544
+    mov x0, #560
     bl .Larena_alloc_a
     str xzr, [x0]
     str xzr, [x0, #8]
     str xzr, [x0, #16]
     mov x9, #64
     str x9, [x0, #24]
+    mov x9, #1
+    str x9, [x0, #544]
     ldp x29, x30, [sp], #16
     ret
 
@@ -5201,6 +5207,32 @@ pl_chan_recv:
     mov x0, #1
     mov x8, #93
     svc #0
+
+# pl_handle_clone(ptr, ref_offset): atomic increment.
+.balign 4
+.global pl_handle_clone
+pl_handle_clone:
+    add x9, x0, x1
+.handle_clone_retry_a:
+    ldaxr x10, [x9]
+    add x10, x10, #1
+    stlxr w11, x10, [x9]
+    cbnz w11, .handle_clone_retry_a
+    ret
+
+# pl_handle_unref(ptr, ref_offset) -> 1, если refcount стал 0.
+.balign 4
+.global pl_handle_unref
+pl_handle_unref:
+    add x9, x0, x1
+.handle_unref_retry_a:
+    ldaxr x10, [x9]
+    sub x10, x10, #1
+    stlxr w11, x10, [x9]
+    cbnz w11, .handle_unref_retry_a
+    cmp x10, #0
+    cset w0, eq
+    ret
 
 # pl_shared_copy_str(Str*) -> Str* в shared-арене.
 .balign 4
