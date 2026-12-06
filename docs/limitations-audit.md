@@ -80,7 +80,7 @@ M10a–f.41 закрыты (см. [m10-log.md](m10-log.md)):
   free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answer tables, grammar/linker docs.
 
 M10f закрыт. Остаточные ограничения: owned Ref внутри агрегатов/
-возвратов и borrowed-source pipelines.
+возвратов, borrowed-source pipelines и answer subsumption/restraint.
 
 ## Итог
 
