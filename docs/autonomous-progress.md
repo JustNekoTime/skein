@@ -5,6 +5,13 @@
 
 ## 2026-12-06
 
+### 18:36–18:52 — hexdump-пример
+- `examples/hexdump.pl`: offset, 16 байт hex, группы по 8, ASCII,
+  padding; демо-файл без аргументов или указанный файл с аргументом.
+- Работает interp + native x86-64/ARM64; тест
+  `runs_native_hexdump_example`.
+- Дало: 312 тестов, clippy/fmt чисто, все примеры native x86-64/ARM64.
+
 ### 18:13–18:36 — base64-пример, `clone` и borrow-builtins
 - `examples/base64.pl`: encoder/decoder + round-trip; interp и native
   x86-64/ARM64 дают одинаковый вывод.
@@ -12,7 +19,7 @@
   boxed-локалей, `bytes_to_str` теперь копирует Bytes.
 - `clone(x)` builtin; `len`/`str`/`print`/`println`/`type_of`/
   `assert_eq` и сравнения заимствуют аргументы.
-- Дало: 313 тестов, clippy/fmt чисто, все примеры native x86-64/ARM64.
+- Дало: 311 тестов, clippy/fmt чисто, все примеры native x86-64/ARM64.
 
 ### 15:27–15:47 — остатки лимитов: SLG, diagnostics, lambdas, release
 - Top-down SLG для позитивных страт: per-relation таблицы, suspension

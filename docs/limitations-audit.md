@@ -82,7 +82,7 @@
 
 ## M10 — прогресс
 
-M10a–f.50 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.51 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;

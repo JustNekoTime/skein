@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 18:36–18:52 — hexdump-пример.**
+  Добавлен `examples/hexdump.pl`: offset `%08x`, 16 байт в hex с
+  группами по 8, ASCII-колонка, padding; без аргументов создаёт
+  демо-файл и печатает его дамп, с аргументом — дампит указанный файл.
+  Работает в интерпретаторе и native x86-64/ARM64; добавлен тест
+  `runs_native_hexdump_example`. Дало: 312 тестов, clippy/fmt чисто,
+  все примеры native x86-64/ARM64.
 - **2026-12-06 18:13–18:36 — base64-пример, `clone` и borrow-семантика builtins.**
   Добавлен `examples/base64.pl` (encoder/decoder с round-trip на interp и
   native x86-64/ARM64). По ходу найдены и исправлены native-баги:
@@ -42,7 +49,7 @@
   освобождал исходный `Bytes`. Добавлен builtin `clone(x)`, а `len`,
   `str`, `print`/`println`, `type_of`, `assert_eq` и сравнения теперь
   заимствуют аргументы, а не перемещают их; `clone`/сравнения и
-  `bytes_to_str` сохраняют исходное значение живым. Дало: 313 тестов,
+  `bytes_to_str` сохраняют исходное значение живым. Дало: 311 тестов,
   clippy/fmt чисто, все примеры native x86-64/ARM64.
 - **2026-12-06 15:27–15:47 — остатки лимитов: SLG, diagnostics, lambdas, release.**
   Таблицация позитивных страт переведена на top-down SLG с per-relation

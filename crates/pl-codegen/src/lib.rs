@@ -6397,6 +6397,57 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_hexdump_example() {
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let path = std::env::temp_dir().join(format!(
+                "pl_native_hexdump_{}_{}.elf",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::write(&path, &elf).expect("write elf");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            let demo = std::env::temp_dir().join("pl_hexdump_demo.bin");
+            let _ = std::fs::remove_file(&demo);
+            let command = match target {
+                Target::X86_64 => Command::new(&path),
+                Target::Aarch64 => {
+                    let mut command = Command::new("qemu-aarch64-static");
+                    command.arg(&path);
+                    command
+                }
+            };
+            let output = run_command(command);
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&demo);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "00000000  48 65 6c 6c 6f 2c 20 68  65 78 64 75 6d 70 21 0a  |Hello, hexdump!.|\n00000010  6d 6f 72 65                                       |more            |\n"
+            );
+            assert_eq!(output.status.code(), Some(0));
+        }
+
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/hexdump.pl"
+        ))
+        .expect("read hexdump example");
+        exercise(&source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(&source, Target::Aarch64);
+        }
+    }
+
+    #[test]
     fn runs_native_base64_example() {
         fn exercise(source: &str, target: Target) {
             let elf = compile_src_with(source, target);
