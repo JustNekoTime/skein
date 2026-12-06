@@ -356,7 +356,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   (128 MiB); глубокая рекурсия ограничена `MAX_CALL_DEPTH = 512` и
   даёт диагностику «переполнение стека вызовов».
 - Native-бэкенд lowering'ит ELF-секции, endian, fs/Bytes и text/fmt;
-  async — fork-based.
+  async — fork-based. `pl build` без `--target` выбирает архитектуру
+  хоста; ARM64-бинарь можно собрать на x86-64 и запустить на Termux.
 
 ## Ограничения M8
 

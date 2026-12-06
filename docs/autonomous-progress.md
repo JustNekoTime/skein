@@ -5,6 +5,13 @@
 
 ## 2026-12-06
 
+### 19:20–19:28 — Termux/ARM64 host-default target
+- `pl build` без `--target` выбирает архитектуру хоста.
+- `docs/release.md`: Termux-инструкция (кросс-компиляция и сборка
+  компилятора на телефоне).
+- Проверено: ARM64 ELF с x86-64 хоста работает на Termux.
+- Тесты: 313, без изменений.
+
 ### 19:04–19:20 — hexdump без хардкода: file/stdin
 - `examples/hexdump.pl`: аргумент = файл, нет аргумента = stdin.
 - Добавлен `read_stdin_bytes() -> Bytes`: интерпретатор и native

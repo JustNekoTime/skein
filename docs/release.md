@@ -49,9 +49,10 @@ cargo build --release --locked -p pl-cli
 ./target/release/pl --version
 ```
 
-Требования: Rust 1.85+, Linux x86-64. Для ARM64-сборки нужен
+Требования: Rust 1.85+, Linux x86-64 или ARM64. Для ARM64-сборки нужен
 aarch64-toolchain/Cranelift target; `pl build --target aarch64`
-собирает ARM64 ELF, но сам CLI остаётся host-бинарником.
+собирает ARM64 ELF, но сам CLI остаётся host-бинарником. По умолчанию
+`pl build` выбирает архитектуру хоста (x86-64 или ARM64).
 
 ## Установка
 
@@ -72,6 +73,26 @@ $PREFIX/share/doc/pl/*.md
 
 Флаги: `--prefix DIR`, `--skip-build`, `--uninstall`.
 Устанавливается и man-страница `share/man/man1/pl.1`.
+
+### Termux / ARM64
+
+Кросс-компиляция программы с x86-64 хоста:
+
+```sh
+pl build examples/base64.pl --target aarch64 -o base64-arm64
+# скопировать base64-arm64 на телефон и запустить
+```
+
+Сборка самого компилятора на Termux:
+
+```sh
+pkg install rust clang
+cargo build --release --locked -p pl-cli
+./target/release/pl build examples/base64.pl -o base64-arm64
+./base64-arm64 "Hello"
+```
+
+`pl build` без `--target` на ARM64-хосте собирает ARM64 ELF.
 
 Из тарбола:
 

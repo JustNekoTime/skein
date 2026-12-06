@@ -312,7 +312,11 @@ struct BuildArgs {
 fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
     let mut output = None;
     let mut release = false;
-    let mut target = pl_codegen::Target::X86_64;
+    let mut target = if cfg!(target_arch = "aarch64") {
+        pl_codegen::Target::Aarch64
+    } else {
+        pl_codegen::Target::X86_64
+    };
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {

@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 19:20–19:28 — Termux/ARM64: host-default target и docs.**
+  `pl build` без `--target` теперь выбирает архитектуру хоста
+  (`aarch64` на Termux/ARM64, `x86_64` на x86-64). Добавлена
+  Termux-инструкция в `docs/release.md`: кросс-компиляция программы с
+  x86-64 и сборка самого компилятора на телефоне. Проверено: ARM64
+  ELF, собранный на x86-64, запускается на Termux; `pl build` на
+  x86-64 по умолчанию даёт x86-64.
 - **2026-12-06 19:04–19:20 — hexdump без хардкода: file/stdin + `read_stdin_bytes`.**
   `examples/hexdump.pl` больше не создаёт демо-файл: с аргументом
   дампит файл, без аргументов читает stdin через новый builtin
