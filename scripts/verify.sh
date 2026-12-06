@@ -23,4 +23,16 @@ for file in examples/*.pl; do
     fi
 done
 
+# Release binary smoke: the same code path users install/package.
+cargo build --release --locked -p pl-cli
+./target/release/pl check examples/base64.pl >/dev/null
+./target/release/pl run examples/base64.pl "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
+./target/release/pl run examples/hexdump.pl >/dev/null
+./target/release/pl build examples/base64.pl -o /tmp/pl-verify-release >/dev/null
+timeout 15 /tmp/pl-verify-release "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
+if command -v qemu-aarch64-static >/dev/null 2>&1; then
+    ./target/release/pl build examples/base64.pl --target aarch64 -o /tmp/pl-verify-release-arm >/dev/null
+    timeout 20 qemu-aarch64-static /tmp/pl-verify-release-arm "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
+fi
+
 echo "verify: ok"

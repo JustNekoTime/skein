@@ -38,8 +38,10 @@
   группами по 8, ASCII-колонка, padding; без аргументов создаёт
   демо-файл и печатает его дамп, с аргументом — дампит указанный файл.
   Работает в интерпретаторе и native x86-64/ARM64; добавлен тест
-  `runs_native_hexdump_example`. Дало: 312 тестов, clippy/fmt чисто,
-  все примеры native x86-64/ARM64.
+  `runs_native_hexdump_example`. `scripts/verify.sh` теперь собирает
+  release-бинарь и smoke-тестирует его на `base64.pl`/`hexdump.pl`
+  (x86-64 и ARM64). Дало: 312 тестов, clippy/fmt чисто, все примеры
+  native x86-64/ARM64.
 - **2026-12-06 18:13–18:36 — base64-пример, `clone` и borrow-семантика builtins.**
   Добавлен `examples/base64.pl` (encoder/decoder с round-trip на interp и
   native x86-64/ARM64). По ходу найдены и исправлены native-баги:

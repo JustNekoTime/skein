@@ -110,7 +110,9 @@ make verify
 - `cargo test`;
 - `pl check`/`pl run` для всех `examples/*.pl`;
 - native build/run всех примеров на x86-64 и, если доступен
-  `qemu-aarch64-static`, на ARM64.
+  `qemu-aarch64-static`, на ARM64;
+- release-сборка `cargo build --release --locked -p pl-cli` и smoke
+  `target/release/pl run`/`build` на `base64.pl` (x86-64 и ARM64).
 
 Текущий gate: **312 тестов**, clippy чист, все примеры native
 x86-64/ARM64 проходят.

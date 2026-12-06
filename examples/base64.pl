@@ -86,11 +86,16 @@ fn check(s: Str) {
   println(expected + " -> " + encoded + " -> " + round)
 }
 
-fn main() {
-  check("")
-  check("f")
-  check("fo")
-  check("foo")
-  check("Hello, PL!")
-  check("PL language")
+fn main(args: [Str]) {
+  match args {
+    [given, ..] => check(given)
+    [] => {
+      check("")
+      check("f")
+      check("fo")
+      check("foo")
+      check("Hello, PL!")
+      check("PL language")
+    }
+  }
 }
