@@ -1,7 +1,7 @@
-//! Cranelift backend и минимальный ELF-линкер для M4b.
+//! Cranelift backend and a minimal ELF linker for M4b.
 //!
-//! Наружу отдаётся готовый статический ELF для x86-64 Linux. Код не
-//! использует libc: `_start`, `write` и `exit` реализованы syscall-заглушками.
+//! The output is a ready-to-run static ELF for x86-64 Linux. The code does not
+//! use libc: `_start`, `write` and `exit` are implemented with syscall stubs.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
@@ -79,16 +79,16 @@ impl Target {
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
-    /// Включить Cranelift opt_level=speed.
+    /// Enable Cranelift opt_level=speed.
     pub optimize: bool,
     pub target: Target,
-    /// Человекочитаемые имена кадров для native backtrace.
+    /// Human-readable frame names for native backtraces.
     pub trace_names: HashMap<String, String>,
-    /// Функции, для которых нужно сгенерировать DWARF line info.
+    /// Functions for which to generate DWARF line info.
     pub debug_functions: Vec<DebugFunction>,
 }
 
-/// Скомпилировать IR в статический ELF x86-64.
+/// Compile IR into a static x86-64 ELF.
 pub fn compile(module: &pl_ir::Module) -> Result<Vec<u8>, CodegenError> {
     compile_with(module, Options::default())
 }
@@ -116,8 +116,8 @@ fn cl_type(ty: Type) -> Option<cl::Type> {
     }
 }
 
-/// Unit-функции всё равно возвращают i64 (0), чтобы `_start` мог
-/// единообразно забрать код возврата из `rax`.
+/// Unit functions still return i64 (0) so that `_start` can
+/// uniformly take the return code from `rax`.
 fn abi_ret(ty: Type) -> cl::Type {
     cl_type(ty).unwrap_or(cl::I64)
 }
@@ -726,7 +726,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
             .declare_function(&function.name, linkage, &sig)
             .map_err(|error| {
                 CodegenError::new(format!(
-                    "не удалось объявить функцию `{}`: {error}",
+                    "failed to declare function `{}`: {error}",
                     function.name
                 ))
             })?;
@@ -918,11 +918,11 @@ fn emit_entry_wrapper(
         .functions
         .iter()
         .find(|function| function.name == "main")
-        .ok_or_else(|| CodegenError::new("в IR нет main"))?;
+        .ok_or_else(|| CodegenError::new("no `main` in IR"))?;
     let main_id = *compiled
         .func_ids
         .get("main")
-        .ok_or_else(|| CodegenError::new("main не объявлен"))?;
+        .ok_or_else(|| CodegenError::new("`main` is not declared"))?;
 
     let mut sig = Signature::new(CallConv::SystemV);
     sig.params.push(AbiParam::new(cl::I64));
@@ -952,7 +952,7 @@ fn emit_entry_wrapper(
             let call = builder.ins().call(args_list, &[params[0], params[1]]);
             vec![builder.inst_results(call)[0]]
         } else {
-            return Err(CodegenError::new("main должен принимать 0 или 1 аргумент"));
+            return Err(CodegenError::new("`main` must take 0 or 1 argument"));
         };
 
         let main_ref = compiled.module.declare_func_in_func(main_id, builder.func);
@@ -979,10 +979,9 @@ fn compile_function(
     compiled: &mut CompiledModule,
     function: &pl_ir::Function,
 ) -> Result<(), CodegenError> {
-    let func_id = *compiled
-        .func_ids
-        .get(&function.name)
-        .ok_or_else(|| CodegenError::new(format!("функция `{}` не объявлена", function.name)))?;
+    let func_id = *compiled.func_ids.get(&function.name).ok_or_else(|| {
+        CodegenError::new(format!("function `{}` is not declared", function.name))
+    })?;
     let params: Vec<Type> = function
         .params
         .iter()
@@ -999,7 +998,7 @@ fn compile_function(
     for (index, ty) in function.regs.iter().enumerate() {
         let Some(ty) = cl_type(*ty) else {
             return Err(CodegenError::new(format!(
-                "Unit-регистр в `{}` не поддерживается",
+                "Unit register in `{}` is not supported",
                 function.name
             )));
         };
@@ -1033,11 +1032,11 @@ fn compile_function(
     let trace_display = compiled
         .trace_names
         .get(&function.name)
-        .ok_or_else(|| CodegenError::new("имя функции не объявлено"))?;
+        .ok_or_else(|| CodegenError::new("function name is not declared"))?;
     let trace_name = *compiled
         .data_ids
         .get(trace_display)
-        .ok_or_else(|| CodegenError::new("имя функции не объявлено"))?;
+        .ok_or_else(|| CodegenError::new("function name is not declared"))?;
     let trace_global = compiled
         .module
         .declare_data_in_func(trace_name, builder.func);
@@ -1051,7 +1050,7 @@ fn compile_function(
         if let Inst::Label(label) = inst {
             let block = *blocks
                 .get(&label.0)
-                .ok_or_else(|| CodegenError::new("метка без блока"))?;
+                .ok_or_else(|| CodegenError::new("label has no block"))?;
             if filled {
                 builder.switch_to_block(block);
             } else {
@@ -1063,8 +1062,8 @@ fn compile_function(
         }
 
         if filled {
-            // Код после terminator'а недостижим. Даём ему отдельный блок,
-            // чтобы Cranelift не ругался на инструкции после return/jump.
+            // Code after a terminator is unreachable. Give it a separate block
+            // so Cranelift does not complain about instructions after return/jump.
             let dead = builder.create_block();
             builder.switch_to_block(dead);
             filled = false;
@@ -1086,7 +1085,7 @@ fn compile_function(
                 let data_id = *compiled
                     .data_ids
                     .get(value)
-                    .ok_or_else(|| CodegenError::new("строка не объявлена"))?;
+                    .ok_or_else(|| CodegenError::new("string is not declared"))?;
                 let global = compiled.module.declare_data_in_func(data_id, builder.func);
                 let ptr = builder.ins().global_value(cl::I64, global);
                 builder.def_var(variables[dst.0 as usize], ptr);
@@ -1095,7 +1094,7 @@ fn compile_function(
                 let data_id = *compiled
                     .bytes_data_ids
                     .get(value)
-                    .ok_or_else(|| CodegenError::new("байтовый литерал не объявлен"))?;
+                    .ok_or_else(|| CodegenError::new("byte literal is not declared"))?;
                 let global = compiled.module.declare_data_in_func(data_id, builder.func);
                 let ptr = builder.ins().global_value(cl::I64, global);
                 builder.def_var(variables[dst.0 as usize], ptr);
@@ -1109,7 +1108,7 @@ fn compile_function(
                 let right = builder.use_var(variables[rhs.0 as usize]);
                 let ty = function
                     .reg_type(*dst)
-                    .ok_or_else(|| CodegenError::new("тип регистра неизвестен"))?;
+                    .ok_or_else(|| CodegenError::new("register type is unknown"))?;
                 let operand_ty = function.reg_type(*lhs).unwrap_or(ty);
                 if ty == Type::Int
                     && matches!(
@@ -1190,7 +1189,7 @@ fn compile_function(
                     let data_id = *compiled
                         .data_ids
                         .get(message)
-                        .ok_or_else(|| CodegenError::new(format!("нет строки {message}")))?;
+                        .ok_or_else(|| CodegenError::new(format!("no string for {message}")))?;
                     let global = compiled.module.declare_data_in_func(data_id, builder.func);
                     let message_value = builder.ins().global_value(cl::I64, global);
                     let panic_fn = compiled
@@ -1833,7 +1832,7 @@ fn compile_function(
                 let layout = compiled
                     .adts
                     .get(adt.0 as usize)
-                    .ok_or_else(|| CodegenError::new("неизвестный layout ADT"))?;
+                    .ok_or_else(|| CodegenError::new("unknown ADT layout"))?;
                 let size = builder
                     .ins()
                     .iconst(cl::I64, (8 + i64::from(layout.max_fields) * 8).max(8));
@@ -2279,9 +2278,9 @@ fn compile_function(
                 let layout = compiled
                     .records
                     .get(record.0 as usize)
-                    .ok_or_else(|| CodegenError::new("неизвестный layout записи"))?;
+                    .ok_or_else(|| CodegenError::new("unknown record layout"))?;
                 if layout.fields.len() != values.len() {
-                    return Err(CodegenError::new("RecordMake: несовпадение полей"));
+                    return Err(CodegenError::new("RecordMake: field mismatch"));
                 }
                 let size = builder
                     .ins()
@@ -2366,12 +2365,12 @@ fn compile_function(
                 let layout = compiled
                     .adts
                     .get(adt.0 as usize)
-                    .ok_or_else(|| CodegenError::new("неизвестный layout ADT"))?;
+                    .ok_or_else(|| CodegenError::new("unknown ADT layout"))?;
                 let Some(variant_layout) = layout.variants.get(*variant as usize) else {
-                    return Err(CodegenError::new("неизвестный вариант ADT"));
+                    return Err(CodegenError::new("unknown ADT variant"));
                 };
                 if variant_layout.fields.len() != values.len() {
-                    return Err(CodegenError::new("AdtMake: несовпадение полей"));
+                    return Err(CodegenError::new("AdtMake: field mismatch"));
                 }
                 let size = builder
                     .ins()
@@ -2403,7 +2402,7 @@ fn compile_function(
             }
             Inst::FuncAddr { dst, function } => {
                 let id = *compiled.func_ids.get(function).ok_or_else(|| {
-                    CodegenError::new(format!("неизвестная функция `{function}` в IR"))
+                    CodegenError::new(format!("unknown function `{function}` in IR"))
                 })?;
                 let callee = compiled.module.declare_func_in_func(id, builder.func);
                 let addr = builder.ins().func_addr(cl::I64, callee);
@@ -2425,10 +2424,9 @@ fn compile_function(
                 let sig = builder.import_signature(sig);
                 let call = builder.ins().call_indirect(sig, callee, &args);
                 if let Some(dst) = dst {
-                    let result =
-                        builder.inst_results(call).first().copied().ok_or_else(|| {
-                            CodegenError::new("indirect-функция не вернула значение")
-                        })?;
+                    let result = builder.inst_results(call).first().copied().ok_or_else(|| {
+                        CodegenError::new("indirect function did not return a value")
+                    })?;
                     builder.def_var(variables[dst.0 as usize], result);
                 }
             }
@@ -2451,7 +2449,7 @@ fn compile_function(
                         .declare_func_in_func(compiled.read_stdin_id, builder.func)
                 } else {
                     let id = *compiled.func_ids.get(name).ok_or_else(|| {
-                        CodegenError::new(format!("неизвестная функция `{name}` в IR"))
+                        CodegenError::new(format!("unknown function `{name}` in IR"))
                     })?;
                     compiled.module.declare_func_in_func(id, builder.func)
                 };
@@ -2461,7 +2459,7 @@ fn compile_function(
                         .inst_results(call)
                         .first()
                         .copied()
-                        .ok_or_else(|| CodegenError::new("функция не вернула значение"))?;
+                        .ok_or_else(|| CodegenError::new("function did not return a value"))?;
                     builder.def_var(variables[dst.0 as usize], result);
                 }
             }
@@ -2469,7 +2467,7 @@ fn compile_function(
                 let data_id = *compiled
                     .data_ids
                     .get(text)
-                    .ok_or_else(|| CodegenError::new("строка не объявлена"))?;
+                    .ok_or_else(|| CodegenError::new("string is not declared"))?;
                 let global = compiled.module.declare_data_in_func(data_id, builder.func);
                 let ptr = builder.ins().global_value(cl::I64, global);
                 let ptr = builder.ins().iadd_imm(ptr, 8);
@@ -2562,7 +2560,7 @@ fn compile_function(
             Inst::Jump(label) => {
                 let block = *blocks
                     .get(&label.0)
-                    .ok_or_else(|| CodegenError::new("переход на неизвестную метку"))?;
+                    .ok_or_else(|| CodegenError::new("branch to an unknown label"))?;
                 builder.ins().jump(block, &[]);
                 filled = true;
             }
@@ -2574,10 +2572,10 @@ fn compile_function(
                 let cond = builder.use_var(variables[cond.0 as usize]);
                 let then_block = *blocks
                     .get(&then_label.0)
-                    .ok_or_else(|| CodegenError::new("нет then-метки"))?;
+                    .ok_or_else(|| CodegenError::new("no then label"))?;
                 let else_block = *blocks
                     .get(&else_label.0)
-                    .ok_or_else(|| CodegenError::new("нет else-метки"))?;
+                    .ok_or_else(|| CodegenError::new("no else label"))?;
                 builder.ins().brif(cond, then_block, &[], else_block, &[]);
                 filled = true;
             }
@@ -2601,10 +2599,7 @@ fn compile_function(
         .module
         .define_function(func_id, &mut ctx)
         .map_err(|error| {
-            CodegenError::new(format!(
-                "не удалось скомпилировать `{}`: {error}",
-                function.name
-            ))
+            CodegenError::new(format!("failed to compile `{}`: {error}", function.name))
         })?;
     Ok(())
 }
@@ -2666,7 +2661,7 @@ fn emit_binary(
 }
 
 // ---------------------------------------------------------------------
-// Минимальный ELF-линкер
+// Minimal ELF linker
 // ---------------------------------------------------------------------
 
 const ELF_BASE: u64 = 0x400000;
@@ -2899,7 +2894,7 @@ fn link_object(
 
     if bss_end > RUNTIME_BASE {
         return Err(CodegenError::new(
-            "данные программы пересекаются с runtime-сегментом",
+            "program data overlaps the runtime segment",
         ));
     }
     let program_data_end = output.len();
@@ -3045,34 +3040,34 @@ fn link_object(
         .map(|symbol| {
             let section_index = symbol
                 .section_index()
-                .ok_or_else(|| CodegenError::new("__pl_entry без секции"))?;
+                .ok_or_else(|| CodegenError::new("__pl_entry has no section"))?;
             let section = sections
                 .iter()
                 .find(|section| section.index == section_index)
-                .ok_or_else(|| CodegenError::new("секция __pl_entry не найдена"))?;
+                .ok_or_else(|| CodegenError::new("__pl_entry section not found"))?;
             Ok::<u64, CodegenError>(section.address + symbol.address())
         })
         .transpose()?
-        .ok_or_else(|| CodegenError::new("в объекте нет символа `__pl_entry`"))?;
+        .ok_or_else(|| CodegenError::new("object has no `__pl_entry` symbol"))?;
 
     match target {
         Target::X86_64 => {
-            // rel32-поле вызова __pl_entry в _start.
+            // rel32 field of the __pl_entry call in _start.
             let call_offset = ELF_TEXT_OFFSET as usize + X86_ENTRY_CALL_OFFSET;
             let next_ip = start_address as i64 + X86_ENTRY_CALL_OFFSET as i64 + 4;
             let displacement = entry_address as i64 - next_ip;
             let displacement = i32::try_from(displacement)
-                .map_err(|_| CodegenError::new("__pl_entry слишком далеко от _start"))?;
+                .map_err(|_| CodegenError::new("__pl_entry is too far from _start"))?;
             output[call_offset..call_offset + 4].copy_from_slice(&displacement.to_le_bytes());
         }
         Target::Aarch64 => {
-            // инструкция bl __pl_entry в _start; pc = адрес инструкции.
+            // bl __pl_entry instruction in _start; pc = instruction address.
             let call_offset = ELF_TEXT_OFFSET as usize + AARCH64_ENTRY_CALL_OFFSET;
             let delta = (entry_address as i64
                 - (start_address as i64 + AARCH64_ENTRY_CALL_OFFSET as i64))
                 >> 2;
             if !(-(1i64 << 25)..(1i64 << 25)).contains(&delta) {
-                return Err(CodegenError::new("__pl_entry слишком далеко от _start"));
+                return Err(CodegenError::new("__pl_entry is too far from _start"));
             }
             let mut word = u32::from_le_bytes(
                 output[call_offset..call_offset + 4]
@@ -3120,10 +3115,10 @@ fn link_object(
                 }
                 RelocationTarget::Section(index) => *section_addresses
                     .get(&index)
-                    .ok_or_else(|| CodegenError::new("секция релокации не найдена"))?,
+                    .ok_or_else(|| CodegenError::new("relocation section not found"))?,
                 RelocationTarget::Absolute => 0,
                 _ => {
-                    return Err(CodegenError::new("неизвестная цель релокации"));
+                    return Err(CodegenError::new("unknown relocation target"));
                 }
             };
             let place = section.address + offset;
@@ -3238,7 +3233,7 @@ fn link_object(
     let shoff = align_output(&mut output, 8);
 
     let bss_size = bss_end.saturating_sub(bss_start_addr);
-    // Порядок фиксирован: 0 null, 1 .text, 2 .data, 3 .bss,
+    // The order is fixed: 0 null, 1 .text, 2 .data, 3 .bss,
     // 4 .runtime, 5 .heap, 6 .symtab, 7 .strtab,
     // 8 .debug_info, 9 .debug_abbrev, 10 .debug_line,
     // 11 .debug_line_str, 12 .debug_str, 13 .shstrtab.
@@ -3488,10 +3483,10 @@ fn resolve_symbol(
             return Ok(*address);
         }
         return Err(CodegenError::new(format!(
-            "не удалось разрешить внешний символ `{name}`"
+            "failed to resolve external symbol `{name}`"
         )));
     }
-    Err(CodegenError::new("релокация на неизвестный символ"))
+    Err(CodegenError::new("relocation to an unknown symbol"))
 }
 
 fn apply_relocation(
@@ -3518,28 +3513,28 @@ fn apply_relocation(
         RelocationKind::Absolute => (symbol as i64).wrapping_add(addend),
         other => {
             return Err(CodegenError::new(format!(
-                "неподдерживаемая релокация {other:?}"
+                "unsupported relocation {other:?}"
             )));
         }
     };
     match relocation.size() {
         32 => {
             let value = i32::try_from(value)
-                .map_err(|_| CodegenError::new("32-битная релокация не помещается в диапазон"))?;
+                .map_err(|_| CodegenError::new("32-bit relocation does not fit in range"))?;
             if offset + 4 > data.len() {
-                return Err(CodegenError::new("релокация за концом секции"));
+                return Err(CodegenError::new("relocation past the end of the section"));
             }
             data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
         64 => {
             if offset + 8 > data.len() {
-                return Err(CodegenError::new("релокация за концом секции"));
+                return Err(CodegenError::new("relocation past the end of the section"));
             }
             data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
         }
         size => {
             return Err(CodegenError::new(format!(
-                "неподдерживаемый размер релокации {size}"
+                "unsupported relocation size {size}"
             )));
         }
     }
@@ -3558,7 +3553,7 @@ fn apply_relocation_aarch64(
         object::RelocationFlags::Elf { r_type } => r_type,
         other => {
             return Err(CodegenError::new(format!(
-                "AArch64: неподдерживаемые flags {other:?}"
+                "AArch64: unsupported flags {other:?}"
             )));
         }
     };
@@ -3570,7 +3565,7 @@ fn apply_relocation_aarch64(
         282 | 283 => {
             let delta = (value - place as i64) >> 2;
             if !(-(1i64 << 25)..(1i64 << 25)).contains(&delta) {
-                return Err(CodegenError::new("AArch64 branch вне диапазона"));
+                return Err(CodegenError::new("AArch64 branch out of range"));
             }
             let mut word = read_u32(data, offset)?;
             word = (word & !0x03ff_ffff) | (delta as u32 & 0x03ff_ffff);
@@ -3582,7 +3577,7 @@ fn apply_relocation_aarch64(
             let place_page = (place & !0xfff) as i64;
             let delta = (target_page - place_page) >> 12;
             if !(-(1i64 << 20)..(1i64 << 20)).contains(&delta) {
-                return Err(CodegenError::new("AArch64 ADRP вне диапазона"));
+                return Err(CodegenError::new("AArch64 ADRP out of range"));
             }
             let delta = delta as u32;
             let mut word = read_u32(data, offset)?;
@@ -3614,7 +3609,7 @@ fn apply_relocation_aarch64(
         }
         other => {
             return Err(CodegenError::new(format!(
-                "AArch64: неподдерживаемая релокация R_AARCH64_{other}"
+                "AArch64: unsupported relocation R_AARCH64_{other}"
             )));
         }
     }
@@ -3624,7 +3619,7 @@ fn apply_relocation_aarch64(
 fn read_u32(data: &[u8], offset: usize) -> Result<u32, CodegenError> {
     let bytes: [u8; 4] = data
         .get(offset..offset + 4)
-        .ok_or_else(|| CodegenError::new("релокация за концом секции"))?
+        .ok_or_else(|| CodegenError::new("relocation past the end of the section"))?
         .try_into()
         .expect("slice length");
     Ok(u32::from_le_bytes(bytes))
@@ -3632,7 +3627,7 @@ fn read_u32(data: &[u8], offset: usize) -> Result<u32, CodegenError> {
 
 fn write_u32(data: &mut [u8], offset: usize, value: u32) -> Result<(), CodegenError> {
     if offset + 4 > data.len() {
-        return Err(CodegenError::new("релокация за концом секции"));
+        return Err(CodegenError::new("relocation past the end of the section"));
     }
     data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     Ok(())
@@ -3640,7 +3635,7 @@ fn write_u32(data: &mut [u8], offset: usize, value: u32) -> Result<(), CodegenEr
 
 fn write_u64(data: &mut [u8], offset: usize, value: i64) -> Result<(), CodegenError> {
     if offset + 8 > data.len() {
-        return Err(CodegenError::new("релокация за концом секции"));
+        return Err(CodegenError::new("relocation past the end of the section"));
     }
     data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     Ok(())
@@ -3651,7 +3646,7 @@ fn read_implicit_addend(data: &[u8], offset: usize, size: u8) -> Result<i64, Cod
         32 => {
             let bytes: [u8; 4] = data
                 .get(offset..offset + 4)
-                .ok_or_else(|| CodegenError::new("addend за концом секции"))?
+                .ok_or_else(|| CodegenError::new("addend past the end of the section"))?
                 .try_into()
                 .expect("slice length");
             Ok(i64::from(i32::from_le_bytes(bytes)))
@@ -3659,12 +3654,12 @@ fn read_implicit_addend(data: &[u8], offset: usize, size: u8) -> Result<i64, Cod
         64 => {
             let bytes: [u8; 8] = data
                 .get(offset..offset + 8)
-                .ok_or_else(|| CodegenError::new("addend за концом секции"))?
+                .ok_or_else(|| CodegenError::new("addend past the end of the section"))?
                 .try_into()
                 .expect("slice length");
             Ok(i64::from_le_bytes(bytes))
         }
-        _ => Err(CodegenError::new("неизвестный размер addend")),
+        _ => Err(CodegenError::new("unknown addend size")),
     }
 }
 
@@ -3807,7 +3802,7 @@ mod tests {
             match command.output() {
                 Ok(output) => return output,
                 Err(error) if error.raw_os_error() == Some(26) => {
-                    // ETXTBSY: параллельный тест ещё закрывает файл.
+                    // ETXTBSY: a parallel test still has the file open.
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 Err(error) => panic!("run native binary: {error}"),
@@ -3865,7 +3860,7 @@ mod tests {
 
     #[test]
     fn runs_native_hello() {
-        let elf = compile_src("fn main() {\n  println(\"hello, native pl\")\n}");
+        let elf = compile_src("fn main() {\n  println(\"hello, native skein\")\n}");
         let file = object::File::parse(&*elf).expect("valid ELF");
         assert_eq!(file.entry(), 0x401000);
         let headers = program_headers(&elf);
@@ -3888,7 +3883,7 @@ mod tests {
         let output = run_elf(&elf);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "hello, native pl\n"
+            "hello, native skein\n"
         );
         assert_eq!(output.status.code(), Some(0));
     }
@@ -4500,7 +4495,7 @@ mod tests {
         let elf = compile_src(
             "fn main() {\n\
              \x20 println(len(os_env(\"PATH\")) > 0)\n\
-             \x20 println(os_env(\"PL_NO_SUCH_ENV_VAR_12345\"))\n\
+             \x20 println(os_env(\"SKEIN_NO_SUCH_ENV_VAR_12345\"))\n\
              }",
         );
         let output = run_elf(&elf);
@@ -6508,7 +6503,7 @@ mod tests {
             let output = run_elf(&elf);
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout),
-                " ->  -> \nf -> Zg== -> f\nfo -> Zm8= -> fo\nfoo -> Zm9v -> foo\nHello, PL! -> SGVsbG8sIFBMIQ== -> Hello, PL!\nPL language -> UEwgbGFuZ3VhZ2U= -> PL language\n"
+                " ->  -> \nf -> Zg== -> f\nfo -> Zm8= -> fo\nfoo -> Zm9v -> foo\nHello, Skein! -> SGVsbG8sIFNrZWluIQ== -> Hello, Skein!\nSkein language -> U2tlaW4gbGFuZ3VhZ2U= -> Skein language\n"
             );
             assert_eq!(output.status.code(), Some(0));
         }
@@ -6783,14 +6778,14 @@ mod tests {
              \x20 let name = \"Ada\"\n\
              \x20 println(greet(name))\n\
              \x20 println(\"literal {{braces}}\")\n\
-             \x20 let who = \"PL\"\n\
+             \x20 let who = \"Skein\"\n\
              \x20 println(\"hi {who}\")\n\
              }",
         );
         let output = run_elf(&elf);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "hello, Ada!\nliteral {braces}\nhi PL\n"
+            "hello, Ada!\nliteral {braces}\nhi Skein\n"
         );
         assert_eq!(output.status.code(), Some(0));
     }

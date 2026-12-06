@@ -1,4 +1,4 @@
-# Linear-запись: аннотация сохраняет линейность.
+# Linear record: the annotation preserves linearity.
 linear type Ticket = %{ id: u64 }
 
 fn consume(ticket: Ticket) -> u64 {

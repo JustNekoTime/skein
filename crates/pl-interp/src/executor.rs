@@ -1,9 +1,9 @@
-//! M6-polish: work-stealing пул воркеров.
+//! M6-polish: work-stealing worker pool.
 //!
-//! У каждого воркера своя deque; при пустой очереди он сначала берёт
-//! задания из injector, затем крадёт из очередей соседей. Задачи — это
-//! обычные OS-thread jobs, а не stackless-корутины, поэтому миграция
-//! происходит между задачами, а не внутри await.
+//! Each worker has its own deque; when the queue is empty it first takes
+//! jobs from the injector, then steals from neighboring queues. Tasks are
+//! ordinary OS-thread jobs, not stackless coroutines, so migration
+//! happens between tasks, not inside an await.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -26,8 +26,8 @@ impl BlockingPool {
         let receiver = Arc::new(Mutex::new(receiver));
         for id in 0..threads.max(2) {
             let receiver = receiver.clone();
-            // Потоки намеренно detached: заблокированный fs-вызов не должен
-            // задерживать завершение процесса после отмены задачи.
+            // The threads are deliberately detached: a blocked fs call must not
+            // delay process shutdown after a task is cancelled.
             let _ = thread::Builder::new()
                 .name(format!("pl-blocking-{id}"))
                 .stack_size(8 * 1024 * 1024)
@@ -131,7 +131,7 @@ impl Executor {
         let (sender, receiver) = mpsc::channel();
         let task: Job = Box::new(move || {
             let result = catch_unwind(AssertUnwindSafe(job))
-                .map_err(|_| "задача запаниковала".to_string())
+                .map_err(|_| "task panicked".to_string())
                 .and_then(|result| result);
             let _ = sender.send(result);
         });
@@ -198,11 +198,11 @@ impl<T: Send + 'static> TaskHandle<T> {
             .lock()
             .expect("task receiver")
             .take()
-            .ok_or_else(|| "Task уже ожидался (await)".to_string())?;
+            .ok_or_else(|| "Task was already awaited".to_string())?;
         match receiver.recv() {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => Err(error),
-            Err(_) => Err("задача завершилась без результата".into()),
+            Err(_) => Err("task finished without a result".into()),
         }
     }
 }

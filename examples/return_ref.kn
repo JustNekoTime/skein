@@ -1,4 +1,4 @@
-# M3c: возврат ссылки из ref-параметра.
+# M3c: returning a reference from a ref parameter.
 fn identity_ref(x: &Int) -> &Int {
   x
 }

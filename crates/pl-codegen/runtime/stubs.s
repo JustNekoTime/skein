@@ -1,10 +1,10 @@
-# Syscall/runtime-заглушки M4b. Байты встроены в ../src/lib.rs.
-# Собирать для сверки:
+# Syscall/runtime stubs for M4b. The bytes are embedded in ../src/lib.rs.
+# Build for comparison:
 #   as --64 stubs.s -o stubs.o && objdump -d -Mintel stubs.o
 .intel_syntax noprefix
 .text
 
-# Адреса runtime-глобалов и heap. ELF-линкер резервирует этот сегмент.
+# Addresses of runtime globals and the heap. The ELF linker reserves this segment.
 .set HEAP_CUR, 0x01000000
 .set HEAP_END, 0x01000008
 .set TRACE_DEPTH, 0x01000010
@@ -31,7 +31,7 @@
 .set ALTSTACK_MEM, 0x01008100
 .set ALTSTACK_SIZE, 16384
 
-# _start: передаёт argc/argv в __pl_entry; rel32 патчится линкером.
+# _start: passes argc/argv to __pl_entry; the rel32 is patched by the linker.
 .global _start
 _start:
     mov rdi, [rsp]       # argc
@@ -136,7 +136,7 @@ pl_print:
     syscall
     ret
 
-# pl_println_int(i64): десятичное число + '\n'.
+# pl_println_int(i64): decimal number + '\n'.
 .global pl_println_int
 pl_println_int:
     sub rsp, 48
@@ -276,8 +276,8 @@ pl_alloc:
     mov eax, 60
     syscall
 
-# .Lheap_insert(ptr, size): вставить свободный блок в sorted free-list,
-# слить с соседями; вернуть rax=merged ptr, rdx=merged size.
+# .Lheap_insert(ptr, size): insert a free block into the sorted free-list,
+# coalesce with neighbors; return rax=merged ptr, rdx=merged size.
 .Lheap_insert:
     mov r9, qword ptr [HEAP_FREE]
     xor r8d, r8d
@@ -325,7 +325,7 @@ pl_alloc:
     mov rdx, rsi
     ret
 
-# .Lmag_flush: вылить per-task magazine в sorted free-list и сжать верх.
+# .Lmag_flush: flush the per-task magazine into the sorted free-list and shrink the top.
 .Lmag_flush:
     push rbx
     push r12
@@ -381,7 +381,7 @@ pl_alloc:
     pop rbx
     ret
 
-# pl_free(ptr, size): magazine для мелких блоков, иначе coalescing free-list.
+# pl_free(ptr, size): magazine for small blocks, otherwise a coalescing free-list.
 .global pl_free
 pl_free:
     mov rax, qword ptr [HEAP_BASE]
@@ -455,7 +455,7 @@ pl_free:
 .free_done:
     ret
 
-# pl_println_str(Str*): len в [ptr], байты с ptr+8, затем '\n'.
+# pl_println_str(Str*): len at [ptr], bytes from ptr+8, then '\n'.
 .global pl_println_str
 pl_println_str:
     mov rdx, [rdi]
@@ -471,7 +471,7 @@ pl_println_str:
     syscall
     ret
 
-# pl_str_concat(a, b) -> новый Str*.
+# pl_str_concat(a, b) -> a new Str*.
 .global pl_str_concat
 pl_str_concat:
     sub rsp, 32
@@ -542,7 +542,7 @@ pl_str_len:
     mov rax, [rdi]
     ret
 
-# pl_list_get(list, index) -> i64; выход за границы завершает процесс.
+# pl_list_get(list, index) -> i64; an out-of-bounds access terminates the process.
 .global pl_list_get
 pl_list_get:
     mov rax, [rdi]
@@ -555,7 +555,7 @@ pl_list_get:
     mov eax, 60          # exit
     syscall
 
-# pl_list_concat(a, b) -> новый list*.
+# pl_list_concat(a, b) -> a new list*.
 .global pl_list_concat
 pl_list_concat:
     sub rsp, 32
@@ -596,7 +596,7 @@ pl_list_concat:
     mov eax, 60          # exit
     syscall
 
-# pl_args_list(argc, argv) -> [Str]; argv[0] пропускается.
+# pl_args_list(argc, argv) -> [Str]; argv[0] is skipped.
 .global pl_args_list
 pl_args_list:
     sub rsp, 64
@@ -667,7 +667,7 @@ pl_args_list:
     mov eax, 60          # exit
     syscall
 
-# pl_panic(Str*): пишет сообщение в stderr и завершает процесс с кодом 101.
+# pl_panic(Str*): writes the message to stderr and terminates the process with code 101.
 .global pl_panic
 pl_panic:
     mov rdx, [rdi]
@@ -686,7 +686,7 @@ pl_panic:
     mov eax, 60          # exit
     syscall
 
-# pl_exit(code): немедленное завершение процесса.
+# pl_exit(code): immediate process termination.
 .global pl_exit
 pl_exit:
     mov eax, 60
@@ -694,7 +694,7 @@ pl_exit:
 
 
 # ---------------------------------------------------------------------
-# Native backtrace: shadow stack активных PL-функций.
+# Native backtrace: shadow stack of active Skein functions.
 # pl_trace_enter(Str* name), pl_trace_leave(), pl_trace_dump().
 # ---------------------------------------------------------------------
 .global pl_trace_enter
@@ -745,7 +745,7 @@ pl_trace_dump:
     ret
 
 
-# pl_list_slice(list, start) -> новый list* с элементами [start..].
+# pl_list_slice(list, start) -> a new list* with elements [start..].
 .global pl_list_slice
 pl_list_slice:
     sub rsp, 32
@@ -784,7 +784,7 @@ pl_list_slice:
     syscall
 
 
-# pl_list_get_safe(list, index) -> i64; 0 при выходе за границы.
+# pl_list_get_safe(list, index) -> i64; 0 when out of bounds.
 .global pl_list_get_safe
 pl_list_get_safe:
     mov rax, [rdi]
@@ -797,7 +797,7 @@ pl_list_get_safe:
     ret
 
 
-# pl_println_char(codepoint): UTF-8 символ + '\n'.
+# pl_println_char(codepoint): UTF-8 character + '\n'.
 .global pl_println_char
 pl_println_char:
     sub rsp, 16
@@ -1048,7 +1048,7 @@ pl_char_to_str:
     .ascii "false"
 
 
-# pl_println_float(f64): 6 знаков после точки + '\n'.
+# pl_println_float(f64): 6 digits after the decimal point + '\n'.
 .global pl_println_float
 pl_println_float:
     sub rsp, 8
@@ -1368,7 +1368,7 @@ pl_bytes_patch:
     .ascii "bytes_patch: range is invalid"
 .set .bytes_patch_msg_len, . - .bytes_patch_msg
 
-# pl_bytes_to_str(Bytes*) -> Str*; проверяет UTF-8.
+# pl_bytes_to_str(Bytes*) -> Str*; validates UTF-8.
 .global pl_bytes_to_str
 pl_bytes_to_str:
     mov rcx, [rdi]
@@ -1502,7 +1502,7 @@ pl_bytes_to_str:
     .ascii "bytes_to_str: invalid UTF-8"
 .set .bytes_utf8_msg_len, . - .bytes_utf8_msg
 
-# pl_bytes_display(Bytes*) -> Str*; формат b"..." с \xNN.
+# pl_bytes_display(Bytes*) -> Str*; format b"..." with \xNN.
 .global pl_bytes_display
 pl_bytes_display:
     mov r8, [rdi]
@@ -1682,7 +1682,7 @@ pl_println_bytes:
     syscall
 
 
-# pl_read_file(Str* path) -> Str* (или Bytes*, layout одинаков).
+# pl_read_file(Str* path) -> Str* (or Bytes*; the layout is the same).
 .p2align 4
 .global pl_read_file
 pl_read_file:
@@ -1781,7 +1781,7 @@ pl_read_file:
     .ascii "read_file: cannot read file"
 .set .read_file_msg_len, . - .read_file_msg
 
-# pl_read_stdin() -> Bytes*: читает fd 0 до EOF.
+# pl_read_stdin() -> Bytes*: reads fd 0 until EOF.
 .p2align 4
 .global pl_read_stdin
 pl_read_stdin:
@@ -1948,7 +1948,7 @@ pl_file_exists:
     syscall
 
 
-# pl_env_get(Str* name) -> Str*; пустая строка, если переменной нет.
+# pl_env_get(Str* name) -> Str*; an empty string if the variable is not set.
 .p2align 4
 .global pl_env_get
 pl_env_get:
@@ -2021,7 +2021,7 @@ pl_env_get:
     .quad 0
 
 
-# pl_signal_handler(sig): сообщение в stderr и exit(128+sig).
+# pl_signal_handler(sig): message to stderr and exit(128+sig).
 .p2align 4
 pl_signal_handler:
     mov r12, rdi
@@ -2191,7 +2191,7 @@ pl_str_trim:
     rep movsb
     ret
 
-# .utf8_space(ptr, remaining) -> 1/2/3 для Unicode whitespace, иначе 0.
+# .utf8_space(ptr, remaining) -> 1/2/3 for Unicode whitespace, otherwise 0.
 .utf8_space:
     test rsi, rsi
     jz .us_zero
@@ -2496,7 +2496,7 @@ pl_elf_is_valid:
 
 
 # pl_elf_section(Bytes* data, Str* name) -> *[found, offset, size, addr].
-# Возвращает указатель на 4 u64; found=0, если секции нет или ELF невалиден.
+# Returns a pointer to 4 u64; found=0 if the section is missing or the ELF is invalid.
 .p2align 4
 .global pl_elf_section
 pl_elf_section:
@@ -3677,7 +3677,7 @@ pl_spawn_begin:
     mov eax, 60
     syscall
 
-# pl_task_self(Task*): запомнить текущую задачу в per-process global.
+# pl_task_self(Task*): remember the current task in a per-process global.
 .p2align 4
 .global pl_task_self
 pl_task_self:
@@ -3809,7 +3809,7 @@ pl_task_await:
     mov eax, 60
     syscall
 
-# pl_task_cancel(Task*): cooperative flag + короткий grace, затем SIGTERM.
+# pl_task_cancel(Task*): cooperative flag + short grace period, then SIGTERM.
 .p2align 4
 .global pl_task_cancel
 pl_task_cancel:
@@ -3872,7 +3872,7 @@ pl_task_cancel:
     ret
 
 
-# pl_task_release(Task*): вернуть heap-чанк в free list.
+# pl_task_release(Task*): return the heap chunk to the free list.
 .p2align 4
 .global pl_task_release
 pl_task_release:
@@ -3916,7 +3916,7 @@ pl_task_release:
     add rsp, 16
     ret
 
-# pl_heap_clone_str(Str*) -> Str* в per-process heap.
+# pl_heap_clone_str(Str*) -> Str* in the per-process heap.
 .p2align 4
 .global pl_heap_clone_str
 pl_heap_clone_str:
@@ -3939,7 +3939,7 @@ pl_heap_clone_str:
     add rsp, 32
     ret
 
-# pl_arena_clone_str(Str*) -> Str* в shared-арене.
+# pl_arena_clone_str(Str*) -> Str* in the shared arena.
 .p2align 4
 .global pl_arena_clone_str
 pl_arena_clone_str:
@@ -4340,7 +4340,7 @@ pl_str_join:
     syscall
 
 
-# pl_str_find(Str*, start, byte) -> index или -1.
+# pl_str_find(Str*, start, byte) -> index or -1.
 .p2align 4
 .global pl_str_find
 pl_str_find:
@@ -4480,7 +4480,7 @@ pl_tcp_listen:
     add rsp, 64
     ret
 
-# pl_tcp_wait(fd, events): общий epoll-reactor + проверка cancel-флага.
+# pl_tcp_wait(fd, events): shared epoll reactor + cancel flag check.
 .p2align 4
 .global pl_tcp_wait
 pl_tcp_wait:
@@ -4627,7 +4627,7 @@ pl_tcp_accept:
     js .tcp_err
     ret
 
-# pl_tcp_accept_opt(fd) -> fd или -1 при EAGAIN.
+# pl_tcp_accept_opt(fd) -> fd or -1 on EAGAIN.
 .p2align 4
 .global pl_tcp_accept_opt
 pl_tcp_accept_opt:
@@ -4673,7 +4673,7 @@ pl_tcp_accept_opt:
     mov eax, 60
     syscall
 
-# pl_tcp_read(fd) -> Str* (до 4096 байт).
+# pl_tcp_read(fd) -> Str* (up to 4096 bytes).
 .p2align 4
 .global pl_tcp_read
 pl_tcp_read:
@@ -4695,7 +4695,7 @@ pl_tcp_read:
     add rsp, 4128
     ret
 
-# pl_tcp_read_opt(fd) -> Str* или 0 при EAGAIN.
+# pl_tcp_read_opt(fd) -> Str* or 0 on EAGAIN.
 .p2align 4
 .global pl_tcp_read_opt
 pl_tcp_read_opt:
@@ -4720,7 +4720,7 @@ pl_tcp_read_opt:
     add rsp, 4128
     ret
 
-# pl_tcp_read_line(fd) -> Str* (до '\n' или EOF).
+# pl_tcp_read_line(fd) -> Str* (up to '\n' or EOF).
 .p2align 4
 .global pl_tcp_read_line
 pl_tcp_read_line:
@@ -4975,7 +4975,7 @@ pl_arena_alloc:
     mov qword ptr [r8+16], 0
     jmp .shared_err
 
-# pl_arena_free(ptr, size): вернуть блок в small free-list с top-rewind.
+# pl_arena_free(ptr, size): return the block to the small free-list with top-rewind.
 .p2align 4
 .global pl_arena_free
 pl_arena_free:
@@ -5198,7 +5198,7 @@ pl_handle_clone:
     lock inc qword ptr [rdi+rsi]
     ret
 
-# pl_handle_unref(ptr, ref_offset) -> 1, если refcount стал 0.
+# pl_handle_unref(ptr, ref_offset) -> 1 if the refcount reached 0.
 .p2align 4
 .global pl_handle_unref
 pl_handle_unref:
@@ -5209,7 +5209,7 @@ pl_handle_unref:
     movzx eax, al
     ret
 
-# pl_shared_copy_str(Str*) -> Str* в shared-арене.
+# pl_shared_copy_str(Str*) -> Str* in the shared arena.
 .p2align 4
 .global pl_shared_copy_str
 pl_shared_copy_str:

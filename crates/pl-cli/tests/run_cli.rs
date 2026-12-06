@@ -79,7 +79,7 @@ fn runtime_errors_print_call_stack() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("runtime error[PL0200]: panic: boom"),
+        stderr.contains("runtime error[SKN0200]: panic: boom"),
         "{stderr}"
     );
     assert!(stderr.contains("call stack:"), "{stderr}");
@@ -101,11 +101,8 @@ fn diagnostics_show_span_and_suggestion() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(" --> "), "{stderr}");
     assert!(stderr.contains("^^^^"), "{stderr}");
-    assert!(
-        stderr.contains("возможно, имелось в виду `Int`"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("error[PL0101]:"), "{stderr}");
+    assert!(stderr.contains("did you mean `Int`"), "{stderr}");
+    assert!(stderr.contains("error[SKN0101]:"), "{stderr}");
 }
 
 #[test]
@@ -126,7 +123,7 @@ fn run_check_reports_type_errors() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("неизвестный тип `Innt`"), "{stderr}");
+    assert!(stderr.contains("unknown type `Innt`"), "{stderr}");
 }
 
 #[test]
@@ -159,7 +156,7 @@ fn reports_multiple_type_errors_with_codes() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("error[PL0100]:").count(), 2, "{stderr}");
+    assert_eq!(stderr.matches("error[SKN0100]:").count(), 2, "{stderr}");
     assert!(stderr.contains(" --> "), "{stderr}");
 }
 
@@ -179,7 +176,7 @@ fn reports_multiple_parse_errors_with_codes() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("error[PL0002]:").count(), 2, "{stderr}");
+    assert_eq!(stderr.matches("error[SKN0002]:").count(), 2, "{stderr}");
 }
 
 #[test]
@@ -198,7 +195,7 @@ fn reports_multiple_statement_errors_with_codes() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("error[PL0100]:").count(), 3, "{stderr}");
+    assert_eq!(stderr.matches("error[SKN0100]:").count(), 3, "{stderr}");
 }
 
 #[test]

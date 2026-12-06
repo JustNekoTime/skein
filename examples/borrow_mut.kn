@@ -1,4 +1,4 @@
-# Мутация через &mut.
+# Mutation through &mut.
 fn main() {
   let mut x = 1
   {

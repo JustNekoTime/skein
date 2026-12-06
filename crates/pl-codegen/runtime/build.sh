@@ -1,5 +1,5 @@
 #!/bin/sh
-# Пересобрать stubs.bin после правки stubs.s.
+# Rebuild stubs.bin after editing stubs.s.
 set -eu
 cd "$(dirname "$0")"
 as --64 stubs.s -o stubs.o

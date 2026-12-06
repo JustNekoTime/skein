@@ -1,4 +1,4 @@
-# M5: cut, negation-as-failure, is и typed solutions.
+# M5: cut, negation-as-failure, is and typed solutions.
 rel parent(Str, Str)
 fact parent("Alice", "Bob")
 fact parent("Bob", "Carol")

@@ -1,6 +1,6 @@
-# Base64 encoder/decoder на PL.
-# Демонстрирует bytes/str, clone, len (borrow), сравнения и циклы.
-# Кодирует и декодирует несколько строк, проверяя round-trip.
+# Base64 encoder/decoder in Skein.
+# Demonstrates bytes/str, clone, len (borrow), comparisons and loops.
+# Encodes and decodes several strings, checking the round-trip.
 fn b64_value(ch: Char) -> Int {
   if ch == '=' {
     return 64
@@ -94,8 +94,8 @@ fn main(args: [Str]) {
       check("f")
       check("fo")
       check("foo")
-      check("Hello, PL!")
-      check("PL language")
+      check("Hello, Skein!")
+      check("Skein language")
     }
   }
 }

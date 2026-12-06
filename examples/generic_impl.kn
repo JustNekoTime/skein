@@ -1,4 +1,4 @@
-# Generic impl и default-метод типажа.
+# Generic impl and a default trait method.
 trait Describe[T] {
   fn describe(x: T) -> Str
   fn greet(x: T) -> Str { "hi " + describe(x) }

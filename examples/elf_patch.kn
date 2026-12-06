@@ -1,5 +1,5 @@
-# M7: безопасный патч секции ELF.
-# По умолчанию патчит копию текущего процесса в /tmp; исходный файл не меняется.
+# M7: safe ELF section patching.
+# By default patches a copy of the current process in /tmp; the source file is untouched.
 fn patch_section(
   data: &Bytes,
   output: Str,
@@ -37,10 +37,10 @@ fn main(args: [Str]) {
   } else {
     ".text"
   }
-  assert(patch_section(&data, "/tmp/pl_elf_patch_demo.elf", &section, 0, b"PL"))
+  assert(patch_section(&data, "/tmp/skein_elf_patch_demo.elf", &section, 0, b"SK"))
 
-  let check = read_file_bytes("/tmp/pl_elf_patch_demo.elf")
+  let check = read_file_bytes("/tmp/skein_elf_patch_demo.elf")
   let section_offset = elf_section_offset(&check, &section)
-  assert(eq(bytes_slice(&check, section_offset, section_offset + 2), b"PL"))
-  println("patched " + section + " at " + fmt_hex(section_offset) + " -> /tmp/pl_elf_patch_demo.elf")
+  assert(eq(bytes_slice(&check, section_offset, section_offset + 2), b"SK"))
+  println("patched " + section + " at " + fmt_hex(section_offset) + " -> /tmp/skein_elf_patch_demo.elf")
 }

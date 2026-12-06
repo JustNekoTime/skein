@@ -26,7 +26,10 @@ fn builds_and_runs_native_hello_via_cli() {
 
     let run = Command::new(&output).output().expect("run native binary");
     assert!(run.status.success());
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "hello, native pl\n");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "hello, native skein\n"
+    );
 
     let _ = std::fs::remove_file(output);
 }

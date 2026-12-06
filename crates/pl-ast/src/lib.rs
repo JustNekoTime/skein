@@ -1,5 +1,5 @@
-//! AST PL. Пока это синтаксическое дерево без имён и типов:
-//! ровно то, что восстановил рекурсивный спуск.
+//! Skein AST. For now this is a syntax tree without names or types:
+//! exactly what recursive descent reconstructed.
 
 use pl_lexer::{FloatSuffix, IntSuffix, Span};
 
@@ -69,7 +69,7 @@ pub struct TraitMethodDecl {
     pub name: Ident,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
-    /// Тело default-метода; `None` — метод обязателен в impl.
+    /// Body of a default method; `None` means the method is required in impl.
     pub body: Option<Block>,
     pub span: Span,
 }
@@ -178,7 +178,7 @@ pub struct TableDecl {
 pub enum LogicTerm {
     Var {
         name: String,
-        /// `?name` — переменная, попадающая в типизированное решение.
+        /// `?name` is a variable included in the typed solution.
         query: bool,
         span: Span,
     },
@@ -496,19 +496,19 @@ pub enum Expr {
         span: Span,
     },
     Block(Block),
-    /// `(2 *)` — левый операнд фиксирован.
+    /// `(2 *)` fixes the left operand.
     SectionLeft {
         op: BinOp,
         lhs: Box<Expr>,
         span: Span,
     },
-    /// `(* 2)` — правый операнд фиксирован.
+    /// `(* 2)` fixes the right operand.
     SectionRight {
         op: BinOp,
         rhs: Box<Expr>,
         span: Span,
     },
-    /// `\word` — слово как значение.
+    /// `\word` is a word used as a value.
     Quote {
         name: Ident,
         span: Span,

@@ -1,4 +1,4 @@
-# Linear-значение можно потребить на выходе из `while true`.
+# A linear value can be consumed when leaving `while true`.
 linear type Ticket = %{ id: u64 }
 
 fn consume(ticket: Ticket) -> u64 {

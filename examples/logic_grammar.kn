@@ -1,4 +1,4 @@
-# M5: грамматика как Datalog-отношения + таблизированный разбор.
+# M5: grammar as Datalog relations + tabled parsing.
 rel token(Int, Str)
 fact token(1, "num")
 fact token(2, "+")

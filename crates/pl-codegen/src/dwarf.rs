@@ -1,9 +1,9 @@
-//! Минимальная DWARF-информация для нативных бинарников.
+//! Minimal DWARF information for native binaries.
 //!
-//! Сейчас генерируются `.debug_info`, `.debug_abbrev`, `.debug_line`,
-//! `.debug_line_str` и `.debug_str` с одной CU и записью на каждую
-//! PL-функцию. Строки внутри функции не размечаются: строка/колонка
-//! соответствуют объявлению функции.
+//! Currently generates `.debug_info`, `.debug_abbrev`, `.debug_line`,
+//! `.debug_line_str` and `.debug_str` with one CU and an entry for each
+//! Skein function. Lines inside a function are not mapped: the line/column
+//! correspond to the function declaration.
 
 use std::collections::HashMap;
 

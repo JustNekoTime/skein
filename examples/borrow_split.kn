@@ -1,4 +1,4 @@
-# Borrow splitting: независимые &mut на разные поля.
+# Borrow splitting: independent &mut references to different fields.
 fn main() {
   let mut point = %{x: 1, y: 2}
   let x_ref = &mut point.x

@@ -1,4 +1,4 @@
-# M10d: видимость функций, типов, типовых вариантов и типажей.
+# M10d: visibility for functions, types, enum variants and traits.
 mod shapes {
   pub type Shape = Circle(Int) | Square(Int)
 

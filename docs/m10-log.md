@@ -1,478 +1,491 @@
-# M10 — журнал работ
+# M10 — work log
 
-Формат: время, что сделано, зачем, что это дало.
+Format: time, what was done, why, and what it yielded.
 
-## 23:22–23:47 — Модульная видимость функций, типов, типажей и вариантов
+## 23:22–23:47 — Modular visibility of functions, types, traits, and variants
 
-**Что:** добавлены `function_modules`, `qualified_functions`, `type_modules`,
+**What:** added `function_modules`, `qualified_functions`, `type_modules`,
 `qualified_types`, `variant_types`, `trait_modules`,
 `qualified_traits`, `module_imports`, `module_type_imports`,
-`module_trait_imports` и `current_module` в type checker. `mod`/`use`
-теперь влияют на видимость функций, типов, вариантов и типажей:
-private доступны только внутри модуля (и вложенным), `pub` — по
-qualified-пути, `use path::name` даёт alias, `use path::*` импортирует
-публичные имена. `pl run` по умолчанию делает type check; для старого
-поведения есть `--no-check`.
+`module_trait_imports`, and `current_module` to the type checker. `mod`/`use`
+now affect the visibility of functions, types, variants, and traits:
+private ones are accessible only inside the module (and to nested ones),
+`pub` — by qualified path, `use path::name` gives an alias, `use path::*`
+imports public names. `skn run` performs a type check by default; the old
+behavior is available via `--no-check`.
 
-**Зачем:** закрыть главный language-level gap M10: до этого `pub`/`use`
-игнорировались, а все имена были плоскими.
+**Why:** to close M10's main language-level gap: until then `pub`/`use`
+were ignored, and all names were flat.
 
-**Что дало:** `pl check` и `pl run` отвергают `elf::secret()` снаружи,
-`secret()` без `use`, `use elf::secret` для private; валидные
-`use elf::header` и `use elf::*` работают. Для типов проверяются
-private/pub, `use` и qualified-пути. Покрыто
+**What it gave:** `skn check` and `skn run` reject `elf::secret()` from
+outside, `secret()` without `use`, `use elf::secret` for private; valid
+`use elf::header` and `use elf::*` work. For types, private/pub, `use`, and
+qualified paths are checked. Covered by
 `checks_module_visibility_and_use`, `checks_module_type_visibility`,
 `checks_module_variant_visibility`, `checks_module_trait_visibility`.
 
-**Ограничение:** методы типажей остаются глобальными именами, а не
-полноценными namespace-методами.
+**Limitation:** trait methods remain global names rather than
+full-fledged namespace methods.
 
-## 23:26 — Отмена задач
+## 23:26 — Task cancellation
 
-**Что:** `TaskState` получил `Arc<AtomicBool>` cancel-флаг; добавлен
-builtin `cancel(task)`. Проверка отмены вставлена в `eval_block`,
-`while`, `for` и cooperative `sleep`; `cancel` ставит флаг и join'ит
-задачу. Type checker считает `cancel` потребляющим `Task`.
+**What:** `TaskState` got an `Arc<AtomicBool>` cancel flag; the builtin
+`cancel(task)` was added. Cancellation checks were inserted into `eval_block`,
+`while`, `for`, and cooperative `sleep`; `cancel` sets the flag and joins
+the task. The type checker treats `cancel` as consuming `Task`.
 
-**Зачем:** M6 оставлял задачи без отмены; долгие CPU/sleep-задачи
-нельзя было остановить.
+**Why:** M6 left tasks without cancellation; long CPU/sleep tasks
+could not be stopped.
 
-**Что дало:** busy-loop и `sleep(10000)` отменяются и завершаются;
-`cancel(t); await t` отвергается как use-after-move. Покрыто
+**What it gave:** busy loops and `sleep(10000)` are cancelled and terminate;
+`cancel(t); await t` is rejected as use-after-move. Covered by
 `checks_task_cancellation`, `runs_task_cancellation`.
 
-**Ограничение:** отмена кооперативная; блокирующий TCP/fs не
-прерывается, это не вытесняющая отмена.
+**Limitation:** cancellation is cooperative; blocking TCP/fs is not
+interrupted; this is not preemptive cancellation.
 
 ## 23:29 — Nonblocking TCP
 
-**Что:** добавлены `tcp_listener_nonblocking`, `tcp_stream_nonblocking`,
-`tcp_accept_opt`, `tcp_read_opt`; `WouldBlock` возвращает `None`,
-EOF/данные — `Some`. Типы `Option[TcpStream]`/`Option[Str]`.
+**What:** added `tcp_listener_nonblocking`, `tcp_stream_nonblocking`,
+`tcp_accept_opt`, `tcp_read_opt`; `WouldBlock` returns `None`,
+EOF/data — `Some`. Types `Option[TcpStream]`/`Option[Str]`.
 
-**Зачем:** блокирующий TCP не даёт строить event-loop и обрабатывать
-несколько соединений.
+**Why:** blocking TCP does not allow building an event loop and handling
+multiple connections.
 
-**Что дало:** можно опрашивать listener/stream без блокировки;
-Rust-тест проверяет `None` до клиента, `Some` после подключения и
-чтение данных; работает на интерпретаторе. Покрыто
+**What it gave:** the listener/stream can be polled without blocking;
+a Rust test verifies `None` before the client, `Some` after connecting, and
+data reads; works in the interpreter. Covered by
 `checks_nonblocking_tcp`, `runs_nonblocking_tcp`.
 
-**Ограничение:** это nonblocking-примитивы, не epoll-реактор и не
-отмена блокирующих read/write.
+**Limitation:** these are nonblocking primitives, not an epoll reactor, and
+not cancellation of blocking read/write.
 
 ## 23:32 — DWARF line info
 
-**Что:** `pl-codegen` получил зависимость `gimli`, `DebugFunction` в
-`Options` и генератор `.debug_info/.debug_abbrev/.debug_line/
-.debug_line_str/.debug_str`. `pl build` передаёт file/line/column
-каждой top-level функции; линкер добавляет debug-секции.
+**What:** `pl-codegen` got the `gimli` dependency, `DebugFunction` in
+`Options`, and a generator for `.debug_info/.debug_abbrev/.debug_line/
+.debug_line_str/.debug_str`. `skn build` passes file/line/column for
+each top-level function; the linker adds debug sections.
 
-**Зачем:** shadow-stack backtrace показывает кадры, но отладчикам нужен
-стандартный DWARF; это закрывает debug-info часть M10.
+**Why:** the shadow-stack backtrace shows frames, but debuggers need
+standard DWARF; this closes the debug-info part of M10.
 
-**Что дало:** `readelf --debug-dump=decodedline/info` видит CU и
-`DW_TAG_subprogram`; `addr2line -e binary <addr>` возвращает
-`file:line` без предупреждений (DWARF v4). Покрыто
+**What it gave:** `readelf --debug-dump=decodedline/info` sees the CU and
+`DW_TAG_subprogram`; `addr2line -e binary <addr>` returns
+`file:line` without warnings (DWARF v4). Covered by
 `emits_dwarf_line_info`.
 
-**Ограничение:** размечаются начала функций, а не каждая инструкция;
-нет variable location/DWARF expression.
+**Limitation:** function starts are annotated, not every instruction;
+there is no variable location/DWARF expression.
 
 ## 23:50–23:54 — Native Char
 
-**Что:** `Type::Char`/`ElemType::Char`, `Expr::Char`, Char-литералы в
-`match`, списки Char и `pl_println_char` с UTF-8-кодированием на
+**What:** `Type::Char`/`ElemType::Char`, `Expr::Char`, Char literals in
+`match`, Char lists, and `pl_println_char` with UTF-8 encoding on
 x86-64/ARM64.
 
-**Зачем:** native subset поддерживал Int/Bool/Str, но не Char, хотя
-тип и литералы уже были в языке.
+**Why:** the native subset supported Int/Bool/Str but not Char, even though
+the type and literals were already in the language.
 
-**Что дало:** native-программы печатают ASCII и Unicode (`é`, `😀`),
-делают `match` по Char и обходят `[Char]`; добавлен
-`runs_native_char`, проверено на обеих архитектурах.
+**What it gave:** native programs print ASCII and Unicode (`é`, `😀`),
+do `match` on Char, and iterate over `[Char]`; added
+`runs_native_char`, verified on both architectures.
 
-**Ограничение:** нет Char↔Str в native и Char-интерполяции.
+**Limitation:** no Char↔Str in native and no Char interpolation.
 
-## 23:55–23:56 — Native Str-интерполяция
+## 23:55–23:56 — Native Str interpolation
 
-**Что:** `Expr::Str` в `pl-ir` разбирает `{name}` и `{{`/`}}`, склеивает
-Str-переменные через `StrConcat`; format specs и не-Str значения
-отвергаются с диагностикой. `println` с интерполяцией идёт через
+**What:** `Expr::Str` in `pl-ir` parses `{name}` and `{{`/`}}`, concatenates
+Str variables via `StrConcat`; format specs and non-Str values are
+rejected with a diagnostic. `println` with interpolation goes through
 `PrintStrValue`.
 
-**Зачем:** native раньше либо печатал `{x}` литералом, либо запрещал
-любые скобки; строковая интерполяция — базовый сценарий.
+**Why:** native previously either printed `{x}` literally or forbade
+any braces; string interpolation is a basic scenario.
 
-**Что дало:** native-программы печатают `hello, {name}!` и
-`literal {braces}`; проверено x86-64/ARM64, покрыто
+**What it gave:** native programs print `hello, {name}!` and
+`literal {braces}`; verified on x86-64/ARM64, covered by
 `runs_native_str_interpolation`.
 
-## 00:02–00:04 — Native Int-интерполяция
+## 00:02–00:04 — Native Int interpolation
 
-**Что:** `pl_int_to_str` (x86-64/ARM64), `Inst::IntToStr` и поддержка
-`{n}` для Int в native-интерполяции. Float/format specs пока
-отвергаются.
+**What:** `pl_int_to_str` (x86-64/ARM64), `Inst::IntToStr`, and support for
+`{n}` for Int in native interpolation. Float/format specs are still
+rejected.
 
-**Зачем:** Int — самый частый случай после Str; без него
-`"n = {n}"` не работал в native.
+**Why:** Int is the most common case after Str; without it
+`"n = {n}"` did not work in native.
 
-**Что дало:** `n = 42, neg = -7` на обеих архитектурах; покрыто
+**What it gave:** `n = 42, neg = -7` on both architectures; covered by
 `runs_native_int_interpolation`.
 
-## 00:05–00:06 — Native Bool/Char-интерполяция
+## 00:05–00:06 — Native Bool/Char interpolation
 
-**Что:** `pl_bool_to_str`, `pl_char_to_str`, `Inst::BoolToStr`/
-`CharToStr`; `{flag}` и `{ch}` работают, Char кодируется в UTF-8.
+**What:** `pl_bool_to_str`, `pl_char_to_str`, `Inst::BoolToStr`/
+`CharToStr`; `{flag}` and `{ch}` work, Char is UTF-8 encoded.
 
-**Зачем:** после Int оставались базовые типы; Bool/Char часто нужны
-в логах.
+**Why:** after Int, basic types remained; Bool/Char are often needed
+in logs.
 
-**Что дало:** `flag = true/false`, `char = é` в native на x86-64 и
-ARM64. Float и format specs пока отвергаются.
+**What it gave:** `flag = true/false`, `char = é` in native on x86-64 and
+ARM64. Float and format specs are still rejected.
 
-## 23:35–23:56 — Проверка
+## 23:35–23:56 — Verification
 
-- 275 тестов, `clippy -D warnings` чист; пример `examples/modules.kn`
-  проверяет видимость функций/типов/вариантов/типажей.
-- Все примеры `pl check`/`pl run`.
-- Native x86-64/ARM64 smoke, DWARF проверен вручную через
+- 275 tests, `clippy -D warnings` clean; the example `examples/modules.kn`
+  checks the visibility of functions/types/variants/traits.
+- All examples pass `skn check`/`skn run`.
+- Native x86-64/ARM64 smoke, DWARF verified manually with
   `readelf`/`addr2line`.
 
-## 2026-12-05 17:47–18:01 — Shared arena: free-list и copy-out
+## 2026-12-05 17:47–18:01 — Shared arena: free-list and copy-out
 
-**Что:** заголовок арены расширен до 32 байт: bump offset, chunk
-free-list, small-lock и small free-list. `pl_arena_alloc` использует
-first-fit/split, `pl_arena_free` — top-rewind/merge; добавлены
+**What:** the arena header was extended to 32 bytes: bump offset, chunk
+free-list, small-lock, and small free-list. `pl_arena_alloc` uses
+first-fit/split, `pl_arena_free` — top-rewind/merge; added
 `ArenaFree`, `AllocHeap`, `HeapStrClone`, `deep_copy_to_heap`.
-`shared_get`/`mutex_get`/`rw_read`/`recv` копируют значение в
-per-process heap, а `mutex_set`/`rw_write`/`recv`/`mutex_update`
-освобождают старое arena-значение. Временные heap-значения после
-deep-copy в shared-арену тоже освобождаются.
+`shared_get`/`mutex_get`/`rw_read`/`recv` copy the value into the
+per-process heap, while `mutex_set`/`rw_write`/`recv`/`mutex_update`
+free the old arena value. Temporary heap values are also freed after
+deep-copy into the shared arena.
 
-**Зачем:** закрыть ограничение «shared-arena значения живут до конца
-процесса» и утечку временных списков в `mutex_set`/`send`.
+**Why:** to close the limitation "shared-arena values live until the end of
+the process" and the leak of temporary lists in `mutex_set`/`send`.
 
-**Что дало:** 1M циклов `mutex_set`/`mutex_get` + `send`/`recv` с
-`[[Int]]` без OOM на x86-64/ARM64; 200k циклов map/push/reverse.
-Тест `runs_native_drop_reclaims_memory` расширен.
+**What it gave:** 1M cycles of `mutex_set`/`mutex_get` + `send`/`recv` with
+`[[Int]]` without OOM on x86-64/ARM64; 200k cycles of map/push/reverse.
+The `runs_native_drop_reclaims_memory` test was extended.
 
-## 2026-12-05 18:01–18:17 — Консервативный Drop handle-типов
+## 2026-12-05 18:01–18:17 — Conservative Drop for handle types
 
-**Что:** handle-типы (`Shared`/`Mutex`/`RwLock`/`Chan`/TCP) получили
-консервативный Drop: если handle не «убегает» из функции, его
-arena-блок, stored-значение и heap-обёртка освобождаются; если handle
-передан в пользовательскую функцию, сохранён в агрегате или захвачен
-`spawn` — он остаётся жить до конца процесса. `deep_free` больше не
-трогает handle-поля; escape-пометки выставляются в `emit` для `Call`,
-агрегатов, `HandleNew/Set`, `ChanSend`, `FieldStore`, `StoreRef`,
+**What:** handle types (`Shared`/`Mutex`/`RwLock`/`Chan`/TCP) got a
+conservative Drop: if a handle does not "escape" the function, its
+arena block, stored value, and heap wrapper are freed; if the handle
+is passed to a user function, stored in an aggregate, or captured by
+`spawn` — it remains alive until the end of the process. `deep_free` no longer
+touches handle fields; escape marks are set in `emit` for `Call`,
+aggregates, `HandleNew/Set`, `ChanSend`, `FieldStore`, `StoreRef`,
 `Copy`, `FromRaw/ToRaw`, `FieldLoad`, `ListIndex`, `Await`.
 
-**Зачем:** закрыть утечку immutable `Shared`-ячеек и handle-блоков в
-циклах и убрать use-after-free/double-free, когда Copy-handle
-передавался в функцию, которая его не использовала.
+**Why:** to close the leak of immutable `Shared` cells and handle blocks in
+loops and to remove use-after-free/double-free when a Copy handle
+was passed to a function that did not use it.
 
-**Что дало:** 10M циклов `shared([i])` + `shared_get`, 1M циклов
-создания `Mutex`/`Chan` без OOM на x86-64/ARM64; `handle_ignore`
-больше не падает; alias/copy-семантика handle сохранена. Тест
-`runs_native_handle_copy_semantics`, drop-тест расширен; 276 тестов.
+**What it gave:** 10M cycles of `shared([i])` + `shared_get`, 1M cycles of
+creating `Mutex`/`Chan` without OOM on x86-64/ARM64; `handle_ignore`
+no longer crashes; handle alias/copy semantics are preserved. Test
+`runs_native_handle_copy_semantics`, drop test extended; 276 tests.
 
-**Ограничение:** handle, ушедший в агрегат/функцию/задачу, не
-освобождается; для него нужен refcount или escape-анализ с
-клонированием.
+**Limitation:** a handle that has gone into an aggregate/function/task is not
+freed; it needs a refcount or escape analysis with cloning.
 
-## 2026-12-05 18:17–18:55 — Native TCP epoll и кооперативная отмена
+## 2026-12-05 18:17–18:55 — Native TCP epoll and cooperative cancellation
 
-**Что:** добавлен `pl_tcp_wait(fd, events)` — `epoll_wait` с таймаутом
-5 ms и проверкой per-task cancel-флага; используется в `tcp_accept`,
-`tcp_read`, `tcp_read_line`, `tcp_write`. `TaskSelf` запоминает
-текущую задачу в per-process global, cancel-флаг выделяется в
-shared-арене на задачу. `pl_task_cancel` ставит флаг, до 20 ms ждёт
-`wait4(WNOHANG)` с nanosleep, затем SIGTERM; `pl_task_release`
-освобождает флаг.
+**What:** added `pl_tcp_wait(fd, events)` — `epoll_wait` with a 5 ms
+timeout and a per-task cancel flag check; used in `tcp_accept`,
+`tcp_read`, `tcp_read_line`, `tcp_write`. `TaskSelf` remembers the
+current task in a per-process global, the cancel flag is allocated in the
+shared arena per task. `pl_task_cancel` sets the flag, waits up to 20 ms
+for `wait4(WNOHANG)` with nanosleep, then sends SIGTERM; `pl_task_release`
+frees the flag.
 
-**Зачем:** native TCP использовал только блокирующие syscalls и
-отменялся немедленным SIGTERM; нужен epoll-wait и кооперативная
-отмена, как в интерпретаторе.
+**Why:** native TCP used only blocking syscalls and
+was cancelled by an immediate SIGTERM; an epoll wait and cooperative
+cancellation were needed, as in the interpreter.
 
-**Что дало:** `cancel` блокирующего `tcp_accept`/`tcp_read`/`read_line`/
-`write` завершает задачу без немедленного kill; 277 тестов, все
-примеры native x86-64/ARM64. Исправлены ARM `x30` при вложенных `bl`
-сохранение индекса `tcp_read_line` и reload длины `tcp_write` через epoll-wait.
+**What it gave:** `cancel` of a blocking `tcp_accept`/`tcp_read`/`read_line`/
+`write` terminates the task without an immediate kill; 277 tests, all
+native examples on x86-64/ARM64. Fixed ARM `x30` on nested `bl`,
+the saving of the `tcp_read_line` index, and the reload of the `tcp_write` length across epoll wait.
 
-**Ограничение:** fs-вызовы по-прежнему не прерываются; при отмене
-задачи, не дошедшей до TCP-wait, через 20 ms всё ещё используется
-SIGTERM.
+**Limitation:** fs calls are still not interrupted; when cancelling
+a task that has not reached a TCP wait, SIGTERM is still used after 20 ms.
 
-## 2026-12-05 18:55–19:14 — Refcount handle-аргументов функций
+## 2026-12-05 18:55–19:14 — Refcount of function handle arguments
 
-**Что:** у блоков `Shared`/`Mutex`/`RwLock`/`Chan` появился атомарный
+**What:** blocks of `Shared`/`Mutex`/`RwLock`/`Chan` got an atomic
 refcount (`Shared` — offset 8, Mutex/RwLock — 16, Chan — 544);
-добавлены `HandleClone`/`HandleUnref`, стабы `pl_handle_clone`/
-`pl_handle_unref`. Аргументы пользовательских функций передаются
-клонами обёрток с `+1` к refcount; параметры-хэндлы принадлежат кале и
-освобождаются на выходе (`HandleUnref`, при нуле — free блока и
-stored-значения).
+added `HandleClone`/`HandleUnref`, stubs `pl_handle_clone`/
+`pl_handle_unref`. Arguments of user functions are passed as wrapper
+clones with `+1` to the refcount; handle parameters belong to the callee and
+are freed on exit (`HandleUnref`, at zero — free the block and
+stored value).
 
-**Зачем:** handle, переданный в helper-функцию, раньше escape-ился и
-жил до конца процесса; цикл `shared([i])` + `use_shared(s)` исчерпывал
-арену.
+**Why:** a handle passed to a helper function previously escaped and
+lived until the end of the process; the loop `shared([i])` + `use_shared(s)` exhausted the
+arena.
 
-**Что дало:** 1M циклов `shared`/`mutex`/`chan`, переданных в
-helper-функцию, без OOM на x86-64/ARM64; 277 тестов, все примеры.
-Ограничение: handle в агрегатах/возвратах/`spawn` и временные
-значения read-only builtins пока живут до конца процесса.
+**What it gave:** 1M cycles of `shared`/`mutex`/`chan` passed to a
+helper function without OOM on x86-64/ARM64; 277 tests, all examples.
+Limitation: handles in aggregates/returns/`spawn` and temporary
+values of read-only builtins still live until the end of the process.
 
-## 2026-12-05 19:14–19:18 — Refcount возвращаемых handle
+## 2026-12-05 19:14–19:18 — Refcount of returned handles
 
-**Что:** `Return` для handle проверяет escape-множество: если значение
-взято из агрегата/контейнера, возвращается refcount-клон обёртки
-(`HandleClone` + `AdtMake`); иначе владение передаётся. `Call dst` для
-не-async handle больше не помечается escaped.
+**What:** `Return` for a handle checks the escape set: if the value
+is taken from an aggregate/container, a refcount clone of the wrapper is returned
+(`HandleClone` + `AdtMake`); otherwise ownership is transferred. `Call dst` for
+a non-async handle is no longer marked escaped.
 
-**Зачем:** handle, возвращённый из функции, раньше оставался жить до
-конца процесса; цикл `make()`/`identity()` исчерпывал арену.
+**Why:** a handle returned from a function previously remained alive until
+the end of the process; the `make()`/`identity()` loop exhausted the arena.
 
-**Что дало:** 1M циклов `make()`/`identity()` с `Shared[[Int]]` без OOM
-на x86-64/ARM64; 277 тестов. Ограничение: handle в агрегатах/`spawn`
-и временные значения read-only builtins пока живут до конца процесса.
+**What it gave:** 1M cycles of `make()`/`identity()` with `Shared[[Int]]` without OOM
+on x86-64/ARM64; 277 tests. Limitation: handles in aggregates/`spawn`
+and temporary values of read-only builtins still live until the end of the process.
 
 ## 2026-12-05 19:18–21:51 — Full native ownership
 
-**Что:** `HandleWrap` выносит обёртки handle в arena; `deep_copy` и
-`deep_free` клонируют/освобождают refcount handle во всех агрегатах.
-Пользовательские списки/записи/ADT клонируют handle-поля; контейнеры
-(`Shared`/`Mutex`/`Chan`) хранят arena-обёртки, getters клонируют в
-heap, `recv` передаёт владение. Spawn deep-copy'ит все owned-memory
-captures в child heap, очищает их на выходе и восстанавливает
-parent-состояние; task slots получили free-list. Match освобождает
-контейнер per-arm (если источник не заclaim'лен pattern-биндингом),
-field/index не перемещают базу. List builtins (`map`/`where`/`take`/
-`drop`/`head`/`last`/`push`/`each`/`fold`/`sum`/`join`) получили
-ownership элементов; `ListConcat`/`StrConcat` освобождают временные
-контейнеры/строки. Boxed locals (функции с refs) получили Drop:
-unbox → deep_free → free box, с `moved_boxed`; `&`-аргументы не
-боксятся зря, временные `&temp` освобождаются после statement.
+**What:** `HandleWrap` moves handle wrappers into the arena; `deep_copy` and
+`deep_free` clone/free the refcount handle in all aggregates.
+User lists/records/ADTs clone handle fields; containers
+(`Shared`/`Mutex`/`Chan`) store arena wrappers, getters clone into the
+heap, `recv` transfers ownership. Spawn deep-copies all owned-memory
+captures into the child heap, cleans them up on exit, and restores the
+parent state; task slots got a free-list. Match frees the container per arm (if the source is not
+claimed by a pattern binding),
+field/index do not move the base. List builtins (`map`/`where`/`take`/
+`drop`/`head`/`last`/`push`/`each`/`fold`/`sum`/`join`) got
+element ownership; `ListConcat`/`StrConcat` free temporary
+containers/strings. Boxed locals (functions with refs) got Drop:
+unbox → deep_free → free box, with `moved_boxed`; `&` arguments are not
+boxed needlessly, temporary `&temp` are freed after the statement.
 
-**Зачем:** закрыть остаточные утечки/double-free в агрегатах,
-контейнерах, spawn, text-функциях и функциях с refs.
+**Why:** to close residual leaks/double-frees in aggregates,
+containers, spawn, text functions, and functions with refs.
 
-**Что дало:** 278 тестов, clippy чист; все примеры native x86-64/ARM64,
-включая calculator/tokenizer. Добавлен тест
-`runs_native_full_handle_ownership`, drop-тест расширен.
+**What it gave:** 278 tests, clippy clean; all native examples x86-64/ARM64,
+including calculator/tokenizer. Added test
+`runs_native_full_handle_ownership`, drop test extended.
 
-**Ограничение:** пользовательские `&temp` Ref-боксы, fs-отмена и
-borrowed-source edge cases в pipeline пока не покрыты.
+**Limitation:** user `&temp` Ref boxes, fs cancellation, and
+borrowed-source edge cases in pipelines are not yet covered.
 
-## 2026-12-06 12:45–13:06 — Owned temporary refs и fs-отмена
+## 2026-12-06 12:45–13:06 — Owned temporary refs and fs cancellation
 
-**Что:** `&temp` Ref-боксы получили владение: `owned_refs`,
-`owned_boxed_refs`, `claimed_refs`; Drop освобождает inner-значение и
-box, alias не приводит к double-free, `&local` остаётся
-заимствованным. Временные owned refs, переданные в пользовательскую
-функцию, освобождаются после statement; `Return` передаёт владение.
-Добавлен native-тест `cancels_native_blocking_file_io` для
-`read_file`/`write_file` на FIFO.
+**What:** `&temp` Ref boxes got ownership: `owned_refs`,
+`owned_boxed_refs`, `claimed_refs`; Drop frees the inner value and
+box, alias does not lead to double-free, `&local` remains
+borrowed. Temporary owned refs passed to a user
+function are freed after the statement; `Return` transfers ownership.
+Added native test `cancels_native_blocking_file_io` for
+`read_file`/`write_file` on a FIFO.
 
-**Зачем:** закрыть утечку Ref-боксов от `&temp` и зафиксировать
-отмену блокирующего fs.
+**Why:** to close the leak of Ref boxes from `&temp` and pin down
+cancellation of blocking fs.
 
-**Что дало:** 280 тестов, clippy чист, все примеры native
-x86-64/ARM64. Осталось: owned Ref внутри агрегатов/возвратов,
-borrowed-source pipelines, M5-polish/грамматика/линкер.
+**What it gave:** 280 tests, clippy clean, all native examples
+x86-64/ARM64. Remaining: owned Ref inside aggregates/returns,
+borrowed-source pipelines, M5-polish/grammar/linker.
 
-## 2026-12-06 13:06–13:25 — Non-ground logic answers, grammar и linker docs
+## 2026-12-06 13:06–13:25 — Non-ground logic answers, grammar, and linker docs
 
-**Что:** answer-таблицы `pl-logic` теперь хранят негрунтовые строки:
-переменные канонизируются (`__tN`) для дедупликации и freshening'а
-(`__c{call}_...`) при lookup. Добавлены тесты `query`/modules/
-non-ground answers в интерпретаторе и native logic. Созданы
-`docs/grammar.md` с golden AST (`crates/pl-parser/tests/golden/`) и
-разбором всех `examples/*.kn`, а также `docs/linker.md` с раскладкой
-сегментов, таблицей символов и поддерживаемыми x86-64/AArch64
-релокациями.
+**What:** answer tables of `pl-logic` now store non-ground rows:
+variables are canonicalized (`__tN`) for deduplication and freshening
+(`__c{call}_...`) on lookup. Added tests `query`/modules/
+non-ground answers in the interpreter and native logic. Created
+`docs/grammar.md` with a golden AST (`crates/pl-parser/tests/golden/`) and
+parsing of all `examples/*.kn`, as well as `docs/linker.md` with segment layout,
+symbol table, and supported x86-64/AArch64
+relocations.
 
-**Зачем:** закрыть M5-polish в поддерживаемом подмножестве и
-не-runtime пункты грамматики/линкера.
+**Why:** to close M5-polish in the supported subset and
+the non-runtime grammar/linker items.
 
-**Что дало:** 283 теста, clippy чист. M5-polish, грамматика и линкер
-отмечены закрытыми; остаётся answer subsumption/restraint и owned Ref
-в агрегатах/возвратах.
+**What it gave:** 283 tests, clippy clean. M5-polish, grammar, and the linker
+are marked closed; answer subsumption/restraint and owned Ref
+in aggregates/returns remain.
 
-## 2026-12-06 13:25–13:40 — Owned Ref в агрегатах и возвратах
+## 2026-12-06 13:25–13:40 — Owned Ref in aggregates and returns
 
-**Что:** immutable `&T` при упаковке в список/запись/ADT deep-copy'ится
-в owned Ref-box; `deep_free` для immutable Ref освобождает inner и box.
-Return immutable Ref возвращает owned-копию, caller помечает Call dst
-owned. Mutable Ref остаётся transfer/leak.
+**What:** an immutable `&T`, when packed into a list/record/ADT, is deep-copied
+into an owned Ref box; `deep_free` for an immutable Ref frees the inner and box.
+Return of an immutable Ref returns an owned copy, the caller marks Call dst
+owned. A mutable Ref remains transfer/leak.
 
-**Зачем:** закрыть owned Ref внутри агрегатов и возвратов.
+**Why:** to close owned Ref inside aggregates and returns.
 
-**Что дало:** 300k циклов `&temp` в списке/записи и `identity_ref` без
-OOM; тест `runs_native_ref_ownership` расширен. Осталось: mutable Ref,
+**What it gave:** 300k cycles of `&temp` in a list/record and `identity_ref` without
+OOM; test `runs_native_ref_ownership` extended. Remaining: mutable Ref,
 answer subsumption/restraint, borrowed-source pipelines.
 
 ## 2026-12-06 13:40–13:43 — Mutable refs, borrowed pipelines, answer subsumption
 
-**Что:** валидные borrowed `&mut` в агрегатах/возвратах (`[&mut x]`,
-`identity_mut`) работают; owned временная `&mut temp` в агрегате или
-возврате отвергается диагностикой. Borrowed-source pipelines
-поддержаны для `map`/`where`/`head`/`last`/`reverse`/`take`/`drop`/
-`push`/`join`; добавлены pipeline-стадии `take(2)`/`drop(1)`/`push(x)`/
-`join(sep)`. `pl-logic` получил answer subsumption: новая строка не
-добавляется, если её покрывает существующая более общая.
+**What:** valid borrowed `&mut` in aggregates/returns (`[&mut x]`,
+`identity_mut`) work; an owned temporary `&mut temp` in an aggregate or
+return is rejected with a diagnostic. Borrowed-source pipelines
+are supported for `map`/`where`/`head`/`last`/`reverse`/`take`/`drop`/
+`push`/`join`; added pipeline stages `take(2)`/`drop(1)`/`push(x)`/
+`join(sep)`. `pl-logic` got answer subsumption: a new row is not
+added if an existing more general one covers it.
 
-**Зачем:** закрыть последние memory/pipeline/logic residuals.
+**Why:** to close the last memory/pipeline/logic residuals.
 
-**Что дало:** answer subsumption завершён compaction'ом таблиц после
-fixpoint; 287 тестов, clippy чист, все примеры native x86-64/ARM64.
-Перечисленные остатки закрыты.
+**What it gave:** answer subsumption was completed with table compaction after
+the fixpoint; 287 tests, clippy clean, all native examples x86-64/ARM64.
+The listed residuals are closed.
 
-## 2026-12-06 14:07–14:42 — Allocator magazine/coalescing и общий epoll reactor
+## 2026-12-06 14:07–14:42 — Allocator magazine/coalescing and a shared epoll reactor
 
-**Что:** process heap получил per-task magazine (16 bins × 4) для
-блоков ≤256 B и address-ordered free-list с two-sided coalescing,
-top-rewind и flush magazine при освобождении верхнего блока. Shared
-arena переведена на sorted free-list с coalescing и top-rewind.
-Native TCP использует один epoll-fd на процесс, cached registration
-(MOD с fallback DEL+ADD) и eventfd-пробуждение при `cancel`; 1 s
-fallback timeout, 5 ms polling остаётся только без eventfd.
-Добавлены тесты `runs_native_allocator_reuse`, двух TCP-подключений
-и отмены TCP с клонированным listener.
+**What:** the process heap got a per-task magazine (16 bins × 4) for
+blocks ≤256 B and an address-ordered free-list with two-sided coalescing,
+top-rewind, and magazine flush when freeing the top block. The shared
+arena was switched to a sorted free-list with coalescing and top-rewind.
+Native TCP uses one epoll fd per process, cached registration
+(MOD with DEL+ADD fallback), and eventfd wakeup on `cancel`; 1 s
+fallback timeout, 5 ms polling remains only without eventfd.
+Added tests `runs_native_allocator_reuse`, two TCP connections,
+and TCP cancellation with a cloned listener.
 
-**Зачем:** убрать O(n) поиск и фрагментацию, epoll-create на каждый
-wait и 5 ms busy-poll при отмене.
+**Why:** to remove O(n) search and fragmentation, epoll creation on every
+wait, and 5 ms busy-poll on cancellation.
 
-**Что дало:** 289 тестов, clippy/fmt чисто, все примеры native
-x86-64/ARM64. Следующее — true SLG restraint/suspension.
+**What it gave:** 289 tests, clippy/fmt clean, all native examples
+x86-64/ARM64. Next — true SLG restraint/suspension.
 
-## 2026-12-06 14:42–14:51 — SLG answer restraint и suspension/resumption
+## 2026-12-06 14:42–14:51 — SLG answer restraint and suspension/resumption
 
-**Что:** `add_rows` немедленно применяет answer restraint — новая более
-общая строка удаляет уже добавленные более специфичные. Добавлены
-unit-тесты restraint/вложенной subsumption и interp-тест трёхзвенного
-цикла `a -> b -> c -> a` с base-фактами. Зафиксировано, что таблизация
-использует SCC-level suspension/resumption: рекурсивные подцели видят
-частичные таблицы и возобновляются delta-итерациями.
+**What:** `add_rows` applies answer restraint immediately — a new more
+general row removes already added more specific ones. Added
+unit tests for restraint/nested subsumption and an interp test of the three-link
+cycle `a -> b -> c -> a` with base facts. Recorded that tabling
+uses SCC-level suspension/resumption: recursive subgoals see
+partial tables and are resumed by delta iterations.
 
-**Зачем:** закрыть restraint/suspension-часть SLG-подобной таблизации
-без недокументированных обещаний полного top-down SLG.
+**Why:** to close the restraint/suspension part of SLG-like tabling
+without undocumented promises of full top-down SLG.
 
-**Что дало:** 291 тест, clippy/fmt чисто, примеры native x86-64/ARM64.
+**What it gave:** 291 tests, clippy/fmt clean, native examples x86-64/ARM64.
 
-## 2026-12-06 14:51–15:00 — multi-error diagnostics и коды ошибок
+## 2026-12-06 14:51–15:00 — multi-error diagnostics and error codes
 
-**Что:** `pl-types::check_all` собирает ошибки независимых функций в
-`CheckReport`; `pl-parser::parse_source_all` восстанавливается на
-следующем top-level объявлении и возвращает несколько parse-ошибок.
-CLI печатает все диагностики с кодами `PL0001` (lex), `PL0002`
-(parse), `PL0100` (type), `PL0101` (unknown type/name), `PL0103`
-(move/borrow), `PL0200` (runtime), `PL0300` (IR), `PL0301` (native
-codegen). `pl parse` показывает частичный AST и все ошибки.
+**What:** `pl-types::check_all` collects errors of independent functions into
+`CheckReport`; `pl-parser::parse_source_all` recovers at the
+next top-level declaration and returns multiple parse errors.
+The CLI prints all diagnostics with codes `SKN0001` (lex), `SKN0002`
+(parse), `SKN0100` (type), `SKN0101` (unknown type/name), `SKN0103`
+(move/borrow), `SKN0200` (runtime), `SKN0300` (IR), `SKN0301` (native
+codegen). `skn parse` shows the partial AST and all errors.
 
-**Зачем:** одна ошибка за запуск замедляла разработку и скрывала
-независимые проблемы.
+**Why:** one error per run slowed development and hid
+independent problems.
 
-**Что дало:** 294 теста, clippy/fmt чисто, примеры native x86-64/ARM64.
+**What it gave:** 294 tests, clippy/fmt clean, native examples x86-64/ARM64.
 
-## 2026-12-06 15:00–15:27 — `@send`/`@sync`, function-типы и namespaces
+## 2026-12-06 15:00–15:27 — `@send`/`@sync`, function types, and namespaces
 
-**Что:** `@send`/`@sync` разбираются для функций, методов и типов.
-Type checker проверяет параметры/возврат функций и поля типов; для
-не-generic типов генерируется маркерный impl. Function-типы
-`fn(T, ...) -> R` разбираются, проверяются и работают в интерпретаторе;
-native получил `Inst::FuncAddr`/`Inst::CallIndirect` и поддерживает
-именованные function pointers, higher-order функции и возврат функций
-на x86-64/ARM64. Namespaces получили групповые импорты
-`use m::{a, b}`, алиасы `use m::f as g`, вложенные модули и
-qualified-имена; алиасы разрешаются в интерпретаторе и IR.
+**What:** `@send`/`@sync` are parsed for functions, methods, and types.
+The type checker checks function parameters/return and type fields; for
+non-generic types a marker impl is generated. Function types
+`fn(T, ...) -> R` are parsed, checked, and work in the interpreter;
+native got `Inst::FuncAddr`/`Inst::CallIndirect` and supports
+named function pointers, higher-order functions, and returning functions
+on x86-64/ARM64. Namespaces got group imports
+`use m::{a, b}`, aliases `use m::f as g`, nested modules, and
+qualified names; aliases are resolved in the interpreter and IR.
 
-**Зачем:** закрыть language polish: атрибуты, function-типы и
+**Why:** to close language polish: attributes, function types, and
 namespaces.
 
-**Что дало:** 302 теста, clippy/fmt чисто, примеры native x86-64/ARM64.
-Native lambdas/closures как first-class значения остаются ограничением.
+**What it gave:** 302 tests, clippy/fmt clean, native examples x86-64/ARM64.
+Native lambdas/closures as first-class values remain a limitation.
 
-## 2026-12-06 15:27–15:47 — Остатки лимитов: SLG, diagnostics, lambdas, release
+## 2026-12-06 15:27–15:47 — Remaining limits: SLG, diagnostics, lambdas, release
 
-**Что:** позитивные страты таблизации переведены на top-down SLG:
-per-relation таблицы, приостановка продолжений на рекурсивных подцелях и
-возобновление при каждом новом ответе; страты с `cut`/`not` остаются на
-SCC-fallback. Type checker собирает несколько ошибок внутри одной функции
-по statement-уровню. `@send`/`@sync` на generic-типах генерируют условный
-маркерный impl. Native поддерживает non-capturing lambdas (лифтинг в
-синтетическую функцию + function pointer), capturing lambdas дают явную
-диагностику. Release получил man-страницу и опциональную GPG-подпись.
+**What:** positive tabling strata were switched to top-down SLG:
+per-relation tables, suspension of continuations on recursive subgoals, and
+resumption on every new answer; strata with `cut`/`not` remain on
+the SCC fallback. The type checker collects several errors within one function
+at the statement level. `@send`/`@sync` on generic types generate a conditional
+marker impl. Native supports non-capturing lambdas (lifting into
+a synthetic function + function pointer); capturing lambdas produce an explicit
+diagnostic. Release got a man page and optional GPG signing.
 
-**Зачем:** закрыть остаточные ограничения после пяти основных пунктов.
+**Why:** to close residual limitations after the five main items.
 
-**Что дало:** 307 тестов, clippy/fmt чисто, примеры native x86-64/ARM64.
+**What it gave:** 307 tests, clippy/fmt clean, native examples x86-64/ARM64.
 
-## 2026-12-06 18:13–18:36 — Base64-пример, `clone` и borrow-семантика
+## 2026-12-06 18:13–18:36 — Base64 example, `clone`, and borrow semantics
 
-**Что:** добавлен `examples/base64.kn` с encoder/decoder и round-trip.
-По ходу исправлены native-баги: возврат owned-значения через
-`if`/рекурсию больше не освобождается при выходе функции; borrowed-view
-boxed-локалей не попадает в temp-free; `pl_bytes_to_str` копирует
-Bytes, а не возвращает view. Добавлен `clone(x)`, а `len`, `str`,
-`print`/`println`, `type_of`, `assert_eq` и сравнения заимствуют
-аргументы вместо перемещения.
+**What:** added `examples/base64.kn` with encoder/decoder and round-trip.
+Along the way, native bugs were fixed: returning an owned value through
+`if`/recursion is no longer freed when the function exits; borrowed-view
+boxed locals do not get into temp-free; `pl_bytes_to_str` copies
+Bytes instead of returning a view. Added `clone(x)`, and `len`, `str`,
+`print`/`println`, `type_of`, `assert_eq`, and comparisons borrow
+arguments instead of moving them.
 
-**Зачем:** проверить язык на реальной задаче и убрать обнаруженные
-ownership-дефекты/эргономические барьеры.
+**Why:** to test the language on a real task and remove the discovered
+ownership defects/ergonomic barriers.
 
-**Что дало:** 311 тестов, clippy/fmt чисто, все примеры native
-x86-64/ARM64, base64 работает одинаково в interp и native.
+**What it gave:** 311 tests, clippy/fmt clean, all native examples
+x86-64/ARM64, base64 works the same in interp and native.
 
-## 2026-12-06 18:36–18:52 — Hexdump-пример
+## 2026-12-06 18:36–18:52 — Hexdump example
 
-**Что:** добавлен `examples/hexdump.kn`: offset `%08x`, 16 байт в hex
-с группами по 8, ASCII-колонка и padding. Без аргументов создаёт
-демо-файл `/tmp/pl_hexdump_demo.bin` и печатает его дамп; с аргументом
-дампит указанный файл. Добавлен native-тест `runs_native_hexdump_example`.
+**What:** added `examples/hexdump.kn`: offset `%08x`, 16 bytes in hex
+grouped by 8, ASCII column, and padding. Without arguments it creates a
+demo file `/tmp/pl_hexdump_demo.bin` and prints its dump; with an argument
+it dumps the specified file. Added native test `runs_native_hexdump_example`.
 
-**Зачем:** ещё один реальный формат-вывод, проверка file I/O, bytes,
-интерполяции с format specs и циклов.
+**Why:** another real format output, a check of file I/O, bytes,
+interpolation with format specs, and loops.
 
-**Что дало:** 312 тестов, clippy/fmt чисто, все примеры native
-x86-64/ARM64; hexdump одинаков в interp и native.
+**What it gave:** 312 tests, clippy/fmt clean, all native examples
+x86-64/ARM64; hexdump is the same in interp and native.
 
-## 2026-12-06 19:04–19:20 — Hexdump без хардкода: file/stdin
+## 2026-12-06 19:04–19:20 — Hexdump without hardcoding: file/stdin
 
-**Что:** `examples/hexdump.kn` больше не создаёт демо-файл. С
-аргументом он дампит файл, без аргументов читает stdin. Добавлен
-builtin `read_stdin_bytes() -> Bytes`: интерпретатор читает stdin до
-EOF, native stub `pl_read_stdin` делает то же на fd 0 с ростом буфера
-(x86-64 и ARM64). `verify.sh` запускает примеры с `/dev/null` и
-smoke-тестирует stdin/file на release-бинаре.
+**What:** `examples/hexdump.kn` no longer creates a demo file. With an
+argument it dumps the file, without arguments it reads stdin. Added
+builtin `read_stdin_bytes() -> Bytes`: the interpreter reads stdin to
+EOF, the native stub `pl_read_stdin` does the same on fd 0 with buffer growth
+(x86-64 and ARM64). `verify.sh` runs the examples with `/dev/null` and
+smoke-tests stdin/file on the release binary.
 
-**Зачем:** убрать хардкод и получить нормальный Unix-фильтр.
+**Why:** to remove the hardcoding and get a proper Unix filter.
 
-**Что дало:** 313 тестов, clippy/fmt чисто, все примеры native
-x86-64/ARM64; `printf "Hello" | pl run examples/hexdump.kn` работает.
+**What it gave:** 313 tests, clippy/fmt clean, all native examples
+x86-64/ARM64; `printf "Hello" | skn run examples/hexdump.kn` works.
 
 ## 2026-12-06 19:20–19:28 — Termux/ARM64 host-default target
 
-**Что:** `pl build` без `--target` выбирает архитектуру хоста:
-`aarch64` на Termux/ARM64, `x86_64` на x86-64. В `docs/release.md`
-добавлена Termux-инструкция: кросс-компиляция программы с x86-64
-хоста и сборка самого компилятора на телефоне.
+**What:** `skn build` without `--target` picks the host architecture:
+`aarch64` on Termux/ARM64, `x86_64` on x86-64. Added a Termux instruction
+to `docs/release.md`: cross-compiling a program from an x86-64
+host and building the compiler itself on the phone.
 
-**Зачем:** на телефоне `pl build` по умолчанию не должен выдавать
-x86-64 ELF.
+**Why:** on the phone, `skn build` should not produce an
+x86-64 ELF by default.
 
-**Что дало:** ARM64 ELF, собранный на x86-64, запускается на Termux;
-313 тестов, clippy/fmt чисто.
+**What it gave:** an ARM64 ELF built on x86-64 runs on Termux;
+313 tests, clippy/fmt clean.
 
-## 2026-12-06 20:00–20:20 — CLI `skn`, язык Skein, `.kn`
+## 2026-12-06 20:00–20:20 — CLI `skn`, the Skein language, `.kn`
 
-**Что:** язык официально называется Skein; CLI-бинарь — `skn` с
-алиасами `skein` и `pl`; исходники — `*.kn`, конфиги — `*.skn`.
-`pl-cli` собирает `skn`, man-страница `skn.1`, install/package создают
-symlink'и, release-тарбол называется `skein-<version>-<target>`,
-GPG-переменная — `SKEIN_GPG_KEY`. Все примеры переименованы `.pl` →
-`.kn`, команды в README/release обновлены на `skn`.
+**What:** the language is officially called Skein; the CLI binary is `skn` with
+the aliases `skein` and `pl`; sources are `*.kn`, configs are `*.skn`.
+`pl-cli` builds `skn`, man page `skn.1`, install/package create
+symlinks, the release tarball is called `skein-<version>-<target>`,
+the GPG variable is `SKEIN_GPG_KEY`. All examples were renamed `.pl` →
+`.kn`, commands in README/release were updated to `skn`.
 
-**Зачем:** зафиксировать имя языка и короткую удобную CLI-команду.
+**Why:** to fix the language name and a short, convenient CLI command.
 
-**Что дало:** 313 тестов, verify.sh ok, все примеры native x86-64/ARM64.
+**What it gave:** 313 tests, verify.sh ok, all native examples x86-64/ARM64.
+
+## 2026-12-06 20:20–20:45 — English public release
+
+**What:** README, design/grammar/linker/release/limitations docs, the
+changelog and work logs, example comments, CLI help, and compiler/runtime
+diagnostics were translated to English. Diagnostic codes were renamed
+`PLxxxx` → `SKNxxxx`, and sample program output was rebranded to Skein.
+Added a CI workflow, `CONTRIBUTING.md`, a CI badge, and package documentation
+for the contribution guide; fixed the MIT copyright holder and man-page paths.
+
+**Why:** make the first public GitHub release readable for an international
+audience and run the full verification gate from CI.
+
+**What it gave:** 313 tests, clippy/fmt clean, `./scripts/verify.sh` green on
+x86-64 and ARM64 (including qemu), repository ready for the public push.

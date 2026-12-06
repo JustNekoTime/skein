@@ -1,22 +1,22 @@
-# PL — дизайн языка программирования
+# Skein — language design
 
-**Версия:** 0.76 (черновик)
-**Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
-**Рабочее имя:** PL (будет заменено)
+**Version:** 0.76 (draft)
+**Status:** fundamental decisions are fixed; open questions are in §12
+**Name:** Skein
 
 ---
 
-## 0. Кратко
+## 0. Overview
 
-PL — нативный язык общего назначения для CLI-утилит, компиляторов/парсеров,
-безопасного патчинга бинарников и автоматизации. Сочетает конкатенативную
-модель вычислений с пайплайн-синтаксисом, статическими стек-эффектами,
-линейными типами, заимствованием в духе Rust и полноценной логической
-подсистемой.
+Skein is a native general-purpose language for CLI utilities, compilers/parsers,
+safe binary patching, and automation. It combines a concatenative
+computation model with pipeline syntax, static stack effects,
+linear types, Rust-style borrowing, and a full logic
+subsystem.
 
-Компилятор — на Rust, бэкенд — Cranelift. Целевые платформы — Linux
-x86-64 и ARM64. Рантайм не использует libc: только системные вызовы,
-статический ELF, никаких динамических зависимостей.
+The compiler is in Rust, the backend is Cranelift. Target platforms are Linux
+x86-64 and ARM64. The runtime does not use libc: only system calls,
+static ELF, no dynamic dependencies.
 
 ```text
 fn main(args: [Str]) -> Result[(), Error] {
@@ -33,98 +33,98 @@ fn main(args: [Str]) -> Result[(), Error] {
 }
 ```
 
-### Решения, зафиксированные интервью
+### Decisions fixed by the interview
 
-| Вопрос | Решение |
+| Question | Decision |
 |---|---|
-| Тип | Язык программирования общего назначения |
-| Отношение к Flint | Полностью свой рантайм |
-| Парадигмы | Конкатенативная, векторная, императивная, логическая |
-| Синтаксис | Пайплайны; собственный; ASCII + Unicode-алиасы |
-| Реализация | Rust |
-| Типы | Статический вывод; линейные типы; стек-эффекты |
-| Память | Заимствование (Rust-модель), без GC |
-| Исполнение | Нативная компиляция через Cranelift |
-| Линковка | Собственный минимальный ELF-линкер |
-| Платформы | Linux x86-64 + ARM64 |
-| Логика | A+ гибрид: Prolog-термы, DFS, cut, опциональная табилизация |
-| Граница логики | Только чистые термы; I/O и линейные ресурсы снаружи |
-| Ошибки | `Result[T, E]` + `?`; паника только на баги |
-| Типажи | Встроенные + пользовательские `trait`/`impl` (один параметр, concrete impl) |
-| Записи | Структурные |
-| FFI | Только системные вызовы, без C ABI |
-| Параллелизм | Async + multicore, work-stealing |
-| Потоки | Явные `Send`/`Sync`, `Mutex` + каналы + `Shared` |
-| `unsafe` | Отсутствует в пользовательском языке |
-| Первый шаг | Дизайн-док, затем скелет компилятора |
+| Type | General-purpose programming language |
+| Relationship to Flint | Entirely own runtime |
+| Paradigms | Concatenative, vector, imperative, logic |
+| Syntax | Pipelines; own; ASCII + Unicode aliases |
+| Implementation | Rust |
+| Types | Static inference; linear types; stack effects |
+| Memory | Borrowing (Rust model), no GC |
+| Execution | Native compilation via Cranelift |
+| Linking | Own minimal ELF linker |
+| Platforms | Linux x86-64 + ARM64 |
+| Logic | A+ hybrid: Prolog terms, DFS, cut, optional tabling |
+| Logic boundary | Pure terms only; I/O and linear resources outside |
+| Errors | `Result[T, E]` + `?`; panic only for bugs |
+| Traits | Built-in + user-defined `trait`/`impl` (one parameter, concrete impl) |
+| Records | Structural |
+| FFI | System calls only, no C ABI |
+| Concurrency | Async + multicore, work-stealing |
+| Threads | Explicit `Send`/`Sync`, `Mutex` + channels + `Shared` |
+| `unsafe` | Absent from the user language |
+| First step | Design doc, then compiler skeleton |
 
 ---
 
-## 1. Цели и не-цели
+## 1. Goals and non-goals
 
-### Цели
+### Goals
 
-1. Писать CLI-утилиты, парсеры, компиляторы и патчеры бинарников без боли.
-2. Нативная производительность без GC и без libc.
-3. Статическая безопасность: типы, линейность, заимствование, отсутствие
-   `unsafe` в пользовательском коде.
-4. Логика — полноценная подсистема языка, а не библиотека-прикрутка.
-5. Читаемый пайплайн-синтаксис, не ломающий конкатенативную семантику.
-6. Предсказуемая сборка: один статический ELF, ноль зависимостей в рантайме.
-7. Хорошие диагностики и инструменты с первого дня.
+1. Write CLI utilities, parsers, compilers, and binary patchers without pain.
+2. Native performance without GC and without libc.
+3. Static safety: types, linearity, borrowing, no
+   `unsafe` in user code.
+4. Logic is a full language subsystem, not a bolt-on library.
+5. Readable pipeline syntax that does not break concatenative semantics.
+6. Predictable builds: one static ELF, zero runtime dependencies.
+7. Good diagnostics and tooling from day one.
 
-### Не-цели v1
+### Non-goals for v1
 
-- C FFI и динамические библиотеки.
-- Пользовательские lock-free структуры и сырые атомики (только stdlib).
-- Self-hosting компилятора.
-- Package registry и менеджер пакетов.
-- LSP и IDE-интеграция.
-- Зависимые типы.
-- Полноценная макрос-система.
-- JIT (REPL работает на интерпретаторе).
-
----
-
-## 2. Принципы
-
-1. **Одно ядро, два регистра.**
-   Краткий регистр — тацитные стек-выражения, секции, операторы.
-   Словесный регистр — именованные locals, декларации, типы, модули.
-   Оба элаборируются в один core IR.
-
-2. **Пайплайн = конкатенация.**
-   `a | f | g` — это `a f g` с визуальными границами стек-эффектов.
-   Пайплайн не является отдельной семантикой.
-
-3. **Типы до кода.**
-   Сначала вывод стек-эффектов и типов, затем линейность и заимствование,
-   только потом кодогенерация.
-
-4. **Безопасность по умолчанию.**
-   Пользователь не пишет `unsafe`. Низкоуровневые операции (mmap, syscalls,
-   указатели) инкапсулированы в доверенном рантайме и stdlib.
-
-5. **Логика чистая.**
-   Отношения работают только с неизменяемыми термами. I/O, изменяемое
-   состояние и линейные ресурсы — только снаружи, через `solve`/`query`.
-
-6. **Никакой скрытой машинерии.**
-   Нет GC, нет скрытых аллокаций в горячих местах, нет исключений,
-   нет динамической линковки. Всё, что стоит денег, видно в типе или в коде.
-
-7. **Ошибки — часть типа.**
-   Ожидаемые ошибки возвращаются через `Result`; паника означает баг
-   и завершает процесс.
-
-8. **Инструменты с первого дня.**
-   Форматтер, тест-раннер и REPL проектируются вместе с языком, а не после.
+- C FFI and dynamic libraries.
+- User-defined lock-free structures and raw atomics (stdlib only).
+- Compiler self-hosting.
+- Package registry and package manager.
+- LSP and IDE integration.
+- Dependent types.
+- A full macro system.
+- JIT (the REPL runs on the interpreter).
 
 ---
 
-## 3. Модель вычислений
+## 2. Principles
 
-### 3.1 Пайплайн и стек
+1. **One core, two registers.**
+   The terse register — tacit stack expressions, sections, operators.
+   The verbose register — named locals, declarations, types, modules.
+   Both elaborate into one core IR.
+
+2. **Pipeline = concatenation.**
+   `a | f | g` is `a f g` with visual boundaries of stack effects.
+   A pipeline is not separate semantics.
+
+3. **Types before code.**
+   First infer stack effects and types, then linearity and borrowing,
+   and only then code generation.
+
+4. **Safety by default.**
+   The user does not write `unsafe`. Low-level operations (mmap, syscalls,
+   pointers) are encapsulated in the trusted runtime and stdlib.
+
+5. **Logic is pure.**
+   Relations work only with immutable terms. I/O, mutable
+   state, and linear resources are only outside, through `solve`/`query`.
+
+6. **No hidden machinery.**
+   No GC, no hidden allocations in hot paths, no exceptions,
+   no dynamic linking. Everything that costs money is visible in the type or the code.
+
+7. **Errors are part of the type.**
+   Expected errors are returned via `Result`; panic means a bug
+   and terminates the process.
+
+8. **Tooling from day one.**
+   The formatter, test runner, and REPL are designed together with the language, not after.
+
+---
+
+## 3. Computational model
+
+### 3.1 Pipeline and stack
 
 ```text
 a | f | g          ≡   a f g
@@ -132,13 +132,13 @@ x | add(1)         ≡   x 1 add
 xs | map (2 *)     ≡   xs [x -> x * 2] map
 ```
 
-- Значение в пайплайне уже лежит на стеке.
-- Явные аргументы вызова пушатся слева направо поверх него.
-- Слово — функция со стек-эффектом.
-- `|` — синтаксическая граница; компилятор проверяет, что эффект
-  предыдущей ступени совместим со входом следующей.
+- A value in a pipeline already lies on the stack.
+- Explicit call arguments are pushed left to right on top of it.
+- A word is a function with a stack effect.
+- `|` is a syntactic boundary; the compiler checks that the effect
+  of the previous stage is compatible with the input of the next.
 
-Стек-эффекты записываются с row-переменной:
+Stack effects are written with a row variable:
 
 ```text
 sum   : (..a [Int] -- ..a Int)
@@ -147,18 +147,18 @@ where : (..a [T] (T -> Bool) -- ..a [T])
 add   : (..a Int Int -- ..a Int)
 ```
 
-`..a` — «остаток стека», полиморфный по строке. Это даёт композицию
-слов без знания полного контекста.
+`..a` is the “stack remainder”, polymorphic over the row. This enables
+composing words without knowing the full context.
 
-### 3.2 Два регистра
+### 3.2 Two registers
 
-Краткий регистр:
+Terse register:
 
 ```text
 xs | where \odd | map (2 *) | sum
 ```
 
-Словесный регистр:
+Verbose register:
 
 ```text
 fn total(xs: [Int]) -> Int {
@@ -169,18 +169,18 @@ fn total(xs: [Int]) -> Int {
 }
 ```
 
-Внутри функции `xs` — именованный local. Компилятор элаборирует его
-в стек-слот; в core IR оба примера выглядят одинаково.
+Inside the function, `xs` is a named local. The compiler elaborates it
+into a stack slot; in core IR both examples look the same.
 
-Правила:
+Rules:
 
-- `\word` — функция как значение (не вызов).
-- `(2 *)` — секция, сахар для `(x -> x * 2)`.
-- `(+)` — оператор как функция.
-- Голое слово в позиции команды — вызов; в позиции аргумента требуется
-  `\word` или лямбда. Это убирает неоднозначность.
+- `\word` — a function as a value (not a call).
+- `(2 *)` — a section, sugar for `(x -> x * 2)`.
+- `(+)` — an operator as a function.
+- A bare word in command position is a call; in argument position
+  a `\word` or lambda is required. This removes ambiguity.
 
-### 3.3 Соглашение о вызовах
+### 3.3 Calling convention
 
 ```text
 f(a, b)       → push a; push b; call f
@@ -189,23 +189,23 @@ x | f(a)      → push x; push a; call f
 x | f         → push x; call f
 ```
 
-Результат слова заменяет потреблённые значения на стеке. Для нескольких
-результатов используется tuple или несколько слов подряд.
+The result of a word replaces the consumed values on the stack. For multiple
+results, a tuple or several words in a row are used.
 
 ---
 
-## 4. Синтаксис
+## 4. Syntax
 
-### 4.1 Лексика
+### 4.1 Lexical structure
 
-- Комментарии: `# ...` до конца строки; блочные `#- ... -#` (вложенные).
-- Идентификаторы: `[a-z][a-z0-9_]*`; типы: `[A-Z][A-Za-z0-9_]*`.
-- Модули: `foo::bar`, файлы — `src/foo.kn`.
-- Пробелы и переводы строк значимы только как разделители.
-- Точка с запятой не нужна; выражения разделяются переводами строк
-  или `;` внутри одной строки.
+- Comments: `# ...` to end of line; block `#- ... -#` (nested).
+- Identifiers: `[a-z][a-z0-9_]*`; types: `[A-Z][A-Za-z0-9_]*`.
+- Modules: `foo::bar`, files — `src/foo.kn`.
+- Spaces and newlines are significant only as separators.
+- Semicolons are not needed; expressions are separated by newlines
+  or `;` within a single line.
 
-### 4.2 Литералы
+### 4.2 Literals
 
 ```text
 42               # Int (i64)
@@ -215,11 +215,11 @@ x | f         → push x; call f
 0b1010           # binary
 1_000_000        # underscores
 1.5              # Float (f64)
-1.5f64           # явный f64
+1.5f64           # explicit f64
 1e9              # Float
 true / false
-'ж'              # Char (Unicode scalar)
-"привет"         # Str (UTF-8)
+'λ'              # Char (Unicode scalar)
+"hello"          # Str (UTF-8)
 b"\x7fELF"       # Bytes
 [1, 2, 3]        # List
 %{name: "x"}     # record (structural)
@@ -227,13 +227,13 @@ b"\x7fELF"       # Bytes
 ()               # unit
 ```
 
-Интерполяция строк: `"crc = {crc:08x}"`; литеральные `{` и `}` — `{{`, `}}`.
+String interpolation: `"crc = {crc:08x}"`; literal `{` and `}` — `{{`, `}}`.
 
-`Str` — всегда валидный UTF-8. Индексация байтовая (`s.byte(i)`), итерация —
-по `Char` (`s.chars()`); графемные кластеры появятся позже. Для сырых данных
-есть отдельный `Bytes`.
+`Str` is always valid UTF-8. Indexing is byte-based (`s.byte(i)`), iteration
+is over `Char` (`s.chars()`); grapheme clusters will come later. For raw data
+there is a separate `Bytes`.
 
-### 4.3 Функции, локальные имена, управление
+### 4.3 Functions, local names, control flow
 
 ```text
 fn add(x: Int, y: Int) -> Int {
@@ -256,20 +256,20 @@ fn main() {
 }
 ```
 
-- `let` — неизменяемая привязка, `let mut` — изменяемая.
-- `let x: Type = ...` — явная аннотация (нужна для linear-записей).
-- `:=` — присваивание; `==` — равенство; `=` — только в `let` и паттернах.
-- `if cond { ... } else { ... }` — выражение.
+- `let` — immutable binding, `let mut` — mutable.
+- `let x: Type = ...` — explicit annotation (required for linear records).
+- `:=` — assignment; `==` — equality; `=` — only in `let` and patterns.
+- `if cond { ... } else { ... }` — an expression.
 - `while cond { ... }`, `for x in xs { ... }`.
 - `return expr`, `break`, `continue`.
 - `match expr { pattern => expr, ... }`.
-- Паттерны: литералы, `_`, `[]`, `[h, ..t]`, `%{name, age}`, `Type(x)`,
+- Patterns: literals, `_`, `[]`, `[h, ..t]`, `%{name, age}`, `Type(x)`,
   `A | B`, guard `pattern if cond`.
-- `expr?` — распространение `Result`/`Option`.
-- `&expr` / `&mut expr` — заимствование; `*expr` — разыменование.
-- Ссылки в типах: `&T`, `&mut T`, `&'a T`, `&'a mut T`.
-- Лайфтаймы объявляются в сигнатуре: `fn id['a](x: &'a Int) -> &'a Int`.
-- `linear type` — значение обязано быть потреблено ровно один раз.
+- `expr?` — propagation of `Result`/`Option`.
+- `&expr` / `&mut expr` — borrowing; `*expr` — dereference.
+- Reference types: `&T`, `&mut T`, `&'a T`, `&'a mut T`.
+- Lifetimes are declared in the signature: `fn id['a](x: &'a Int) -> &'a Int`.
+- `linear type` — a value must be consumed exactly once.
 
 ```text
 fn classify(n: Int) -> Str {
@@ -281,7 +281,7 @@ fn classify(n: Int) -> Str {
 }
 ```
 
-### 4.4 Типы
+### 4.4 Types
 
 ```text
 type Option[T] = None | Some(T)
@@ -299,23 +299,23 @@ type Expr =
   | Sub(Expr, Expr)
 ```
 
-- ADT — номинальные, с параметрами.
-- Конструкторы пишутся с заглавной буквы (`Some`, `Ok`, `Red`);
-  nullary-конструктор в паттерне — просто `None` или `Red`, без скобок.
-- Записи — структурные; literals `%{...}`.
-- Открытые записи: `%{name: Str, ..R}`; row-переменная `R` объявляется
-  в списке параметров типа и позволяет передавать записи с лишними полями.
-- Алиасы: `type Name = ...`.
-- Дженерики: `[T]`.
-- Встроенные типажи: `Eq`, `Ord`, `Show`, `Add`, `Sub`, `Mul`, `Div`,
+- ADTs are nominal, with parameters.
+- Constructors are capitalized (`Some`, `Ok`, `Red`);
+  a nullary constructor in a pattern is just `None` or `Red`, without parentheses.
+- Records are structural; literals `%{...}`.
+- Open records: `%{name: Str, ..R}`; the row variable `R` is declared
+  in the type parameter list and allows passing records with extra fields.
+- Aliases: `type Name = ...`.
+- Generics: `[T]`.
+- Built-in traits: `Eq`, `Ord`, `Show`, `Add`, `Sub`, `Mul`, `Div`,
   `Index`, `Iter`, `Send`, `Sync`.
-- Пользовательские `trait`/`impl`: один параметр типа, concrete impl'ы,
-  уникальные имена методов; вызовы методов — по имени, диспетчеризация
-  динамическая по runtime-типу.
-- `Send`/`Sync` — **явные** маркерные типажи: тип не становится
-  потокобезопасным автоматически. Пометка `@send` / `@sync` над объявлением
-  типа включает проверку полей и генерирует маркерную реализацию; атрибуты
-  можно совмещать. Компилятор проверяет структуру, `unsafe` не нужен.
+- User-defined `trait`/`impl`: one type parameter, concrete impls,
+  unique method names; method calls are by name, dispatch
+  is dynamic by runtime type.
+- `Send`/`Sync` are **explicit** marker traits: a type does not become
+  thread-safe automatically. The `@send` / `@sync` annotation above a type
+  declaration enables field checking and generates a marker implementation; attributes
+  can be combined. The compiler checks the structure, `unsafe` is not needed.
 
 ```text
 @send
@@ -325,12 +325,12 @@ type Job = %{ id: u64, payload: Bytes }
 type Config = %{ name: Str }
 ```
 
-- Ограничения в сигнатурах по-прежнему пишутся как `T: Send` / `T: Sync`.
-- Ограничения: `fn contains[T: Eq](xs: [T], x: T) -> Bool`.
-- Generic-функции: `fn identity[T](x: T) -> T`, `fn max_of[T: Ord](a: T, b: T) -> T`.
-- Границы могут быть встроенными или пользовательскими типажами;
-  вызовы вроде `compare`, `add`, `eq`, `show`, `pretty` проверяются
-  солвером границ и наличием `impl`.
+- Bounds in signatures are still written as `T: Send` / `T: Sync`.
+- Bounds: `fn contains[T: Eq](xs: [T], x: T) -> Bool`.
+- Generic functions: `fn identity[T](x: T) -> T`, `fn max_of[T: Ord](a: T, b: T) -> T`.
+- Bounds can be built-in or user-defined traits;
+  calls such as `compare`, `add`, `eq`, `show`, `pretty` are checked
+  by the bound solver and the presence of an `impl`.
 
 ```text
 trait Pretty[T] {
@@ -343,16 +343,16 @@ impl Pretty[Int] {
 
 fn render[T: Pretty](x: T) -> Str { pretty(x) }
 ```
-- Числа: `i8/i16/i32/i64`, `u8/u16/u32/u64`, `Int = i64`, `Float = f64`.
-  Ширина задаётся суффиксом (`42u8`, `1.5f64`) или контекстом; по умолчанию
+- Numbers: `i8/i16/i32/i64`, `u8/u16/u32/u64`, `Int = i64`, `Float = f64`.
+  Width is set by a suffix (`42u8`, `1.5f64`) or by context; by default
   `i64`/`f64`.
 - `Bool`, `Char`, `Str`, `Bytes`, `List[T]`, `Map[K, V]`, `Option[T]`,
   `Result[T, E]`, `Task[T]`, `Mutex[T]`, `RwLock[T]`, `Chan[T]`, `Shared[T]`.
 
-### 4.5 Линейность
+### 4.5 Linearity
 
-По умолчанию типы **аффинные**: значение можно не использовать, компилятор
-вставит `Drop`. Тип можно пометить как **линейный**:
+By default, types are **affine**: a value may go unused, and the compiler
+inserts `Drop`. A type can be marked **linear**:
 
 ```text
 linear type Transaction = ...
@@ -361,12 +361,12 @@ fn commit(t: Transaction) -> Result[(), Error] { ... }
 fn abort(t: Transaction) -> Result[(), Error] { ... }
 ```
 
-Для линейного значения компилятор требует ровно одного потребления:
-нельзя забыть, нельзя скопировать, нельзя использовать дважды.
-`File` по умолчанию аффинный (авто-close в `Drop`); `MappedFile`
-с отложенным flush — линейный.
+For a linear value, the compiler requires exactly one consumption:
+it cannot be forgotten, copied, or used twice.
+`File` is affine by default (auto-close in `Drop`); `MappedFile`
+with deferred flush is linear.
 
-### 4.6 Логика
+### 4.6 Logic
 
 ```text
 rel parent(Str, Str)
@@ -387,15 +387,15 @@ fn main() {
 }
 ```
 
-- `rel` — объявление отношения; параметры типизированы.
-- `fact` — факт; `rel { ... }` — клаузы.
+- `rel` — relation declaration; parameters are typed.
+- `fact` — a fact; `rel { ... }` — clauses.
 - `and`, `or`, `not`, `!` (cut).
-- `?name` — логическая переменная; в решении это поле записи.
-- `solve goal` возвращает `Stream[Solution]`; `Solution` типизирован:
-  для `?who: Str` поле `who: Str`.
-- `table rel/arity` включает SLG-табилизацию.
-- `query goal` — сахар для табильного запроса.
-- Отношения чистые: без I/O, мутаций и линейных значений.
+- `?name` — logic variable; in a solution it is a record field.
+- `solve goal` returns `Stream[Solution]`; `Solution` is typed:
+  for `?who: Str` the field is `who: Str`.
+- `table rel/arity` enables SLG tabling.
+- `query goal` — sugar for a tabled query.
+- Relations are pure: no I/O, mutations, or linear values.
 
 ### 4.7 Async
 
@@ -416,20 +416,20 @@ fn main() -> Result[(), Error] {
 }
 ```
 
-- `async fn` возвращает `Task[T]`.
-- `spawn { ... }` создаёт задачу; замыкание и результат должны быть
-  `Send + 'static` (границы проверяются явно).
-- `await task` — приостановка до результата; задача может мигрировать
-  между воркерами.
-- Work-stealing executor: N воркеров (авто по CPU или `--threads N`),
-  отдельный epoll-реактор и таймеры.
-- Запрещено держать заимствование через `await` (v1).
-- Для общего состояния — `Mutex[T]`, `RwLock[T]`, `Chan[T]`, `Shared[T]`;
-  сырые атомики остаются внутри stdlib.
-- Блокирующие syscalls в async-задачах запрещены; только async API.
-- `select` — позже.
+- `async fn` returns `Task[T]`.
+- `spawn { ... }` creates a task; the closure and result must be
+  `Send + 'static` (bounds are checked explicitly).
+- `await task` — suspension until the result; the task can migrate
+  between workers.
+- Work-stealing executor: N workers (auto by CPU or `--threads N`),
+  a separate epoll reactor and timers.
+- Holding a borrow across `await` is forbidden (v1).
+- For shared state — `Mutex[T]`, `RwLock[T]`, `Chan[T]`, `Shared[T]`;
+  raw atomics remain inside stdlib.
+- Blocking syscalls in async tasks are forbidden; only the async API.
+- `select` — later.
 
-### 4.8 Модули
+### 4.8 Modules
 
 ```text
 mod elf {
@@ -439,12 +439,12 @@ mod elf {
 use elf::header
 ```
 
-- `mod` — вложенный модуль; файлы — модули по пути.
-- `pub` — экспорт.
-- Манифест `pl.toml` (имя будет уточнено).
-- Пакетный менеджер — позже; локальные path-зависимости — в v1.
+- `mod` — nested module; files are modules by path.
+- `pub` — export.
+- Manifest `skein.skn`.
+- Package manager — later; local path dependencies — in v1.
 
-### 4.9 Грамматика (эскиз)
+### 4.9 Grammar (sketch)
 
 ```ebnf
 program     = item*
@@ -491,291 +491,291 @@ type        = ident ("[" type_args "]")?
             | type "|" type
 ```
 
-Грамматика — ориентир, не финальная спецификация.
+The grammar is a guide, not a final specification.
 
 ---
 
-## 5. Семантика
+## 5. Semantics
 
-### 5.1 Вычисление
+### 5.1 Evaluation
 
-- Порядок вычисления — слева направо, сверху вниз.
-- Стек — основной носитель промежуточных значений.
-- Локальные имена — сахар над стек-слотами; компилятор решает, что
-  остаётся на стеке, а что уходит в регистры/память.
-- Функции — слова; рекурсия разрешена; хвостовые вызовы оптимизируются
-  (TCO) в v1.
-- Замыкания — явные лямбды; захват по значению или по ссылке
-  (по ссылке — с проверкой лайфтайма).
+- Evaluation order is left to right, top to bottom.
+- The stack is the main carrier of intermediate values.
+- Local names are sugar over stack slots; the compiler decides what
+  remains on the stack and what goes into registers/memory.
+- Functions are words; recursion is allowed; tail calls are optimized
+  (TCO) in v1.
+- Closures are explicit lambdas; capture by value or by reference
+  (by reference — with lifetime checking).
 
-### 5.2 Вывод типов
+### 5.2 Type inference
 
-Пайплайн проходов:
+Pass pipeline:
 
-1. Desugar: пайплайны, секции, `for`, `?`, строковая интерполяция.
+1. Desugar: pipelines, sections, `for`, `?`, string interpolation.
 2. Name resolution.
-3. Вывод стек-эффектов и HM-типов; row-полиморфизм для стека.
-4. Разрешение типажей и дженериков.
-5. Проверка явных `Send`/`Sync`: структура полей, границы `spawn`.
-6. Проверка линейности.
-7. Проверка заимствований.
+3. Inference of stack effects and HM types; row polymorphism for the stack.
+4. Trait and generic resolution.
+5. Explicit `Send`/`Sync` checking: field structure, `spawn` bounds.
+6. Linearity checking.
+7. Borrow checking.
 8. Drop elaboration.
-9. Мономорфизация.
-10. Lowering в core IR.
-11. Кодогенерация.
+9. Monomorphization.
+10. Lowering to core IR.
+11. Code generation.
 
-Особенности:
+Details:
 
-- Именованные функции получают стек-эффект из сигнатуры.
-- Тацитные слова выводятся; ошибки показывают ожидаемый и фактический
-  эффект.
-- Полиморфизм — let-полиморфизм + мономорфизация.
-- Перегрузка операторов — только для встроенных типов через встроенные
-  типажи; пользовательские `impl` не перегружают `+`/`==`.
-- Циклические зависимости типов разрешены через ADT/Box.
-- **M2a реализовано:** HM-вывод, ADT/записи/алиасы, полиморфные builtin'ы,
-  numeric suffixes, `pl check`. Пайплайны типизируются value-threaded:
-  значение подаётся первым аргументом следующей ступени.
-- **M2b реализовано:** generic-функции с явными параметрами типа,
-  встроенные trait-границы (`Eq`, `Ord`, `Show`, `Add`, ...), rigid
-  type vars и солвер границ; методы `eq`, `compare`, `add`, `show`.
-- **M2c реализовано:** row-полиморфные открытые записи
-  (`%{name: Str, ..R}`), проверка исчерпывающности `match` для Bool,
-  ADT и списков.
-- **M2d реализовано:** пользовательские `trait`/`impl` (один параметр,
-  concrete impl), trait-границы, динамическая диспетчеризация методов.
-- **M2e реализовано:** row-полиморфные стек-эффекты пайплайнов
-  (значения копятся на стеке, `..a` сохраняется), generic `impl`
-  с bounds, default-методы типажей, перегрузка
-  `sum`/`abs`/`int`/`float` через встроенные `Num`/`Sum`/`ToInt`/`ToFloat`.
-  Модульная видимость `mod`/`use` вынесена в полировку.
+- Named functions get their stack effect from the signature.
+- Tacit words are inferred; errors show the expected and actual
+  effect.
+- Polymorphism is let-polymorphism + monomorphization.
+- Operator overloading is only for built-in types through built-in
+  traits; user `impl`s do not overload `+`/`==`.
+- Cyclic type dependencies are allowed through ADT/Box.
+- **M2a implemented:** HM inference, ADTs/records/aliases, polymorphic builtins,
+  numeric suffixes, `skn check`. Pipelines are typed value-threaded:
+  the value is supplied as the first argument of the next stage.
+- **M2b implemented:** generic functions with explicit type parameters,
+  built-in trait bounds (`Eq`, `Ord`, `Show`, `Add`, ...), rigid
+  type vars and a bound solver; methods `eq`, `compare`, `add`, `show`.
+- **M2c implemented:** row-polymorphic open records
+  (`%{name: Str, ..R}`), exhaustiveness checking of `match` for Bool,
+  ADTs, and lists.
+- **M2d implemented:** user-defined `trait`/`impl` (one parameter,
+  concrete impl), trait bounds, dynamic method dispatch.
+- **M2e implemented:** row-polymorphic stack effects of pipelines
+  (values accumulate on the stack, `..a` is preserved), generic `impl`
+  with bounds, default trait methods, overloading of
+  `sum`/`abs`/`int`/`float` via built-in `Num`/`Sum`/`ToInt`/`ToFloat`.
+  Module visibility `mod`/`use` was moved to polish.
 
-### 5.3 Линейность и заимствование
+### 5.3 Linearity and borrowing
 
-Правила v1:
+v1 rules:
 
-1. `&T` — разделяемая ссылка, `&mut T` — эксклюзивная.
-2. Время жизни выводится; явные `'a` — опционально, для сложных случаев.
-3. Нельзя вернуть ссылку на локальное значение.
-4. Нельзя сохранить ссылку в объекте, который живёт дольше заимствования.
-5. Нельзя держать заимствование через `await`.
-6. Нет самоссылающихся структур.
-7. Линейное значение можно заимствовать; заимствование его не потребляет.
-8. `&mut` не может сосуществовать с другими ссылками на тот же объект.
-9. Нет `unsafe`; все низкоуровневые операции — через безопасный API.
-10. Аффинные значения автоматически дропаются; линейные — обязаны быть
-    потреблены явно.
+1. `&T` is a shared reference, `&mut T` is an exclusive reference.
+2. Lifetimes are inferred; explicit `'a` is optional, for complex cases.
+3. A reference to a local value cannot be returned.
+4. A reference cannot be stored in an object that lives longer than the borrow.
+5. A borrow cannot be held across `await`.
+6. No self-referential structures.
+7. A linear value can be borrowed; borrowing it does not consume it.
+8. `&mut` cannot coexist with other references to the same object.
+9. No `unsafe`; all low-level operations go through a safe API.
+10. Affine values are dropped automatically; linear ones must be
+    consumed explicitly.
 
-Упрощения v1 (по сравнению с Rust):
+v1 simplifications (compared to Rust):
 
-- Нет NLL в полном объёме: лексические области + базовый вывод.
-- Нет borrow splitting по полям структур (можно добавить позже).
-- Нет `Pin`; async-задачи владеют состоянием.
+- No full NLL: lexical scopes + basic inference.
+- No borrow splitting over struct fields (can be added later).
+- No `Pin`; async tasks own their state.
 
-**M3a реализовано:** move-семантика для non-Copy, use-after-move,
-shared/mut-заимствования с лексическим освобождением, запрет
-конфликтующих заимствований, `&T`/`&mut T`/`*`, linear ADT с проверкой
-ровно одного потребления, запрет возврата ссылок.
+**M3a implemented:** move semantics for non-Copy, use-after-move,
+shared/mut borrows with lexical release, prohibition of
+conflicting borrows, `&T`/`&mut T`/`*`, linear ADT with exactly-one-consumption
+checking, prohibition of returning references.
 
-**M3b реализовано:** мерж move-состояния по `if`/`match`, запись через
-`&mut` и `*r := ...`, linear-записи/алиасы через аннотацию
-`let x: Ticket = ...`, консервативная проверка циклов.
+**M3b implemented:** move-state merge across `if`/`match`, write through
+`&mut` and `*r := ...`, linear records/aliases via the annotation
+`let x: Ticket = ...`, conservative loop checking.
 
-**M3c реализовано:** возврат ссылок из ref-параметров с неявным
-lifetime-elision; возврат ссылки на локальное значение запрещён.
+**M3c implemented:** returning references from ref parameters with implicit
+lifetime elision; returning a reference to a local value is forbidden.
 
-**M3d реализовано:** явные `'a` для проверки возврата ссылок, NLL-lite
-для временных заимствований, linear `File` API (`open`/`read`/`close`).
+**M3d implemented:** explicit `'a` for checking reference returns, NLL-lite
+for temporary borrows, linear `File` API (`open`/`read`/`close`).
 
-**M3e реализовано:** NLL для сохранённых прямых ссылок (release после
-последнего использования), `create`/`write`/`close` для linear File,
-запись содержимого на диск.
+**M3e implemented:** NLL for stored direct references (release after last
+use), `create`/`write`/`close` for linear File,
+writing contents to disk.
 
-**M3f реализовано:** borrow splitting по полям верхнего уровня,
-NLL-release для сохранённых полевых ссылок, `read_line`/`read_bytes`/`seek`.
+**M3f implemented:** borrow splitting over top-level fields,
+NLL release for stored field references, `read_line`/`read_bytes`/`seek`.
 
-**M3g реализовано:** NLL-release по последнему использованию в циклах,
-копиях ссылок и сохранённых лямбдах; вложенный borrow splitting по
-полям и литеральным индексам; запись в текущую позицию файла.
+**M3g implemented:** NLL release at last use in loops, reference
+copies and stored lambdas; nested borrow splitting over
+fields and literal indices; write at the current file position.
 
-**M3h реализовано:** динамические индексы в borrow splitting, ссылки на
-символы строк (только чтение), проверка утечек linear на `return`,
-потребление linear в `while true { ...; break }`, файловые режимы
-`append`/`truncate` и перезапись в текущей позиции.
+**M3h implemented:** dynamic indices in borrow splitting, references to
+string characters (read-only), checking linear leaks on `return`,
+consuming linear in `while true { ...; break }`, file modes
+`append`/`truncate` and overwriting at the current position.
 
-Borrow checker v1 завершён. Остались необязательная полировка
-(сложный control-flow, замыкания с linear, динамические индексы без
-консервативного конфликта) и переход к нативному коду.
+The v1 borrow checker is complete. Remaining are optional polish
+(complex control flow, closures with linear values, dynamic indices without a
+conservative conflict) and the transition to native code.
 
-### 5.4 Логика
+### 5.4 Logic
 
-- Термы: атомы, числа, строки, списки, записи, переменные.
-- Унификация с occurs check (в отличие от классического Prolog).
-- Поиск: DFS, хронологический backtracking, trail.
-- Cut `!` отсекает choicepoints в текущей клаузе.
-- Negation as failure `not goal`; требует ground-аргументов в v1.
-- Арифметика: `is` и чистые функции; неground-выражение — ошибка.
-- Индексирование клауз по первому аргументу.
-- Табилизация: SLG-резолюция, таблицы ответов; включается `table`.
-- Типы: отношения типизированы; `solve` возвращает типизированную запись
-  решения.
-- Чистота: внутри отношений запрещены I/O, мутации, линейные значения.
-- Реализация v1: отношения компилируются в клаузы для runtime-движка
-  (не в машинный код); вызовы из нативного кода — через runtime API.
-  Позже — нативная компиляция горячих отношений.
-- **M5 реализовано:** `rel`/`fact`/`table`, `solve`, унификация с
-  occurs check, DFS, cut, `not` с ground-check, `is`, индексирование
-  клауз по первому аргументу, typed solutions (`Solution`-записи),
-  наивная табилизация answer tables + fixpoint (`ancestor`, грамматика).
-- Ограничение: таблизация использует SCC-level suspension/restraint,
-  а не полный top-down per-call SLG; `query` sugar и модульная
-  видимость — полировка.
+- Terms: atoms, numbers, strings, lists, records, variables.
+- Unification with occurs check (unlike classic Prolog).
+- Search: DFS, chronological backtracking, trail.
+- Cut `!` prunes choicepoints in the current clause.
+- Negation as failure `not goal`; requires ground arguments in v1.
+- Arithmetic: `is` and pure functions; a non-ground expression is an error.
+- Clause indexing by first argument.
+- Tabling: SLG resolution, answer tables; enabled by `table`.
+- Types: relations are typed; `solve` returns a typed solution
+  record.
+- Purity: I/O, mutations, and linear values are forbidden inside relations.
+- v1 implementation: relations are compiled into clauses for the runtime engine
+  (not into machine code); calls from native code go through the runtime API.
+  Later — native compilation of hot relations.
+- **M5 implemented:** `rel`/`fact`/`table`, `solve`, unification with
+  occurs check, DFS, cut, `not` with ground-check, `is`, clause indexing
+  by first argument, typed solutions (`Solution` records),
+  naive tabling of answer tables + fixpoint (`ancestor`, grammar).
+- Limitation: tabling uses SCC-level suspension/restraint
+  rather than full top-down per-call SLG; `query` sugar and module
+  visibility are polish.
 
-### 5.5 Ошибки
+### 5.5 Errors
 
-- `Result[T, E]` для ожидаемых ошибок; `Option[T]` для отсутствия значения.
-- `?` разворачивает `Ok`/`Some`, иначе возвращает `Err`/`None`.
-- `panic(msg)` пишет в stderr и завершает процесс с кодом 101.
-- Размотки стека и `catch` нет.
-- `assert(cond, msg)` — паника при ложном условии.
-- `From[E, F]` — встроенный типаж для конвертации ошибок в `?`.
-- `main` может возвращать `Result[(), Error]`; рантайм печатает ошибку
-  и выставляет код возврата.
+- `Result[T, E]` for expected errors; `Option[T]` for absence of a value.
+- `?` unwraps `Ok`/`Some`, otherwise returns `Err`/`None`.
+- `panic(msg)` writes to stderr and terminates the process with code 101.
+- No stack unwinding and no `catch`.
+- `assert(cond, msg)` — a panic when the condition is false.
+- `From[E, F]` — a built-in trait for error conversion in `?`.
+- `main` can return `Result[(), Error]`; the runtime prints the error
+  and sets the exit code.
 
-### 5.6 Async и потоки
+### 5.6 Async and threads
 
-- `Task[T]` — stackless state machine; `await` потребляет handle.
-- `spawn` создаёт задачу; замыкание и результат обязаны быть
+- `Task[T]` is a stackless state machine; `await` consumes the handle.
+- `spawn` creates a task; the closure and result must be
   `Send + 'static`.
-- Work-stealing executor: у каждого воркера свой deque, есть глобальная
-  injector-очередь; задачи мигрируют между ядрами в точках `await`.
-- `Send`/`Sync` — явные маркерные типажи. Тип не становится `Send`
-  автоматически: `impl Send for T` разрешён, только если все поля `Send`;
-  `impl Sync` — если все поля `Sync`. Компилятор проверяет структуру.
-- `Task[T]: Send`, если `T: Send`; `spawn` требует `F: Send + 'static`.
-- `Mutex[T]: Sync`, если `T: Send`; guard не является `Send` и не может
-  пересекать `await`. `RwLock[T]` — аналогично. `Chan[T]: Send + Sync`,
-  если `T: Send`. `Shared[T]` — атомарный refcount для иммутабельных данных,
-  `Send + Sync` при `T: Send + Sync`.
-- Реактор: отдельный I/O-поток с epoll; готовые задачи отправляются в
-  injector-очередь. Таймеры — таймерное колесо реактора.
-- Блокирующие syscalls в async-задачах запрещены; blocking pool — позже.
-- Заимствования через `await` запрещены: состояние задачи владеет данными.
-- Отмена задач и `select` — позже.
-- Паника в любой задаче завершает процесс (`exit_group`).
-- **M6 реализовано в интерпретаторе:** `spawn`/`await`, `async fn`
-  (`Task[T]`), work-stealing пул (per-worker deque + steal) +
-  `--threads N`, `sleep(ms)`, линейный `Task`, `Chan[T]`,
-  `Mutex`/`RwLock`/`Shared` (get/set/update без guard-объектов) и
-  блокирующий TCP API (`tcp_listen`/`tcp_accept`/`tcp_read_line`/...).
-  Ограничения: задачи — OS-thread jobs, миграция не внутри await;
-  нет epoll/nonblocking, отмены задач и native async.
+- Work-stealing executor: each worker has its own deque and there is a global
+  injector queue; tasks migrate between cores at `await` points.
+- `Send`/`Sync` are explicit marker traits. A type does not become `Send`
+  automatically: `impl Send for T` is allowed only if all fields are `Send`;
+  `impl Sync` — if all fields are `Sync`. The compiler checks the structure.
+- `Task[T]: Send` if `T: Send`; `spawn` requires `F: Send + 'static`.
+- `Mutex[T]: Sync` if `T: Send`; the guard is not `Send` and cannot
+  cross `await`. `RwLock[T]` — likewise. `Chan[T]: Send + Sync`
+  if `T: Send`. `Shared[T]` is an atomic refcount for immutable data,
+  `Send + Sync` when `T: Send + Sync`.
+- Reactor: a separate I/O thread with epoll; ready tasks are sent to the
+  injector queue. Timers — the reactor's timer wheel.
+- Blocking syscalls in async tasks are forbidden; blocking pool — later.
+- Borrows across `await` are forbidden: the task state owns the data.
+- Task cancellation and `select` — later.
+- A panic in any task terminates the process (`exit_group`).
+- **M6 implemented in the interpreter:** `spawn`/`await`, `async fn`
+  (`Task[T]`), work-stealing pool (per-worker deque + steal) +
+  `--threads N`, `sleep(ms)`, linear `Task`, `Chan[T]`,
+  `Mutex`/`RwLock`/`Shared` (get/set/update without guard objects) and
+  a blocking TCP API (`tcp_listen`/`tcp_accept`/`tcp_read_line`/...).
+  Limitations: tasks are OS-thread jobs, migration is not inside await;
+  no epoll/nonblocking, task cancellation, or native async.
 
 ---
 
-## 6. Рантайм и ABI
+## 6. Runtime and ABI
 
-### 6.1 Бинарник
+### 6.1 Binary
 
-- Статический ELF, без libc, без динамического линкера.
-- M4b.2e: `_start` передаёт argc/argv в `__pl_entry`, который строит
-  `[Str]` через `pl_args_list` и вызывает `main`; `panic` пишет в stderr
-  и делает `exit(101)`. envp/auxv передаются с M10f.9.
-- Кодогенерация Cranelift → object-файл → **собственный минимальный
-  ELF-линкер** → статический ELF. Системный `ld` не используется.
-- M4a: один RWX `PT_LOAD`; M4b.1 разделяет RX-код и RW-данные.
-- M4b.2a: runtime-глобалы и bump-heap (16 MiB) — отдельный RW `PT_LOAD`
-  по фиксированному адресу `0x01000000`.
+- Static ELF, no libc, no dynamic linker.
+- M4b.2e: `_start` passes argc/argv to `__pl_entry`, which builds
+  `[Str]` via `pl_args_list` and calls `main`; `panic` writes to stderr
+  and does `exit(101)`. envp/auxv are passed as of M10f.9.
+- Cranelift code generation → object file → **own minimal ELF
+  linker** → static ELF. System `ld` is not used.
+- M4a: one RWX `PT_LOAD`; M4b.1 separates RX code and RW data.
+- M4b.2a: runtime globals and bump heap (16 MiB) — a separate RW `PT_LOAD`
+  at the fixed address `0x01000000`.
   Section headers — M4c.
-- Область линкера v1: наши собственные object-файлы, внутренние символы,
-  базовые релокации x86-64 (`PC32`, `PLT32`, `64`, `32S`) и ARM64
+- v1 linker scope: our own object files, internal symbols,
+  basic x86-64 relocations (`PC32`, `PLT32`, `64`, `32S`) and ARM64
   (`CALL26`, `JUMP26`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`,
-  `LDST64_ABS_LO12_NC`). Без архивов, динамических символов, TLS,
-  отладочных секций и C++-исключений.
-- Рантайм-зависимостей нет: один самодостаточный бинарник.
+  `LDST64_ABS_LO12_NC`). No archives, dynamic symbols, TLS,
+  debug sections, or C++ exceptions.
+- No runtime dependencies: one self-contained binary.
 
-### 6.2 Системные вызовы
+### 6.2 System calls
 
-- Только syscall-интерфейс; таблицы номеров для x86-64 и ARM64.
-- Безопасные обёртки: `sys::read`, `sys::write`, `sys::openat`,
+- Syscall interface only; syscall number tables for x86-64 and ARM64.
+- Safe wrappers: `sys::read`, `sys::write`, `sys::openat`,
   `sys::mmap`, `sys::munmap`, `sys::clock_gettime`, `sys::getrandom`.
-- Ошибки syscall → `Result[T, SysError]`; errno-подобные коды.
-- Пользователь не видит указателей и `unsafe`.
+- Syscall errors → `Result[T, SysError]`; errno-like codes.
+- The user does not see pointers or `unsafe`.
 
-### 6.3 Память
+### 6.3 Memory
 
-- Аллокатор потокобезопасный: per-thread кэши + глобальные `mmap`-арены
-  с free-lists по size-классам; большие блоки — отдельные `mmap`.
-- Без GC. Освобождение детерминированное: `Drop`/линейное потребление.
-- `Box[T]`, `List[T]`, `Str`, `Bytes` владеют памятью.
-- `Shared[T]` — атомарный refcount для иммутабельных данных; `Weak[T]` —
-  позже. Циклы в owning-типах не собираются.
+- The allocator is thread-safe: per-thread caches + global `mmap` arenas
+  with free lists by size class; large blocks — separate `mmap`s.
+- No GC. Deallocation is deterministic: `Drop`/linear consumption.
+- `Box[T]`, `List[T]`, `Str`, `Bytes` own memory.
+- `Shared[T]` — an atomic refcount for immutable data; `Weak[T]` —
+  later. Cycles in owning types are not collected.
 
-### 6.4 Паника
+### 6.4 Panic
 
-- `panic` → сообщение в stderr через `write`, затем `exit_group(101)`.
-- Без размотки.
-- Backtrace — shadow stack имён с file:line:column (M9);
+- `panic` → a message to stderr via `write`, then `exit_group(101)`.
+- No unwinding.
+- Backtrace — a shadow stack of names with file:line:column (M9);
   frame pointers/DWARF — M10.
 
-### 6.5 Async- и multicore-рантайм
+### 6.5 Async and multicore runtime
 
-- Work-stealing executor: N воркеров (авто по доступным CPU или
-  `--threads N`), у каждого свой deque; глобальная injector-очередь для
-  миграции и пробуждений.
-- Воркеры создаются через `clone(2)` с общими VM/FILES/THREAD-флагами,
-  TLS и futex для парковки; отдельные trampoline'ы для x86-64 и ARM64.
-- Отдельный I/O-поток-реактор: epoll + eventfd/pipe для пробуждений,
-  таймерное колесо. Готовые задачи реактор отправляет в injector.
-- `Task[T]` — конечный автомат, сгенерированный компилятором; handle
-  можно `await` с любого воркера.
-- `sleep`, `net`, `fs` — асинхронные обёртки над syscalls/реактором.
-- Блокирующие syscalls в async-задаче запрещены на уровне API;
-  blocking pool для файлов/процессов — позже.
-- Аллокатор: per-thread кэши, глобальные арены, атомарные счётчики;
-  пользователь не видит сырых атомиков.
-- Паника в любом воркере — `exit_group`, без размотки.
+- Work-stealing executor: N workers (auto by available CPUs or
+  `--threads N`), each with its own deque; a global injector queue for
+  migration and wakeups.
+- Workers are created via `clone(2)` with shared VM/FILES/THREAD flags,
+  TLS and a futex for parking; separate trampolines for x86-64 and ARM64.
+- A separate I/O reactor thread: epoll + eventfd/pipe for wakeups,
+  timer wheel. The reactor sends ready tasks to the injector.
+- `Task[T]` is a compiler-generated state machine; the handle
+  can be awaited from any worker.
+- `sleep`, `net`, `fs` — asynchronous wrappers over syscalls/the reactor.
+- Blocking syscalls in an async task are forbidden at the API level;
+  blocking pool for files/processes — later.
+- Allocator: per-thread caches, global arenas, atomic counters;
+  the user does not see raw atomics.
+- A panic in any worker — `exit_group`, no unwinding.
 
-### 6.6 Безопасный патчинг бинарников
+### 6.6 Safe binary patching
 
 ```text
 linear type MappedFile
 
 fn patch_u32(map: &mut MappedFile, off: u64, value: u32) -> Result[(), Error]
-fn flush(map: MappedFile) -> Result[(), Error]   # потребляет линейное значение
+fn flush(map: MappedFile) -> Result[(), Error]   # consumes the linear value
 ```
 
-- `MappedFile` даёт checked-доступ к байтам; выход за границы — `Err`.
-- `Bytes`/`BytesMut` — срезы с проверками.
-- ELF-парсер — в stdlib (позже PE/Mach-O).
-- Никаких сырых указателей в пользовательском коде.
+- `MappedFile` provides checked access to bytes; out of bounds — `Err`.
+- `Bytes`/`BytesMut` — slices with checks.
+- The ELF parser is in stdlib (PE/Mach-O later).
+- No raw pointers in user code.
 
 ---
 
-## 7. Компилятор
+## 7. Compiler
 
-### 7.1 Структура workspace (Rust)
+### 7.1 Workspace structure (Rust)
 
 ```text
 pl/
   Cargo.toml
   crates/
-    pl-lexer/    # готово: токены, spans, лексер
-    pl-ast/      # готово: общие узлы AST
-    pl-parser/   # готово: рекурсивный спуск, диагностики
+    pl-lexer/    # done: tokens, spans, lexer
+    pl-ast/      # done: common AST nodes
+    pl-parser/   # done: recursive descent, diagnostics
     pl-types/    # M2–M3h: HM, ADT, traits, records, move/linear/borrow/NLL
-    pl-interp/   # M1: tree-walking интерпретатор
-    pl-ir/       # M4a: core IR и lowering из AST
-    pl-codegen/  # M4a: Cranelift, syscall-заглушки, ELF-линкер
-    pl-cli/      # готово: lex / parse / check / run / build
-    # планируется:
+    pl-interp/   # M1: tree-walking interpreter
+    pl-ir/       # M4a: core IR and lowering from AST
+    pl-codegen/  # M4a: Cranelift, syscall stubs, ELF linker
+    pl-cli/      # done: lex / parse / check / run / build
+    # planned:
     pl-hir/      # desugar, resolution
-    pl-linear/   # линейность, borrow check, drop
-    pl-logic/    # типы отношений, компиляция клауз
-    pl-linker/   # выделить ELF-линкер из pl-codegen
+    pl-linear/   # linearity, borrow check, drop
+    pl-logic/    # relation types, clause compilation
+    pl-linker/   # extract the ELF linker from pl-codegen
     pl-runtime/  # _start, syscalls, allocator, executor
     pl-driver/   # build pipeline
-    pl-std/      # исходники stdlib на PL
+    pl-std/      # stdlib sources in Skein
   docs/
     design.md
   examples/
@@ -784,7 +784,7 @@ pl/
   tests/
 ```
 
-### 7.2 Проходы
+### 7.2 Passes
 
 ```text
 source
@@ -806,310 +806,310 @@ source
   → static ELF
 ```
 
-- Диагностики: spans, коды ошибок, подсказки.
-- REPL: интерпретатор по HIR, без JIT.
-- Тесты: golden-тесты парсера/типов, property-тесты, runtime-тесты.
-- Debug info: DWARF через Cranelift/Gimli — позже.
-- Оптимизации: Cranelift opt levels, инлайнинг, TCO, dev/release профили.
+- Diagnostics: spans, error codes, hints.
+- REPL: interpreter over HIR, no JIT.
+- Tests: parser/type golden tests, property tests, runtime tests.
+- Debug info: DWARF via Cranelift/Gimli — later.
+- Optimizations: Cranelift opt levels, inlining, TCO, dev/release profiles.
 
 ### 7.3 Core IR
 
-- M4a: регистровая IR с типизированными виртуальными регистрами,
-  плоским списком инструкций и явными метками/переходами.
-- Параметры и локальные значения — регистры; кодогенератор хранит их
-  в стековых слотах Cranelift, поэтому SSA-phi не нужны.
+- M4a: a register IR with typed virtual registers,
+  a flat instruction list, and explicit labels/jumps.
+- Parameters and local values are registers; the code generator stores them
+  in Cranelift stack slots, so SSA phis are not needed.
 - `ConstInt`/`ConstBool`/`Copy`/`Binary`/`Unary`/`Call`/`PrintStr`/
   `PrintInt`/`Jump`/`BrIf`/`Return`.
-- Row-эффекты M2e реализованы в type checker/интерпретаторе; IR остаётся
-  регистровой. Отдельный стековый lowering пайплайнов для native — позже.
-- Полиморфизм уже мономорфизирован.
-- Линейность и заимствования проверены; IR содержит drop-точки.
-- Логические вызовы — runtime-интринсики.
+- M2e row effects are implemented in the type checker/interpreter; the IR remains
+  register-based. A separate stack lowering of pipelines for native — later.
+- Polymorphism is already monomorphized.
+- Linearity and borrows are checked; the IR contains drop points.
+- Logic calls are runtime intrinsics.
 
 ---
 
-## 8. Стандартная библиотека (v1)
+## 8. Standard library (v1)
 
-- `core`: `Option`, `Result`, `List`, `Map`, `Str`, `Bytes`, числа,
+- `core`: `Option`, `Result`, `List`, `Map`, `Str`, `Bytes`, numbers,
   `Ordering`, `Range`.
-- `io`: stdin/stdout/stderr, файлы, аргументы, env.
-- `fs`: пути, директории, чтение/запись, mmap.
+- `io`: stdin/stdout/stderr, files, arguments, env.
+- `fs`: paths, directories, read/write, mmap.
 - `file`: linear `File`, `open`/`create`/`read`/`write`/`close`,
   `read_line`/`read_bytes`/`seek`/`append`/`truncate` (M3e–M3h).
-- `sys`: безопасные syscall-обёртки.
-- `text`: UTF-8, split/join, парсинг чисел, форматирование.
+- `sys`: safe syscall wrappers.
+- `text`: UTF-8, split/join, number parsing, formatting.
 - `binary`: endian read/write, `u8..u64`, `Bytes`/`BytesMut`.
-- `elf`: заголовок, секции, символы (для патчинга).
-- `task`: `Task`, `spawn`, `sleep`; await — синтаксис языка.
-- `sync`: `Mutex`, `RwLock`, `Chan`, `Shared`; сырые атомики — внутри.
-- `async`: асинхронные обёртки I/O; `net` — позже.
+- `elf`: header, sections, symbols (for patching).
+- `task`: `Task`, `spawn`, `sleep`; await is language syntax.
+- `sync`: `Mutex`, `RwLock`, `Chan`, `Shared`; raw atomics are inside.
+- `async`: asynchronous I/O wrappers; `net` — later.
 - `logic`: `solve`, `query`, `table`.
-- `test`: `assert`, `assert_eq`, `test`-блоки.
-- `fmt`: `Show`, строковая интерполяция.
-- `os`: процессы (`fork/exec/wait`), сигналы — позже.
+- `test`: `assert`, `assert_eq`, `test` blocks.
+- `fmt`: `Show`, string interpolation.
+- `os`: processes (`fork/exec/wait`), signals — later.
 
 ---
 
-## 9. Инструменты
+## 9. Tools
 
-CLI (имя будет уточнено):
+CLI (name to be finalized):
 
 ```text
-pl new <dir>
-pl build [--release] [--target x86_64|aarch64]
+skn new <dir>
+skn build [--release] [--target x86_64|aarch64]
 skn run [--threads N] [args...]
-pl test [--threads N]
-pl fmt
-pl repl
+skn test [--threads N]
+skn fmt
+skn repl
 ```
 
-- `pl.toml` — манифест проекта.
-- `--threads N` переопределяет авто-детект CPU; по умолчанию — все доступные.
-- Форматтер — канонический стиль, без настроек в v1.
-- Пакеты — локальные path-зависимости; registry позже.
-- LSP — позже.
-- Бенчмарки — позже.
+- `skein.skn` — project manifest.
+- `--threads N` overrides CPU auto-detection; by default — all available.
+- Formatter — canonical style, no settings in v1.
+- Packages — local path dependencies; registry later.
+- LSP — later.
+- Benchmarks — later.
 
 ---
 
 ## 10. Milestones
 
-### M0 — Дизайн (текущий)
+### M0 — Design (current)
 
-- [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.60 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.40).
-- [x] Ответы на фундаментальные вопросы §12.
-- [x] Грамматика и примеры кода (`docs/grammar.md`, golden-тесты).
+- [x] Interview and recording of decisions.
+- [x] Design doc v0.60 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, audit, M10a–f.40).
+- [x] Answers to the fundamental questions in §12.
+- [x] Grammar and code examples (`docs/grammar.md`, golden tests).
 
-### M1 — Frontend + интерпретатор (готово)
+### M1 — Frontend + interpreter (done)
 
-- Lexer, parser, AST, диагностики.
-- Tree-walking интерпретатор: литералы, пайплайны, функции, `let`,
-  `if`, `match`, списки, строки.
-- Golden-тесты.
-- Acceptance: `hello world`, пайплайны, факториал, match на списках.
-- Реализовано: `crates/pl-interp`, 27 тестов, `hello.kn` и `pipeline.kn`
-  выполняются.
+- Lexer, parser, AST, diagnostics.
+- Tree-walking interpreter: literals, pipelines, functions, `let`,
+  `if`, `match`, lists, strings.
+- Golden tests.
+- Acceptance: `hello world`, pipelines, factorial, match on lists.
+- Implemented: `crates/pl-interp`, 27 tests, `hello.kn` and `pipeline.kn`
+  run.
 
-### M1.5 — Языковые удобства (готово)
+### M1.5 — Language conveniences (done)
 
 - `for`, `while`, `break`, `continue`.
-- ADT-конструкторы из `type`-объявлений; nullary-конструкторы
-  (`None`, `Red`) и pattern matching.
-- `Result`/`Option` и оператор `?` с ранним возвратом из функции.
-- 36 тестов; примеры `loops.kn`, `adt.kn`, `result.kn`, `option.kn`.
+- ADT constructors from `type` declarations; nullary constructors
+  (`None`, `Red`) and pattern matching.
+- `Result`/`Option` and the `?` operator with early return from a function.
+- 36 tests; examples `loops.kn`, `adt.kn`, `result.kn`, `option.kn`.
 
-### M2a — Типы (готово)
+### M2a — Types (done)
 
-- HM-вывод с унификацией, ADT/записи/алиасы, полиморфные builtin'ы.
-- Numeric suffixes (`1u8`, `1.5f64`), value-threaded типизация пайплайнов.
-- `pl check`; 53 теста; все примеры типизируются.
-- Ограничения: нет исчерпывающности `match`, закрытые записи, нет
-  row-полиморфизма и generic-функций.
+- HM inference with unification, ADTs/records/aliases, polymorphic builtins.
+- Numeric suffixes (`1u8`, `1.5f64`), value-threaded pipeline typing.
+- `skn check`; 53 tests; all examples type-check.
+- Limitations: no `match` exhaustiveness, closed records, no
+  row polymorphism or generic functions.
 
-### M2b — Generics + traits (готово)
+### M2b — Generics + traits (done)
 
-- Generic-функции с явными параметрами: `fn max_of[T: Ord](a: T, b: T) -> T`.
-- Встроенные trait-границы: `Eq`, `Ord`, `Show`, `Add`, `Sub`, `Mul`, `Div`.
-- Rigid type vars и солвер границ: нельзя специализировать `T`, нельзя
-  вызвать `compare` для типа без `Ord`.
-- Runtime-методы `eq`, `compare`, `add`, `sub`, `mul`, `div`, `show`.
-- 61 тест; пример `generics.kn`.
-- Ограничения: пользовательские `trait`/`impl` и row-полиморфные
-  стек-эффекты ещё не реализованы.
+- Generic functions with explicit parameters: `fn max_of[T: Ord](a: T, b: T) -> T`.
+- Built-in trait bounds: `Eq`, `Ord`, `Show`, `Add`, `Sub`, `Mul`, `Div`.
+- Rigid type vars and a bound solver: `T` cannot be specialized, and
+  `compare` cannot be called for a type without `Ord`.
+- Runtime methods `eq`, `compare`, `add`, `sub`, `mul`, `div`, `show`.
+- 61 tests; example `generics.kn`.
+- Limitations: user-defined `trait`/`impl` and row-polymorphic
+  stack effects are not yet implemented.
 
-### M2c — Open records + exhaustiveness (готово)
+### M2c — Open records + exhaustiveness (done)
 
-- Row-полиморфные открытые записи: `fn name_of[R](r: %{name: Str, ..R}) -> Str`.
-- Унификация «открытая запись ↔ закрытая запись» с лишними полями.
-- Проверка исчерпывающности `match`: Bool, ADT, списки; guards не считаются.
-- 69 тестов; пример `open_records.kn`.
-- Ограничения: объединение двух открытых записей с разными полями пока
-  ограничено; row-стек-эффекты ещё не реализованы.
+- Row-polymorphic open records: `fn name_of[R](r: %{name: Str, ..R}) -> Str`.
+- Unification of “open record ↔ closed record” with extra fields.
+- `match` exhaustiveness checking: Bool, ADT, lists; guards are not counted.
+- 69 tests; example `open_records.kn`.
+- Limitations: unification of two open records with different fields is still
+  limited; row stack effects are not yet implemented.
 
-### M2d — User traits + impls (готово)
+### M2d — User traits + impls (done)
 
-- Пользовательские `trait Name[T]` и concrete `impl Trait[Type]`.
-- Trait-границы в generic-функциях; солвер проверяет наличие impl.
-- Динамическая диспетчеризация методов по runtime-типу; ADT-варианты
-  отображаются на имя ADT.
-- 76 тестов; пример `traits.kn`.
-- Ограничения: generic `impl`, default-методы, associated types,
-  перегрузка операторов пользовательскими impl'ами — позже.
+- User-defined `trait Name[T]` and concrete `impl Trait[Type]`.
+- Trait bounds in generic functions; the solver checks for the presence of an impl.
+- Dynamic method dispatch by runtime type; ADT variants
+  map to the ADT name.
+- 76 tests; example `traits.kn`.
+- Limitations: generic `impl`, default methods, associated types,
+  operator overloading by user impls — later.
 
-### M2e — Stack effects + generic impls (готово)
+### M2e — Stack effects + generic impls (done)
 
-- Пайплайны типизируются как стек-эффекты над row-переменной `..a`:
-  первый stage кладёт значение, последующие функции потребляют верхние
-  значения, явные аргументы пушатся слева направо. В конце на стеке
-  должен остаться ровно один результат; ошибки показывают эффект.
-- `CheckOutput.effects` и `pl check --effects` печатают
+- Pipelines are typed as stack effects over the row variable `..a`:
+  the first stage pushes a value, subsequent functions consume the top
+  values, explicit arguments are pushed left to right. At the end exactly
+  one result must remain on the stack; errors show the effect.
+- `CheckOutput.effects` and `skn check --effects` print
   `(..a Inputs -- ..a Output)`.
-- Generic `impl[T: Bound] Trait[Pattern]`, рекурсивный матчинг impl'ов
-  и bounds; default-методы типажей с проверкой тела.
+- Generic `impl[T: Bound] Trait[Pattern]`, recursive matching of impls
+  and bounds; default trait methods with body checking.
 - `sum: [T] -> T` (`Sum`), `abs: T -> T` (`Num`),
-  `int`/`float` через `ToInt`/`ToFloat`.
-- 174 теста; примеры `stack_effects.kn`, `generic_impl.kn`,
+  `int`/`float` via `ToInt`/`ToFloat`.
+- 174 tests; examples `stack_effects.kn`, `generic_impl.kn`,
   `numeric_overload.kn`.
-- Acceptance выполнен: понятные ошибки стек-эффектов и типизация
-  generic-кода. Модульная видимость `mod`/`use` — отдельная полировка.
+- Acceptance met: clear stack-effect errors and typing of
+  generic code. Module visibility `mod`/`use` is separate polish.
 
-### M3a — Move + linear + borrow (готово)
+### M3a — Move + linear + borrow (done)
 
-- Move-семантика для non-Copy, use-after-move.
-- `&T`/`&mut T`, `*`, лексические заимствования, конфликты `&`/`&mut`.
-- `linear type` для ADT: ровно одно потребление, ошибка при утечке.
-- Запрет возврата ссылок и перемещения из-под ссылки.
-- 89 тестов; примеры `borrow.kn`, `linear.kn`.
+- Move semantics for non-Copy, use-after-move.
+- `&T`/`&mut T`, `*`, lexical borrows, `&`/`&mut` conflicts.
+- `linear type` for ADTs: exactly one consumption, error on leak.
+- Prohibition of returning references and moving out from under a reference.
+- 89 tests; examples `borrow.kn`, `linear.kn`.
 
-### M3b — Branch merge + &mut + linear records (готово)
+### M3b — Branch merge + &mut + linear records (done)
 
-- Мерж move-состояния по `if`/`match`; консервативная проверка циклов.
-- Запись через `&mut`: `*r := value`; runtime-ссылки на общие ячейки.
-- Linear-записи/алиасы через аннотацию `let x: Ticket = ...`.
-- 97 тестов; примеры `borrow_mut.kn`, `linear_record.kn`.
+- Move-state merge across `if`/`match`; conservative loop checking.
+- Write through `&mut`: `*r := value`; runtime references to shared cells.
+- Linear records/aliases via the annotation `let x: Ticket = ...`.
+- 97 tests; examples `borrow_mut.kn`, `linear_record.kn`.
 
-### M3c — Return refs + elided lifetimes (готово)
+### M3c — Return refs + elided lifetimes (done)
 
-- Возврат ссылки разрешён только напрямую из ref-параметра.
-- Возврат ссылки на локальное значение запрещён.
-- Лексические заимствования удерживают источник до конца блока.
-- 99 тестов; пример `return_ref.kn`.
+- Returning a reference is allowed only directly from a ref parameter.
+- Returning a reference to a local value is forbidden.
+- Lexical borrows keep the source alive until the end of the block.
+- 99 tests; example `return_ref.kn`.
 
-### M3d — Explicit lifetimes + NLL-lite + File API (готово)
+### M3d — Explicit lifetimes + NLL-lite + File API (done)
 
-- Явные `'a` в сигнатурах; проверка соответствия lifetime возврата
-  и ref-параметра.
-- NLL-lite: временные заимствования заканчиваются после statement,
-  сохранённые — живут до конца блока.
+- Explicit `'a` in signatures; checking that the return lifetime matches
+  the ref parameter.
+- NLL-lite: temporary borrows end after the statement,
+  stored ones live until the end of the block.
 - Linear `File`: `open(path)`, `read(&file)`, `close(file)`.
-- 109 тестов; примеры `return_ref.kn`, `file_api.kn`.
+- 109 tests; examples `return_ref.kn`, `file_api.kn`.
 
-### M3e — NLL для сохранённых ссылок + File write (готово)
+### M3e — NLL for stored references + File write (done)
 
-- NLL release после последнего использования сохранённой прямой ссылки;
-  временные заимствования освобождаются после statement.
-- `create(path)`, `write(&mut File, Str)`, `close(File)` с записью на диск.
-- 114 тестов; примеры `nll.kn`, `file_write.kn`.
-- Ограничения: циклы/лямбды/копии ссылок консервативны; borrow splitting нет.
+- NLL release after the last use of a stored direct reference;
+  temporary borrows are released after the statement.
+- `create(path)`, `write(&mut File, Str)`, `close(File)` with writing to disk.
+- 114 tests; examples `nll.kn`, `file_write.kn`.
+- Limitations: loops/lambdas/reference copies are conservative; no borrow splitting.
 
-### M3f — Field splitting + streaming (готово)
+### M3f — Field splitting + streaming (done)
 
-- Borrow splitting по полям верхнего уровня: независимые `&mut` на `r.x`/`r.y`.
-- NLL-release для сохранённых полевых ссылок.
-- File streaming: `read_line`, `read_bytes`, `seek`; запись append.
-- 119 тестов; примеры `borrow_split.kn`, `file_stream.kn`.
-- Ограничения: вложенные поля/списки/кортежи не splitting; NLL в циклах/лямбдах консервативен.
+- Borrow splitting over top-level fields: independent `&mut` on `r.x`/`r.y`.
+- NLL release for stored field references.
+- File streaming: `read_line`, `read_bytes`, `seek`; append writing.
+- 119 tests; examples `borrow_split.kn`, `file_stream.kn`.
+- Limitations: nested fields/lists/tuples are not split; NLL in loops/lambdas is conservative.
 
-### M3g — NLL loops/copies/lambdas + nested splitting (готово)
+### M3g — NLL loops/copies/lambdas + nested splitting (done)
 
-- NLL по последнему использованию: циклы, копии ссылок, сохранённые лямбды.
-- Вложенный borrow splitting: `r.a.b`, `r.inner.x`, `xs[0]`, `xs[1]`.
-- Запись в текущую позицию файла.
-- 127 тестов; пример `borrow_nested.kn`.
-- Остаточное: сложный control-flow и утекающие замыкания консервативны;
-  динамические индексы не splitting.
+- NLL by last use: loops, reference copies, stored lambdas.
+- Nested borrow splitting: `r.a.b`, `r.inner.x`, `xs[0]`, `xs[1]`.
+- Write at the current file position.
+- 127 tests; example `borrow_nested.kn`.
+- Remaining: complex control flow and leaking closures are conservative;
+  dynamic indices are not split.
 
-### M3h — Финальная полировка M3 (готово)
+### M3h — Final M3 polish (done)
 
-- Динамические индексы в borrow splitting: литеральный путь `[?]`
-  консервативно конфликтует с любым индексом того же корня.
-- Ссылки на символы строки: `&s[i]` и чтение `*r`; `&mut s[i]` запрещён
-  из-за UTF-8.
-- Linear: проверка утечек на `return`; потребление в
-  `while true { ...; break }`; списки linear-значений.
-- File: `write` перезаписывает с текущей позиции, `append` и `truncate`;
-  проверки границ UTF-8 при перезаписи.
-- 143 теста; примеры `borrow_dynamic.kn`, `linear_loop.kn`, `file_write_modes.kn`.
-- Остаточное: замыкания с linear и произвольный control-flow.
+- Dynamic indices in borrow splitting: the literal path `[?]`
+  conservatively conflicts with any index of the same root.
+- References to string characters: `&s[i]` and reading `*r`; `&mut s[i]` is forbidden
+  because of UTF-8.
+- Linear: leak checking on `return`; consumption in
+  `while true { ...; break }`; lists of linear values.
+- File: `write` overwrites from the current position, `append` and `truncate`;
+  UTF-8 boundary checks on overwrite.
+- 143 tests; examples `borrow_dynamic.kn`, `linear_loop.kn`, `file_write_modes.kn`.
+- Remaining: closures with linear values and arbitrary control flow.
 
-### M4 — Нативный код
+### M4 — Native code
 
-**M4a реализовано:** core IR (`pl-ir`) и lowering для Int/Bool/(),
-функции/рекурсия/`let`/`:=`/`if`/`while`/`break`/`continue`, `println(Str)`
-и `println(Int)`; Cranelift-кодогенерация, собственный ELF-линкер
-(`PC32`/`PLT32`/`ABS32`/`ABS64`), `_start`/`write`/`exit` syscall-заглушки.
-`pl build` даёт статический x86-64 ELF без libc и системного `ld`.
+**M4a implemented:** core IR (`pl-ir`) and lowering for Int/Bool/(),
+functions/recursion/`let`/`:=`/`if`/`while`/`break`/`continue`, `println(Str)`
+and `println(Int)`; Cranelift code generation, own ELF linker
+(`PC32`/`PLT32`/`ABS32`/`ABS64`), `_start`/`write`/`exit` syscall stubs.
+`skn build` produces a static x86-64 ELF without libc and without system `ld`.
 
-- 153 теста; примеры `native_hello.kn`, `native_arith.kn`.
-- Ограничения на момент M4: аллокатор, списки/строки/записи и
-  `match`/`for`; все целые — i64, суффиксы ширины игнорируются.
-  Позже (M9) добавлены list/or-паттерны, пустые списки с типом,
-  проверки переполнения/деления на ноль/сдвигов и диагностика
-  интерполяции.
+- 153 tests; examples `native_hello.kn`, `native_arith.kn`.
+- Limitations at M4: allocator, lists/strings/records, and
+  `match`/`for`; all integers are i64, width suffixes are ignored.
+  Later (M9) list/or patterns, typed empty lists, checks for
+  overflow/division by zero/shifts, and interpolation diagnostics were
+  added.
 
-**M4b.1 реализовано:** `println(Bool)`, раздельные RX/RW `PT_LOAD`.
+**M4b.1 implemented:** `println(Bool)`, separate RX/RW `PT_LOAD`.
 
-**M4b.2a реализовано:** bump-аллокатор в отдельном RW-сегменте (16 MiB),
-`Str` как указатель на `{len, bytes}`, статические строки с заголовком,
-`+`/`len`/`==`/`!=` и печать `Str`-переменных, runtime `write`/`alloc`.
+**M4b.2a implemented:** bump allocator in a separate RW segment (16 MiB),
+`Str` as a pointer to `{len, bytes}`, static strings with a header,
+`+`/`len`/`==`/`!=` and printing of `Str` variables, runtime `write`/`alloc`.
 
-**M4b.2b реализовано:** списки `[Int]`/`[Bool]`/`[Str]` как
-`{len, data}`, литералы, `+`, индексация с runtime-bounds-check,
+**M4b.2b implemented:** lists `[Int]`/`[Bool]`/`[Str]` as
+`{len, data}`, literals, `+`, indexing with runtime bounds check,
 `len`, `for`.
 
-**M4b.2c реализовано:** закрытые записи из скалярных полей как
-heap-блоки с каноническим layout'ом (сортировка по имени), доступ
-к полям, передача/возврат.
+**M4b.2c implemented:** closed records of scalar fields as
+heap blocks with a canonical layout (sorted by name), field
+access, passing/return.
 
-**M4b.2d реализовано:** мономорфные ADT как `{tag, payload}`, конструкторы,
-`match` по вариантам/литералам/Bool/записям, guard'ы.
+**M4b.2d implemented:** monomorphic ADTs as `{tag, payload}`, constructors,
+`match` on variants/literals/Bool/records, guards.
 
-**M4b.2e реализовано:** `main(args: [Str])` через `__pl_entry`/`pl_args_list`,
-`panic` (stderr + exit 101), нативные примеры ADT/string. M4b завершён.
+**M4b.2e implemented:** `main(args: [Str])` via `__pl_entry`/`pl_args_list`,
+`panic` (stderr + exit 101), native ADT/string examples. M4b complete.
 
-**M4c.1 реализовано:** таблица секций (`.text/.data/.bss/.runtime/.heap/
-.shstrtab`), `exit(code)`, native exit-код.
+**M4c.1 implemented:** section table (`.text/.data/.bss/.runtime/.heap/
+.shstrtab`), `exit(code)`, native exit code.
 
-**M4c.2a реализовано:** `pl build --release` → Cranelift `opt_level=speed`.
+**M4c.2a implemented:** `skn build --release` → Cranelift `opt_level=speed`.
 
-**M4c.2b реализовано:** ARM64 ELF (Cranelift AArch64), отдельные
-AArch64 syscall-заглушки (write/exit/alloc/print/str/list/args/panic),
-`pl build --target aarch64`; тест под qemu-aarch64. 164 теста.
+**M4c.2b implemented:** ARM64 ELF (Cranelift AArch64), separate
+AArch64 syscall stubs (write/exit/alloc/print/str/list/args/panic),
+`skn build --target aarch64`; test under qemu-aarch64. 164 tests.
 
-**M4 завершён.** Acceptance выполнен на x86-64 и ARM64: hello,
-арифметика, списки, строки; ELF статический, есть LOAD-сегменты,
-section headers и entry point. DWARF, envp/auxv, TLS и сигналы
-добавлены в M10c/M10f.9; M2e, M5, M6, M7, M8 и M9 закрыты,
-дальше — M10 (DWARF, native async/stdlib, модули, epoll).
+**M4 complete.** Acceptance met on x86-64 and ARM64: hello,
+arithmetic, lists, strings; the ELF is static, has LOAD segments,
+section headers, and an entry point. DWARF, envp/auxv, TLS, and signals
+were added in M10c/M10f.9; M2e, M5, M6, M7, M8, and M9 are closed;
+next is M10 (DWARF, native async/stdlib, modules, epoll).
 
-- Acceptance: нативный hello world, арифметика, списки, строки; `ldd` пуст;
-  `readelf` показывает корректные LOAD-сегменты и entry point.
+- Acceptance: native hello world, arithmetic, lists, strings; `ldd` is empty;
+  `readelf` shows correct LOAD segments and entry point.
 
-### M5 — Логика (готово)
+### M5 — Logic (done)
 
-- AST/парсер: `rel`/`fact`/`table`, `solve`, `and`/`or`/`not`/`!`,
-  `?var`, `is`; термы-атомы/числа/строки/списки/записи.
-- Runtime: унификация + occurs check, DFS, cut, negation-as-failure,
-  арифметика `is`, индекс клауз по первому аргументу.
-- Табилизация: answer tables + наивный fixpoint; `ancestor` и
-  grammar-парсер работают.
-- Типы: параметры отношений, `solve` возвращает `List[Solution]`
-  с полями `?var`; `each` обходит решения.
-- 180 тестов; примеры `logic_ancestor.kn`, `logic_features.kn`,
+- AST/parser: `rel`/`fact`/`table`, `solve`, `and`/`or`/`not`/`!`,
+  `?var`, `is`; term atoms/numbers/strings/lists/records.
+- Runtime: unification + occurs check, DFS, cut, negation-as-failure,
+  `is` arithmetic, clause index by first argument.
+- Tabling: answer tables + naive fixpoint; `ancestor` and
+  the grammar parser work.
+- Types: relation parameters, `solve` returns `List[Solution]`
+  with `?var` fields; `each` iterates over solutions.
+- 180 tests; examples `logic_ancestor.kn`, `logic_features.kn`,
   `logic_grammar.kn`.
-- Acceptance: `ancestor`, грамматика парсера и Datalog-разбор выполнены.
-- Полировка: SCC-level SLG suspension/restraint, `query` sugar, modules.
+- Acceptance: `ancestor`, the parser grammar, and Datalog analysis are done.
+- Polish: SCC-level SLG suspension/restraint, `query` sugar, modules.
 
-### M6 — Async + multicore (готово в интерпретаторе)
+### M6 — Async + multicore (done in the interpreter)
 
-- **M6a реализовано:** `Task`, `spawn`, `await`, `async fn`, пул
-  воркеров, `sleep(ms)`, `skn run --threads N`, линейный `Task`,
-  Send-проверки.
-- **M6b реализовано:** `Chan[T]` (`chan`/`send`/`recv`),
+- **M6a implemented:** `Task`, `spawn`, `await`, `async fn`, worker
+  pool, `sleep(ms)`, `skn run --threads N`, linear `Task`,
+  Send checks.
+- **M6b implemented:** `Chan[T]` (`chan`/`send`/`recv`),
   `Mutex`/`RwLock`/`Shared` (`mutex_get`/`mutex_set`/`mutex_update`,
   `rw_read`/`rw_write`, `shared_get`).
-- **M6-polish реализовано:** work-stealing (per-worker deque + steal),
+- **M6-polish implemented:** work-stealing (per-worker deque + steal),
   TCP echo API (`tcp_listen`/`tcp_accept`/`tcp_read`/`tcp_read_line`/
   `tcp_write`/`tcp_close`/`tcp_local_addr`).
-- Параллельные CPU-задачи реально выполняются воркерами; echo-сервер
-  проверен Rust-тестом с реальным TCP-клиентом.
-- Остаточное: stackless-корутины с миграцией внутри await, epoll/
-  nonblocking, отмена задач, blocking pool, native async/Task.
-- 189 тестов; примеры `async_tasks.kn`, `async_parallel.kn`,
+- Parallel CPU tasks are actually executed by workers; the echo server
+  is verified by a Rust test with a real TCP client.
+- Remaining: stackless coroutines with migration inside await, epoll/
+  nonblocking, task cancellation, blocking pool, native async/Task.
+- 189 tests; examples `async_tasks.kn`, `async_parallel.kn`,
   `async_channel.kn`, `shared_state.kn`, `network/echo_server.kn`.
 
-### M7 — Stdlib и демо (готово в интерпретаторе)
+### M7 — Stdlib and demos (done in the interpreter)
 
 - **fs:** `read_file`/`write_file`/`read_file_bytes`/`write_file_bytes`/
   `file_exists`.
@@ -1117,96 +1117,96 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
   `bytes_patch`/`bytes_to_str`/`str_bytes`, `read_u32_le`/`write_u32_le`/
   `read_u64_le`/`write_u64_le`.
 - **elf:** `elf_is_valid`/`elf_section_exists`/`elf_section_offset`/
-  `elf_section_size`/`elf_section_addr` для ELF64 little-endian.
+  `elf_section_size`/`elf_section_addr` for ELF64 little-endian.
 - **text:** `chars`/`trim`/`split`/`split_whitespace`/`starts_with`/
   `ends_with`/`replace`/`slice`/`parse_int`/`parse_float`.
 - **fmt:** `fmt_hex`/`fmt_bin`/`fmt_fixed`.
-- Демо: `examples/calculator.kn` (рекурсивный спуск по `[Char]`) и
-  `examples/elf_patch.kn` (bounds-checked патч копии секции).
-- Type checker: аффинный `Bytes`, read-only параметры `&Str`/`&Bytes`,
-  временные ссылки на литералы и результаты вызовов.
-- 197 тестов; документированные ограничения — только интерпретатор,
-  нет in-place/mmap, ELF64 little-endian и таблица секций.
-- Acceptance: безопасный патч файла, калькулятор, тесты, документация.
+- Demos: `examples/calculator.kn` (recursive descent over `[Char]`) and
+  `examples/elf_patch.kn` (bounds-checked patch of a section copy).
+- Type checker: affine `Bytes`, read-only `&Str`/`&Bytes` parameters,
+  temporary references to literals and call results.
+- 197 tests; documented limitations — interpreter only,
+  no in-place/mmap, ELF64 little-endian and section table.
+- Acceptance: safe file patching, calculator, tests, documentation.
 
-### M8 — Release polish (готово)
+### M8 — Release polish (done)
 
-- **ELF-символы:** `.symtab`/`.strtab` с именами функций; `nm` и
-  `readelf -s` видят `main`, `__pl_entry` и data-объекты.
-- **Backtrace интерпретатора:** `RuntimeError` несёт call stack
-  `TraceFrame { function, span }`; CLI печатает `call stack:` с
-  файлом/строкой/колонкой.
-- **Диагностики:** подсветка всего span (а не одного символа),
-  корректный gutter и табы; подсказки ближайших имён и типов
-  (`pritnln` -> `println`, `Innt` -> `Int`); стабильные коды
-  `PL0001/PL0002/PL0100/PL0101/PL0103/PL0200/PL0300/PL0301`.
-  `pl check`/`pl build`/`skn run --check` собирают несколько
-  независимых ошибок: parser восстанавливается на следующем
-  объявлении, type checker — на следующей функции.
-- **CLI:** `pl --version` / `pl version`, `docs/release.md`.
-- ARM64 и `--release` (Cranelift opt_level=speed) закрыты в M4.
-- 202 теста на момент M8; acceptance: release checklist, символы,
-  backtrace интерпретатора и диагностики проверены тестами.
-- На момент M8 оставалось: DWARF/line tables, native backtrace,
-  native async/stdlib, модульная видимость, epoll.
+- **ELF symbols:** `.symtab`/`.strtab` with function names; `nm` and
+  `readelf -s` see `main`, `__pl_entry`, and data objects.
+- **Interpreter backtrace:** `RuntimeError` carries a call stack
+  `TraceFrame { function, span }`; the CLI prints `call stack:` with
+  file/line/column.
+- **Diagnostics:** highlighting of the whole span (not a single character),
+  correct gutter and tabs; hints for nearest names and types
+  (`pritnln` -> `println`, `Innt` -> `Int`); stable codes
+  `SKN0001/SKN0002/SKN0100/SKN0101/SKN0103/SKN0200/SKN0300/SKN0301`.
+  `skn check`/`skn build`/`skn run --check` collect several
+  independent errors: the parser recovers at the next
+  declaration, the type checker at the next function.
+- **CLI:** `skn --version` / `skn version`, `docs/release.md`.
+- ARM64 and `--release` (Cranelift opt_level=speed) are closed in M4.
+- 202 tests at M8; acceptance: release checklist, symbols,
+  interpreter backtrace, and diagnostics verified by tests.
+- Remaining at M8: DWARF/line tables, native backtrace,
+  native async/stdlib, module visibility, epoll.
 
-### M9 — Native debug (готово)
+### M9 — Native debug (done)
 
-- **Shadow stack:** runtime-глобалы `TRACE_DEPTH`/`TRACE_STACK` на 4096
-  кадров; `pl_trace_enter(Str*)`/`pl_trace_leave()` на x86-64 и ARM64.
-- **Инструментация:** codegen вставляет enter в пролог каждой PL-функции
-  и leave перед `return`; panic-заглушка печатает имена из shadow stack.
-- **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
-  `inner (file.kn:1:1)`, поэтому native panic показывает файл/строку.
-- `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.54 — 313.
-- Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
-  модульная видимость, epoll/nonblocking и отмена задач.
+- **Shadow stack:** runtime globals `TRACE_DEPTH`/`TRACE_STACK` for 4096
+  frames; `pl_trace_enter(Str*)`/`pl_trace_leave()` on x86-64 and ARM64.
+- **Instrumentation:** codegen inserts enter into the prologue of every Skein function
+  and leave before `return`; the panic stub prints names from the shadow stack.
+- **Source names:** `skn build` passes `trace_names` of the form
+  `inner (file.kn:1:1)` to codegen, so a native panic shows file/line.
+- `nm`/`readelf -s` still see function symbols.
+- 206 tests at M9; after the audit — 217, after M10a–f.54 — 313.
+- Remaining at M9: DWARF line tables, native async/stdlib/logic,
+  module visibility, epoll/nonblocking, and task cancellation.
 
-### M10 — Modules, async I/O и DWARF
+### M10 — Modules, async I/O, and DWARF
 
-**M10a (готово): модульная видимость функций, типов, типажей и вариантов.**
-- `mod`/`use`/`pub` для функций, типов, типажей и вариантов: private доступны внутри модуля,
-  `pub` — по qualified-пути, `use name`/`use *` дают alias/импорт.
-- `skn run` по умолчанию делает type check, `--no-check` отключает.
+**M10a (done): module visibility of functions, types, traits, and variants.**
+- `mod`/`use`/`pub` for functions, types, traits, and variants: private items are accessible inside the module,
+  `pub` — via a qualified path, `use name`/`use *` give an alias/import.
+- `skn run` does a type check by default, `--no-check` disables it.
 
-**M10b (готово): отмена и nonblocking TCP.**
-- `cancel(task)` ставит cooperative-флаг и join'ит задачу; проверки
-  в блоках, циклах и `sleep`.
+**M10b (done): cancellation and nonblocking TCP.**
+- `cancel(task)` sets a cooperative flag and joins the task; checks
+  in blocks, loops, and `sleep`.
 - `tcp_listener_nonblocking`/`tcp_stream_nonblocking`,
   `tcp_accept_opt`/`tcp_read_opt`; `WouldBlock` -> `None`.
 
-**M10c (готово): DWARF v4 line info.**
+**M10c (done): DWARF v4 line info.**
 - `gimli` + `DebugFunction`; `.debug_info/.debug_abbrev/.debug_line/
-  .debug_line_str/.debug_str`; `addr2line`/`readelf` работают.
-- Размечаются начала функций, не каждая инструкция.
+  .debug_line_str/.debug_str`; `addr2line`/`readelf` work.
+- Only function starts are marked, not every instruction.
 
-**M10e (готово): native Char и Str-интерполяция.**
-- `Type::Char`/`ElemType::Char`, Char в match/list, UTF-8 `println`.
-- Str/Int/Bool/Char/Float/Bytes-интерполяция `{name}`/`{{`/`}}`; Int-format specs (`x`/`X`/`b`/`o`).
+**M10e (done): native Char and Str interpolation.**
+- `Type::Char`/`ElemType::Char`, Char in match/list, UTF-8 `println`.
+- Str/Int/Bool/Char/Float/Bytes interpolation `{name}`/`{{`/`}}`; Int format specs (`x`/`X`/`b`/`o`).
 
-**M10f (готово):**
-- native lowering logic/ELF; async снижен последовательно (f.11);
-- epoll reactor с eventfd сделан (f.13); blocking pool сделан (f.20);
-  native TCP получил общий epoll reactor/eventfd (f.36, f.45);
-- envp/auxv/TLS/сигналы сделаны (f.9);
-- suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
+**M10f (done):**
+- native lowering of logic/ELF; async lowered sequentially (f.11);
+- epoll reactor with eventfd done (f.13); blocking pool done (f.20);
+  native TCP got a shared epoll reactor/eventfd (f.36, f.45);
+- envp/auxv/TLS/signals done (f.9);
+- suspension of non-ground subgoals (delta-fixpoint already exists, f.14);
 - blocking pool.
-- 313 тестов после M10a–f.54 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd, SLG answer restraint/suspension, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, multi-error statements, non-capturing native lambdas, release man/GPG, clone/borrow builtins, base64/hexdump examples, stdin bytes, Termux host-default target, Skein/skn naming and .kn sources).
+- 313 tests after M10a–f.54 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd, SLG answer restraint/suspension, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, multi-error statements, non-capturing native lambdas, release man/GPG, clone/borrow builtins, base64/hexdump examples, stdin bytes, Termux host-default target, Skein/skn naming and .kn sources).
 
 ---
 
-## 11. Примеры
+## 11. Examples
 
 ### 11.1 Hello
 
 ```text
 fn main() {
-  println("hello, pl")
+  println("hello, skein")
 }
 ```
 
-### 11.2 CLI: CRC файла
+### 11.2 CLI: file CRC
 
 ```text
 fn main(args: [Str]) -> Result[(), Error] {
@@ -1223,7 +1223,7 @@ fn main(args: [Str]) -> Result[(), Error] {
 }
 ```
 
-### 11.3 Парсер выражений
+### 11.3 Expression parser
 
 ```text
 type Token = Num(Int) | Plus | Minus | Eof
@@ -1246,7 +1246,7 @@ fn parse_term(lhs: Int, tokens: &[Token]) -> Result[Expr, ParseError] {
 }
 ```
 
-### 11.4 Логика: предки
+### 11.4 Logic: ancestors
 
 ```text
 rel parent(Str, Str)
@@ -1267,7 +1267,7 @@ fn main() {
 }
 ```
 
-### 11.5 Патчинг ELF
+### 11.5 ELF patching
 
 ```text
 fn patch_section(
@@ -1289,8 +1289,8 @@ fn patch_section(
 }
 ```
 
-Патчится копия файла: исходный ELF не меняется, границы секции
-проверяются до записи. Program headers и релокации пока не трогаются.
+A copy of the file is patched: the original ELF is not changed, section bounds
+are checked before writing. Program headers and relocations are not touched yet.
 
 ### 11.6 Async
 
@@ -1306,113 +1306,113 @@ fn main() {
 
 ---
 
-## 12. Решения и открытые вопросы
+## 12. Decisions and open questions
 
-### Решено
+### Decided
 
-- **Имя** — PL/`pl` временно; переименуем один раз позже.
-- **ADT + match** — базовая основа языка.
-- **Типажи** — встроенные (`Eq`, `Ord`, `Show`, `Add`, ...) и
-  пользовательские `trait`/`impl` с одним параметром и concrete impl'ами.
-- **Числа** — фиксированные ширины `i8..i64`/`u8..u64`/`f64`, суффиксы
-  (`42u8`, `1.5f64`), по умолчанию `i64`/`f64`.
-- **Строки** — UTF-8, байтовый индекс, итерация по `Char`; графемы позже.
-- **Логика** — A+ гибрид, cut и табилизация входят в v1.
-- **Пакеты** — локальные path-зависимости; registry позже.
-- **Паника** — abort без размотки.
-- **Async** — stackless (state machine), запрет заимствований через `await`.
-- **Multicore** — work-stealing executor сразу в v1; N воркеров авто по CPU
-  или `--threads N`.
-- **Send/Sync** — явные маркерные атрибуты `@send`/`@sync`, компилятор
-  проверяет поля; авто-вывода нет, сигнатуры используют `T: Send`/`T: Sync`.
-- **Общее состояние** — `Mutex`, `RwLock`, `Chan`, `Shared`; сырые атомики
-  только внутри stdlib.
-- **Блокирующие syscalls** в async-задачах запрещены.
-- **Линейность** — аффинные по умолчанию + `linear` opt-in.
-- **Записи** — структурные.
-- **Линковка** — собственный минимальный ELF-линкер, без системного `ld`.
+- **Name** — the language is Skein and the CLI is `skn`.
+- **ADT + match** — the basic foundation of the language.
+- **Traits** — built-in (`Eq`, `Ord`, `Show`, `Add`, ...) and
+  user-defined `trait`/`impl` with one parameter and concrete impls.
+- **Numbers** — fixed widths `i8..i64`/`u8..u64`/`f64`, suffixes
+  (`42u8`, `1.5f64`), default `i64`/`f64`.
+- **Strings** — UTF-8, byte index, iteration over `Char`; graphemes later.
+- **Logic** — A+ hybrid, cut and tabling are in v1.
+- **Packages** — local path dependencies; registry later.
+- **Panic** — abort without unwinding.
+- **Async** — stackless (state machine), borrows across `await` forbidden.
+- **Multicore** — work-stealing executor in v1 from the start; N workers auto by CPU
+  or `--threads N`.
+- **Send/Sync** — explicit marker attributes `@send`/`@sync`, the compiler
+  checks fields; no auto-inference, signatures use `T: Send`/`T: Sync`.
+- **Shared state** — `Mutex`, `RwLock`, `Chan`, `Shared`; raw atomics
+  only inside stdlib.
+- **Blocking syscalls** in async tasks are forbidden.
+- **Linearity** — affine by default + `linear` opt-in.
+- **Records** — structural.
+- **Linking** — own minimal ELF linker, without system `ld`.
 
-### Осталось
+### Remaining
 
-1. **`@send`/`@sync` для обобщённых типов.** Как выражать условные
-   реализации: `@send type Box[T]` требует `T: Send`? Нужны ли
-   отрицательные пометки (`@not_send`) для типов с указателями/потоками.
-2. **Формат `pl.toml`** и path-зависимостей.
+1. **`@send`/`@sync` for generic types.** How to express conditional
+   implementations: does `@send type Box[T]` require `T: Send`? Are
+   negative markers (`@not_send`) needed for types with pointers/streams.
+2. **Format of `skein.skn`** and path dependencies.
 3. **`Chan`:** bounded/unbounded, backpressure, `select`.
-4. **Отмена задач** — v1 или v2.
-5. **Big numbers и графемы** — осознанно позже.
-6. **Паника в потоках** — `exit_group` сразу или сначала dump всех стеков.
+4. **Task cancellation** — v1 or v2.
+5. **Big numbers and graphemes** — deliberately later.
+6. **Panic in threads** — `exit_group` immediately or dump all stacks first.
 
 ---
 
-## 13. Что дальше
+## 13. What's next
 
-- [x] **M1:** tree-walking интерпретатор, `hello.kn` и `pipeline.kn`.
-- [x] **M1.5:** `for`/`while`, ADT-конструкторы, `Result`/`Option` + `?`.
-- [x] **M2a:** numeric suffixes, HM-вывод, ADT/записи/алиасы, `pl check`.
-- [x] **M2b:** generic-функции, встроенные trait-границы, солвер границ.
-- [x] **M2c:** открытые записи с row-переменными, исчерпывающность `match`.
-- [x] **M2d:** пользовательские `trait`/`impl`, trait-границы, диспетчеризация.
-- [x] **M2e:** row-полиморфные стек-эффекты, generic `impl`, default-методы,
-  перегрузка sum/abs/int/float.
-- [x] **M2e-polish:** видимость `mod`/`use` (M10d); namespaces — qualified-имена без runtime-объектов.
-- [x] **M3a:** move, `&`/`&mut`/`*`, linear ADT, базовый borrow checker.
-- [x] **M3b:** мерж веток, запись через `&mut`, linear-записи.
-- [x] **M3c:** возврат ссылок из ref-параметров, elided lifetimes.
-- [x] **M3d:** явные `'a`, NLL-lite, linear File API.
-- [x] **M3e:** NLL для сохранённых ссылок, File write/close.
-- [x] **M3f:** borrow splitting по полям, NLL полевых ссылок, file streaming.
-- [x] **M3g:** NLL в циклах/копиях/лямбдах, вложенный splitting, write в позицию.
-- [x] **M3h:** динамические индексы/строки, linear-циклы и `return`, append/truncate.
-- [x] **M4a:** core IR, Cranelift, syscall-рантайм, ELF-линкер, hello/arith.
-- [x] **M4b.1:** `println(Bool)`, раздельные RX/RW-сегменты.
-- [x] **M4b.2a:** bump-аллокатор, `Str`, concat/len/eq, dynamic println.
-- [x] **M4b.2b:** списки `[Int]`/`[Bool]`/`[Str]`, индексация, `len`, `for`.
-- [x] **M4b.2c:** закрытые записи, layout полей, доступ/передача/возврат.
-- [x] **M4b.2d:** мономорфные ADT, конструкторы, `match`, guards.
-- [x] **M4b.2e:** аргументы `main`, `panic`, нативные ADT/string примеры.
-- [x] **M4c.1:** section headers, `exit(code)`, native exit-код.
-- [x] **M4c.2a:** `pl build --release`, Cranelift opt_level=speed.
-- [x] **M4c.2b:** ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
-- [x] **M4:** acceptance достигнут на x86-64 и ARM64.
-- [x] **M4-polish/DWARF:** line info для native (M10c).
-- [x] **M10f.9:** envp/auxv, TLS, сигналы.
-- [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
-- [x] **M5-polish:** негрунтовые answer tables, `query` sugar, modules; answer subsumption/restraint и SCC-level suspension.
-- [x] **M6a:** spawn/await, async fn, пул воркеров, --threads N, sleep.
-- [x] **M6b:** Chan/Mutex/RwLock/Shared между задачами.
-- [x] **M6-polish:** work-stealing, TCP echo-сервер.
-- [x] **M6-runtime-polish:** nonblocking TCP и отмена задач (M10b).
-- [x] **M6-runtime-polish:** epoll-реактор, native async, blocking pool, native TCP epoll-wait.
-- [x] **M7:** fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
-- [x] **M8:** release-polish — symtab, backtrace, диагностики, `pl --version`.
-- [x] **M9:** native backtrace через shadow stack, source-имена кадров.
-- [x] **M10a:** модульная видимость функций, типов, типажей и вариантов (`mod`/`use`/`pub`).
-- [x] **M10b:** отмена задач и nonblocking TCP.
-- [x] **M10c:** DWARF v4 line info для native.
-- [x] **M10d:** полная видимость модулей: функции, типы, варианты, типажи.
-- [x] **M10e:** native Char/UTF-8 и Str-интерполяция.
-- [x] **M10f.1:** native Int-интерполяция.
-- [x] **M10f.2:** native Bool/Char-интерполяция.
-- [x] **M10f.3:** native nested ADT/records и списки ADT.
-- [x] **M10f.4:** native Float, Float-контейнеры и Float-интерполяция.
-- [x] **M10f.5:** native Int-format specs (`x`/`X`/`b`/`o`, zero-padding).
-- [x] **M10f.6:** native Bytes, печать/интерполяция и контейнеры.
+- [x] **M1:** tree-walking interpreter, `hello.kn` and `pipeline.kn`.
+- [x] **M1.5:** `for`/`while`, ADT constructors, `Result`/`Option` + `?`.
+- [x] **M2a:** numeric suffixes, HM inference, ADTs/records/aliases, `skn check`.
+- [x] **M2b:** generic functions, built-in trait bounds, bound solver.
+- [x] **M2c:** open records with row variables, `match` exhaustiveness.
+- [x] **M2d:** user-defined `trait`/`impl`, trait bounds, dispatch.
+- [x] **M2e:** row-polymorphic stack effects, generic `impl`, default methods,
+  overloading of sum/abs/int/float.
+- [x] **M2e-polish:** `mod`/`use` visibility (M10d); namespaces — qualified names without runtime objects.
+- [x] **M3a:** move, `&`/`&mut`/`*`, linear ADT, basic borrow checker.
+- [x] **M3b:** branch merge, write through `&mut`, linear records.
+- [x] **M3c:** returning references from ref parameters, elided lifetimes.
+- [x] **M3d:** explicit `'a`, NLL-lite, linear File API.
+- [x] **M3e:** NLL for stored references, File write/close.
+- [x] **M3f:** borrow splitting over fields, NLL of field references, file streaming.
+- [x] **M3g:** NLL in loops/copies/lambdas, nested splitting, write at position.
+- [x] **M3h:** dynamic indices/strings, linear loops and `return`, append/truncate.
+- [x] **M4a:** core IR, Cranelift, syscall runtime, ELF linker, hello/arith.
+- [x] **M4b.1:** `println(Bool)`, separate RX/RW segments.
+- [x] **M4b.2a:** bump allocator, `Str`, concat/len/eq, dynamic println.
+- [x] **M4b.2b:** lists `[Int]`/`[Bool]`/`[Str]`, indexing, `len`, `for`.
+- [x] **M4b.2c:** closed records, field layout, access/passing/return.
+- [x] **M4b.2d:** monomorphic ADTs, constructors, `match`, guards.
+- [x] **M4b.2e:** `main` arguments, `panic`, native ADT/string examples.
+- [x] **M4c.1:** section headers, `exit(code)`, native exit code.
+- [x] **M4c.2a:** `skn build --release`, Cranelift opt_level=speed.
+- [x] **M4c.2b:** ARM64 ELF, AArch64 runtime stubs, qemu test.
+- [x] **M4:** acceptance met on x86-64 and ARM64.
+- [x] **M4-polish/DWARF:** line info for native (M10c).
+- [x] **M10f.9:** envp/auxv, TLS, signals.
+- [x] **M5:** logic with cut, typed solutions, indexing, and tabling.
+- [x] **M5-polish:** non-ground answer tables, `query` sugar, modules; answer subsumption/restraint and SCC-level suspension.
+- [x] **M6a:** spawn/await, async fn, worker pool, --threads N, sleep.
+- [x] **M6b:** Chan/Mutex/RwLock/Shared between tasks.
+- [x] **M6-polish:** work-stealing, TCP echo server.
+- [x] **M6-runtime-polish:** nonblocking TCP and task cancellation (M10b).
+- [x] **M6-runtime-polish:** epoll reactor, native async, blocking pool, native TCP epoll wait.
+- [x] **M7:** fs/bytes/ELF/text/fmt stdlib, calculator, and safe ELF patcher.
+- [x] **M8:** release polish — symtab, backtrace, diagnostics, `skn --version`.
+- [x] **M9:** native backtrace via shadow stack, source names of frames.
+- [x] **M10a:** module visibility of functions, types, traits, and variants (`mod`/`use`/`pub`).
+- [x] **M10b:** task cancellation and nonblocking TCP.
+- [x] **M10c:** DWARF v4 line info for native.
+- [x] **M10d:** full module visibility: functions, types, variants, traits.
+- [x] **M10e:** native Char/UTF-8 and Str interpolation.
+- [x] **M10f.1:** native Int interpolation.
+- [x] **M10f.2:** native Bool/Char interpolation.
+- [x] **M10f.3:** native nested ADT/records and lists of ADTs.
+- [x] **M10f.4:** native Float, Float containers, and Float interpolation.
+- [x] **M10f.5:** native Int format specs (`x`/`X`/`b`/`o`, zero padding).
+- [x] **M10f.6:** native Bytes, printing/interpolation, and containers.
 - [x] **M10f.7:** native fs (`read_file*`/`write_file*`/`file_exists`).
-- [x] **M10f.8:** epoll-wait и отмена blocking TCP.
-- [x] **M10f.9:** envp/auxv, статический TLS и фатальные сигналы.
-- [x] **M10f.10:** стратификация таблиц и отложенная негация.
-- [x] **M10f.11:** native последовательный async, sleep/cancel, assert/fmt.
+- [x] **M10f.8:** epoll wait and blocking TCP cancellation.
+- [x] **M10f.9:** envp/auxv, static TLS, and fatal signals.
+- [x] **M10f.10:** table stratification and delayed negation.
+- [x] **M10f.11:** native sequential async, sleep/cancel, assert/fmt.
 - [x] **M10f.12:** native text builtins.
-- [x] **M10f.13:** постоянный epoll reactor с eventfd.
-- [x] **M10f.14:** SLG-подобная дельта-таблицация со стратификацией.
-- [x] **M10f.15:** native endian-операции и ELF magic.
-- [x] **M10f.16:** native ELF-секции (`elf_section_*`).
+- [x] **M10f.13:** persistent epoll reactor with eventfd.
+- [x] **M10f.14:** SLG-like delta tabling with stratification.
+- [x] **M10f.15:** native endian operations and ELF magic.
+- [x] **M10f.16:** native ELF sections (`elf_section_*`).
 - [x] **M10f.17:** native text remainder.
 - [x] **M10f.18:** native logic (`solve` → `[record]`).
-- [x] **M10f.19:** параллельный native async (fork+pipe).
-- [x] **M10f.20:** blocking pool и отмена fs.
-- [x] **M10f.21:** SLG-подобные suspension/resume тесты.
+- [x] **M10f.19:** parallel native async (fork+pipe).
+- [x] **M10f.20:** blocking pool and fs cancellation.
+- [x] **M10f.21:** SLG-like suspension/resume tests.
 - [x] **M10f.22:** non-ground not, structured spawn fallback, Unicode text.
 - [x] **M10f.23:** native stdlib, pipelines/lambdas, Option/Result/?, tuples.
 - [x] **M10f.24:** native file handles.
@@ -1444,10 +1444,10 @@ fn main() {
 - [x] **M10f.50:** `clone` builtin, borrowing builtins/comparisons, owned-return/bytes-view native fixes and base64 example.
 - [x] **M10f.51:** hexdump example with offsets, hex groups, ASCII column and padding.
 - [x] **M10f.52:** `read_stdin_bytes` builtin and file/stdin hexdump without hardcoded demo data.
-- [x] **M10f.53:** host-architecture default for `pl build` and Termux/ARM64 docs.
+- [x] **M10f.53:** host-architecture default for `skn build` and Termux/ARM64 docs.
 - [x] **M10f.54:** Skein naming, `skn` CLI, `.kn` source extension and renamed examples.
-- [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
-- [x] **Грамматика:** `docs/grammar.md`, golden AST и разбор всех `examples/*.kn`.
-- [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
-  work-stealing и реактор — спецификация и реализация M6.
-- [x] **Линкер:** `docs/linker.md` — object-файлы Cranelift, таблицы символов, релокации и layout сегментов.
+- [x] **M10f complete**; structured fork-spawn uses a global shared mmap arena; remaining limitations — chunk deallocation and Unicode case in text.
+- [x] **Grammar:** `docs/grammar.md`, golden AST, and parsing of all `examples/*.kn`.
+- [x] **Multicore design:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
+  work-stealing and the reactor — specification and M6 implementation.
+- [x] **Linker:** `docs/linker.md` — Cranelift object files, symbol tables, relocations, and segment layout.

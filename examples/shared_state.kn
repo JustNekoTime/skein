@@ -1,4 +1,4 @@
-# M6-polish: Mutex, RwLock и Shared между задачами.
+# M6-polish: Mutex, RwLock and Shared across tasks.
 fn main() {
   let counter: Mutex[Int] = mutex(0)
   let a = spawn {

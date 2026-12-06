@@ -1,5 +1,5 @@
-# Hexdump на PL: offset, 16 байт в hex, ASCII-колонка.
-# С аргументом дампит файл, без аргументов читает stdin (read_stdin_bytes).
+# Hexdump in Skein: offset, 16 bytes in hex, ASCII column.
+# With an argument dumps a file; without arguments reads stdin (read_stdin_bytes).
 
 fn hex_byte(value: Int) -> Str {
   "{value:02x}"

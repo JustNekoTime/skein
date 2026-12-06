@@ -1,4 +1,4 @@
-# Первый нативный бинарник: Cranelift + собственный ELF, без libc.
+# The first native binary: Cranelift + a custom ELF, no libc.
 fn main() {
-  println("hello, native pl")
+  println("hello, native skein")
 }

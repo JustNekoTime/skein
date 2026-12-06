@@ -1,5 +1,5 @@
 #!/bin/sh
-# Пересобрать stubs_aarch64.bin после правки stubs_aarch64.s.
+# Rebuild stubs_aarch64.bin after editing stubs_aarch64.s.
 set -eu
 cd "$(dirname "$0")"
 clang -target aarch64-linux-gnu -c stubs_aarch64.s -o stubs_aarch64.o

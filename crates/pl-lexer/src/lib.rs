@@ -1,11 +1,11 @@
-//! Лексер PL: токены, spans и диагностические ошибки.
+//! Skein lexer: tokens, spans, and diagnostic errors.
 //!
-//! Лексер не знает о грамматике. Его задача — выдать поток токенов
-//! с байтовыми диапазонами, включая значимые переводы строк.
+//! The lexer knows nothing about the grammar. Its job is to produce a stream
+//! of tokens with byte ranges, including significant newlines.
 
 use std::fmt;
 
-/// Байтовый диапазон в исходнике: `[start, end)`.
+/// Byte range in the source: `[start, end)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
     pub start: usize,
@@ -97,7 +97,7 @@ pub enum TokenKind {
     Char(char),
     Bytes(Vec<u8>),
 
-    // Ключевые слова
+    // Keywords
     Fn,
     Let,
     Mut,
@@ -133,7 +133,7 @@ pub enum TokenKind {
     Not,
     Is,
 
-    // Пунктуация
+    // Punctuation
     LParen,
     RParen,
     LBrace,
@@ -179,21 +179,21 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
-    /// Сравнивает только вариант, игнорируя payload.
-    /// Нужно парсеру для проверок пунктуации.
+    /// Compares only the variant, ignoring the payload.
+    /// Used by the parser for punctuation checks.
     pub fn same_variant(&self, other: &TokenKind) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 
     pub fn describe(&self) -> String {
         match self {
-            TokenKind::Ident(_) => "идентификатор".into(),
-            TokenKind::Lifetime(_) => "лайфтайм".into(),
-            TokenKind::Int(_) | TokenKind::IntSuffixed(_, _) => "целое число".into(),
-            TokenKind::Float(_) | TokenKind::FloatSuffixed(_, _) => "вещественное число".into(),
-            TokenKind::Str(_) => "строка".into(),
-            TokenKind::Char(_) => "символ".into(),
-            TokenKind::Bytes(_) => "байтовая строка".into(),
+            TokenKind::Ident(_) => "identifier".into(),
+            TokenKind::Lifetime(_) => "lifetime".into(),
+            TokenKind::Int(_) | TokenKind::IntSuffixed(_, _) => "integer".into(),
+            TokenKind::Float(_) | TokenKind::FloatSuffixed(_, _) => "float".into(),
+            TokenKind::Str(_) => "string".into(),
+            TokenKind::Char(_) => "character".into(),
+            TokenKind::Bytes(_) => "byte string".into(),
 
             TokenKind::Fn => "`fn`".into(),
             TokenKind::Let => "`let`".into(),
@@ -269,8 +269,8 @@ impl TokenKind {
             TokenKind::Ge => "`>=`".into(),
             TokenKind::Shl => "`<<`".into(),
             TokenKind::Shr => "`>>`".into(),
-            TokenKind::Newline => "перевод строки".into(),
-            TokenKind::Eof => "конец файла".into(),
+            TokenKind::Newline => "newline".into(),
+            TokenKind::Eof => "end of file".into(),
         }
     }
 }
@@ -287,7 +287,7 @@ impl LexError {
         Self {
             message: message.into(),
             span,
-            code: "PL0001",
+            code: "SKN0001",
         }
     }
 }
@@ -300,7 +300,7 @@ impl fmt::Display for LexError {
 
 impl std::error::Error for LexError {}
 
-/// Токенизирует исходник.
+/// Tokenizes the source.
 pub fn tokenize(src: &str) -> Result<Vec<Token>, LexError> {
     Lexer::new(src).tokenize()
 }
@@ -427,13 +427,13 @@ impl<'a> Lexer<'a> {
             Some('>') => TokenKind::Gt,
             Some(other) => {
                 return Err(LexError::new(
-                    format!("неизвестный символ `{other}`"),
+                    format!("unknown character `{other}`"),
                     Span::new(start, self.pos),
                 ));
             }
             None => {
                 return Err(LexError::new(
-                    "неожиданный конец файла",
+                    "unexpected end of file",
                     Span::new(start, self.pos),
                 ));
             }
@@ -441,8 +441,8 @@ impl<'a> Lexer<'a> {
         Ok(kind)
     }
 
-    /// Потребляет многосимвольный оператор, если он есть.
-    /// Порядок проверок важен: `..=` раньше `..`, `%{` раньше `%` и т.д.
+    /// Consumes a multi-character operator if present.
+    /// The order of checks matters: `..=` before `..`, `%{` before `%`, etc.
     fn multi_operator(&mut self) -> Option<TokenKind> {
         let (text, kind) = if self.starts_with("..=") {
             ("..=", TokenKind::DotDotEq)
@@ -507,13 +507,13 @@ impl<'a> Lexer<'a> {
             }
             if digits.is_empty() {
                 return Err(LexError::new(
-                    "ожидалась хотя бы одна шестнадцатеричная цифра после `0x`",
+                    "expected at least one hexadecimal digit after `0x`",
                     Span::new(start, self.pos),
                 ));
             }
             let value = i64::from_str_radix(&digits, 16).map_err(|_| {
                 LexError::new(
-                    "шестнадцатеричный литерал не помещается в i64",
+                    "hexadecimal literal does not fit in i64",
                     Span::new(start, self.pos),
                 )
             })?;
@@ -536,13 +536,13 @@ impl<'a> Lexer<'a> {
             }
             if digits.is_empty() {
                 return Err(LexError::new(
-                    "ожидалась хотя бы одна двоичная цифра после `0b`",
+                    "expected at least one binary digit after `0b`",
                     Span::new(start, self.pos),
                 ));
             }
             let value = i64::from_str_radix(&digits, 2).map_err(|_| {
                 LexError::new(
-                    "двоичный литерал не помещается в i64",
+                    "binary literal does not fit in i64",
                     Span::new(start, self.pos),
                 )
             })?;
@@ -563,7 +563,7 @@ impl<'a> Lexer<'a> {
 
         let mut is_float = false;
 
-        // `1.5` — float; `1..2` — integer и диапазон.
+        // `1.5` is a float; `1..2` is an integer and a range.
         if self.peek() == Some('.') && self.peek_next().is_some_and(|c| c.is_ascii_digit()) {
             is_float = true;
             self.bump();
@@ -576,7 +576,7 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        // Экспонента: `1e9`, `1.5e-3`.
+        // Exponent: `1e9`, `1.5e-3`.
         if matches!(self.peek(), Some('e' | 'E')) {
             let exponent_ok = {
                 let mut chars = self.src[self.pos..].chars();
@@ -603,12 +603,9 @@ impl<'a> Lexer<'a> {
         }
 
         if is_float {
-            let value = text.parse::<f64>().map_err(|_| {
-                LexError::new(
-                    "некорректный вещественный литерал",
-                    Span::new(start, self.pos),
-                )
-            })?;
+            let value = text
+                .parse::<f64>()
+                .map_err(|_| LexError::new("invalid float literal", Span::new(start, self.pos)))?;
             let suffix = self.float_suffix();
             Ok(match suffix {
                 Some(suffix) => TokenKind::FloatSuffixed(value, suffix),
@@ -617,7 +614,7 @@ impl<'a> Lexer<'a> {
         } else {
             let value = text.parse::<i64>().map_err(|_| {
                 LexError::new(
-                    "целочисленный литерал не помещается в i64",
+                    "integer literal does not fit in i64",
                     Span::new(start, self.pos),
                 )
             })?;
@@ -709,7 +706,7 @@ impl<'a> Lexer<'a> {
                 Some('"') => return Ok(out),
                 Some('\n') | None => {
                     return Err(LexError::new(
-                        "незавершённый строковый литерал",
+                        "unterminated string literal",
                         Span::new(start, self.pos),
                     ));
                 }
@@ -726,7 +723,7 @@ impl<'a> Lexer<'a> {
                 Some('"') => return Ok(out),
                 Some('\n') | None => {
                     return Err(LexError::new(
-                        "незавершённый байтовый литерал",
+                        "unterminated byte literal",
                         Span::new(start, self.pos),
                     ));
                 }
@@ -744,7 +741,7 @@ impl<'a> Lexer<'a> {
             Some('\\') => self.lex_escape_char(start)?,
             Some('\n') | None => {
                 return Err(LexError::new(
-                    "незавершённый символьный литерал",
+                    "unterminated character literal",
                     Span::new(start, self.pos),
                 ));
             }
@@ -754,7 +751,7 @@ impl<'a> Lexer<'a> {
         match self.bump() {
             Some('\'') => Ok(c),
             _ => Err(LexError::new(
-                "ожидался закрывающий `'`",
+                "expected a closing `'`",
                 Span::new(start, self.pos),
             )),
         }
@@ -765,7 +762,7 @@ impl<'a> Lexer<'a> {
             Some(c) => c,
             None => {
                 return Err(LexError::new(
-                    "незавершённая escape-последовательность",
+                    "unterminated escape sequence",
                     Span::new(start, self.pos),
                 ));
             }
@@ -782,19 +779,19 @@ impl<'a> Lexer<'a> {
             'x' => {
                 let value = self.read_hex_digits(2, start)?;
                 char::from_u32(value).ok_or_else(|| {
-                    LexError::new("некорректный `\\x` escape", Span::new(start, self.pos))
+                    LexError::new("invalid `\\x` escape", Span::new(start, self.pos))
                 })?
             }
             'u' => {
                 self.expect_char('{', start)?;
                 let value = self.read_hex_until('}', start)?;
                 char::from_u32(value).ok_or_else(|| {
-                    LexError::new("некорректный Unicode escape", Span::new(start, self.pos))
+                    LexError::new("invalid Unicode escape", Span::new(start, self.pos))
                 })?
             }
             other => {
                 return Err(LexError::new(
-                    format!("неизвестная escape-последовательность `\\{other}`"),
+                    format!("unknown escape sequence `\\{other}`"),
                     Span::new(start, self.pos),
                 ));
             }
@@ -806,7 +803,7 @@ impl<'a> Lexer<'a> {
             Some(c) => c,
             None => {
                 return Err(LexError::new(
-                    "незавершённая escape-последовательность",
+                    "unterminated escape sequence",
                     Span::new(start, self.pos),
                 ));
             }
@@ -828,14 +825,14 @@ impl<'a> Lexer<'a> {
                 self.expect_char('{', start)?;
                 let value = self.read_hex_until('}', start)?;
                 let ch = char::from_u32(value).ok_or_else(|| {
-                    LexError::new("некорректный Unicode escape", Span::new(start, self.pos))
+                    LexError::new("invalid Unicode escape", Span::new(start, self.pos))
                 })?;
                 let mut buf = [0u8; 4];
                 ch.encode_utf8(&mut buf).as_bytes().to_vec()
             }
             other => {
                 return Err(LexError::new(
-                    format!("неизвестная escape-последовательность `\\{other}`"),
+                    format!("unknown escape sequence `\\{other}`"),
                     Span::new(start, self.pos),
                 ));
             }
@@ -847,10 +844,10 @@ impl<'a> Lexer<'a> {
         for _ in 0..count {
             let c = self
                 .bump()
-                .ok_or_else(|| LexError::new("ожидалась hex-цифра", Span::new(start, self.pos)))?;
+                .ok_or_else(|| LexError::new("expected a hex digit", Span::new(start, self.pos)))?;
             let digit = c.to_digit(16).ok_or_else(|| {
                 LexError::new(
-                    format!("ожидалась hex-цифра, получено `{c}`"),
+                    format!("expected a hex digit, found `{c}`"),
                     Span::new(start, self.pos),
                 )
             })?;
@@ -867,7 +864,7 @@ impl<'a> Lexer<'a> {
                 Some(c) if c == terminator => {
                     if !any {
                         return Err(LexError::new(
-                            "пустой Unicode escape",
+                            "empty Unicode escape",
                             Span::new(start, self.pos),
                         ));
                     }
@@ -876,7 +873,7 @@ impl<'a> Lexer<'a> {
                 Some(c) => {
                     let digit = c.to_digit(16).ok_or_else(|| {
                         LexError::new(
-                            format!("ожидалась hex-цифра, получено `{c}`"),
+                            format!("expected a hex digit, found `{c}`"),
                             Span::new(start, self.pos),
                         )
                     })?;
@@ -885,7 +882,7 @@ impl<'a> Lexer<'a> {
                 }
                 None => {
                     return Err(LexError::new(
-                        "незавершённый Unicode escape",
+                        "unterminated Unicode escape",
                         Span::new(start, self.pos),
                     ));
                 }
@@ -897,7 +894,7 @@ impl<'a> Lexer<'a> {
         match self.bump() {
             Some(c) if c == expected => Ok(()),
             _ => Err(LexError::new(
-                format!("ожидался `{expected}`"),
+                format!("expected `{expected}`"),
                 Span::new(start, self.pos),
             )),
         }
@@ -928,7 +925,7 @@ impl<'a> Lexer<'a> {
         }
 
         Err(LexError::new(
-            "незавершённый блочный комментарий",
+            "unterminated block comment",
             Span::new(start, self.pos),
         ))
     }
@@ -1124,11 +1121,11 @@ mod tests {
     #[test]
     fn strings_and_bytes() {
         assert_eq!(
-            kinds(r#""a\nb" b"\x7fELF" 'ж'"#),
+            kinds(r#""a\nb" b"\x7fELF" 'é'"#),
             vec![
                 TokenKind::Str("a\nb".into()),
                 TokenKind::Bytes(vec![0x7f, b'E', b'L', b'F']),
-                TokenKind::Char('ж'),
+                TokenKind::Char('é'),
                 TokenKind::Eof
             ]
         );
@@ -1171,6 +1168,6 @@ mod tests {
     #[test]
     fn unterminated_string_is_an_error() {
         let error = tokenize("\"oops").unwrap_err();
-        assert!(error.message.contains("незавершённый"));
+        assert!(error.message.contains("unterminated"));
     }
 }

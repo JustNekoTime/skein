@@ -1,111 +1,97 @@
 # Skein
 
-**Skein** (ранее PL) — экспериментальный нативный язык программирования: конкатенативное ядро,
-пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
-и логическая подсистема.
+[![CI](https://github.com/JustNekoTime/skein/actions/workflows/ci.yml/badge.svg)](https://github.com/JustNekoTime/skein/actions/workflows/ci.yml)
 
-**Имя:** Skein. **Команда:** `skn` (алиасы `skein`, `pl`). **Расширение
-исходников:** `.kn`; конфиги/манифесты — `.skn`.
+**Skein** is an experimental native programming language with a concatenative
+core, pipeline syntax, static stack effects, linear and affine types,
+Rust-style borrowing, and an integrated logic-programming subsystem.
 
-**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation, allocator magazine/coalescing, shared epoll reactor/eventfd, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, non-capturing native lambdas, clone/borrow builtins, base64/hexdump examples, stdin bytes); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
-и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
-ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
-числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
-открытые записи и проверка исчерпывающности. Move-семантика,
-`&T`/`&mut T`/`*`, linear ADT/записи, мерж веток, возврат ссылок,
-NLL в циклах/копиях/лямбдах, вложенный borrow splitting по полям
-и индексам, file streaming и запись в текущую позицию.
+- **Language:** Skein
+- **CLI:** `skn` (aliases: `skein`, `pl`)
+- **Source files:** `*.kn`; configuration and manifests: `*.skn`
 
-## Установка
+A small taste:
+
+```skein
+fn total(xs: [Int]) -> Int {
+  xs
+    | where \odd
+    | map (2 *)
+    | sum
+}
+
+fn main() {
+  println(total([1, 2, 3, 4, 5]))  # 18
+}
+```
+
+**Status:** M10f is complete, including native parity. The lexer, AST, parser,
+tree-walking interpreter, and type inference support pipelines, functions,
+`let`/`:=`, `if`, `match`, `for`/`while`, ADT constructors, `Result`/`Option`
+with `?`, records, lambdas, sections, numeric suffixes, generic functions,
+user-defined `trait`/`impl`, open records, and exhaustiveness checking. Move
+semantics, `&T`/`&mut T`/`*`, linear ADTs and records, branch merging,
+returning references, NLL in loops/copies/lambdas, nested borrow splitting
+across fields and indices, file streaming, and writes at the current file
+position are implemented. The native backend covers the standard library,
+pipelines and lambdas, `Option`/`Result`/`?`, tuples, nested lists, generic
+ADTs and functions, traits, modules, open records, stack effects, file
+handles, TCP, `Chan`/`Shared`/`Mutex`, printing, references and borrowing,
+aggregate `show`/`str`, shared-arena chunk recycling, native `Drop` and
+free-lists, full native ownership for handles/aggregates/containers/`spawn`,
+boxed locals, owned and temporary references, native TCP epoll cancellation,
+the allocator magazine and coalescing, the shared epoll reactor and eventfd,
+multi-error diagnostics and stable error codes, `@send`/`@sync`, function
+pointers, namespace aliases, top-down positive SLG tabling, non-capturing
+native lambdas, `clone` and borrowing builtins, the base64/hexdump examples,
+and stdin bytes. M2e, M3, M4, M5, M6, M7, M8, and M9 are closed.
+
+## Highlights
+
+- **Small static binaries.** `skn build` produces a static ELF for Linux
+  x86-64 or ARM64 with no libc and no dynamic linker. The only runtime is a
+  compact syscall layer linked into the executable.
+- **Own language toolchain.** Cranelift code generation and a custom ELF
+  linker are part of the repository; the native path does not invoke the
+  system linker.
+- **Rust-like memory safety.** Affine and `linear` types, move semantics,
+  `&T`/`&mut T`, borrow splitting, and NLL-style lifetimes without a garbage
+  collector or `unsafe`.
+- **Pipelines with static stack effects.** A concatenative core is exposed
+  through readable pipeline syntax and row-polymorphic stack-effect types.
+- **Logic programming in the same language.** `rel`/`fact`/`table`, `solve`,
+  unification with an occurs check, cut, negation-as-failure, typed
+  solutions, and SLG-style tabling for positive strata.
+- **Concurrency.** `spawn`/`await`, `async fn`, work-stealing scheduling,
+  `Chan[T]`, `Mutex`/`RwLock`/`Shared`, and a TCP API with epoll-based
+  cancellation on native builds.
+- **Useful byte-level standard library.** `Bytes`, endian helpers, ELF section
+  access, text formatting, filesystem calls, base64, and hexdump examples.
+- **Verified on two architectures.** 313 tests, clean `clippy`, and all
+  examples run natively on x86-64 and ARM64 (the ARM64 build is also tested
+  on Termux).
+
+## Installation
 
 ```sh
 cargo build --release --locked -p pl-cli
 ./target/release/skn --version
 
-# или в ~/.local
+# or install into ~/.local
 ./scripts/install.sh
 
-# release-тарбол + checksum
+# build a release tarball and checksum
 ./scripts/package.sh
 ```
 
-Подробности, версионирование, состав артефактов и release-чеклист:
-[docs/release.md](docs/release.md). Полная проверка: `./scripts/verify.sh`
-(313 тестов, clippy, все примеры native x86-64/ARM64).
+See [docs/release.md](docs/release.md) for versioning, artifact layout, and
+the release checklist. The full verification gate is `./scripts/verify.sh`
+(313 tests, clippy, and every example built natively for x86-64 and ARM64).
 
-M4a добавляет core IR (`pl-ir`), Cranelift-кодогенерацию (`pl-codegen`)
-и собственный минимальный ELF-линкер: `skn build` собирает статический
-x86-64 ELF без libc и системного `ld`. Нативно работают Int, Bool, `()`,
-функции, рекурсия, `let`/`:=`, `if`, `while`, `break`/`continue`,
-`println(Str)`, `println(Int)` и `println(Bool)`; `_start`, `write` и `exit` —
-syscall-заглушки. ELF разделён на RX-код, RW-данные и RW runtime/heap.
-Появился bump-аллокатор на 16 MiB и настоящие `Str`-значения: литералы,
-`+`, `len`, `==`/`!=` и печать переменных. Нативные списки `[Int]`/`[Bool]`/
-`[Str]` поддерживают литералы, `+`, индексацию, `len` и `for`.
-Записи с полями `Int`/`Bool`/`Str` аллоцируются в heap, поля читаются
-по layout'у; записи можно передавать и возвращать. Мономорфные ADT
-получили tag+payload, конструкторы и `match` по вариантам, литералам,
-Bool, записям и guard'ам. `main(args: [Str])` получает argv, `panic`
-печатает сообщение в stderr и завершает процесс с кодом 101; `exit(code)`
-завершает процесс с заданным кодом. ELF получил таблицу секций
-`.text/.data/.bss/.runtime/.heap/.shstrtab`.
-`clippy -D warnings` чист. `skn build --release` включает Cranelift
-opt_level=speed; `--target aarch64` собирает статический ARM64 ELF
-с AArch64 syscall-заглушками. M4 acceptance выполнен: нативные hello,
-арифметика, списки и строки на x86-64 и ARM64, `ldd` пуст,
-`readelf` видит корректные LOAD и секции. M2e добавляет
-row-полиморфные стек-эффекты пайплайнов, generic `impl`,
-default-методы и перегрузку `sum`/`abs`/`int`/`float`.
-M5 добавляет `rel`/`fact`/`table`, `solve`, унификацию с occurs check,
-DFS, cut, `not`, `is`, typed solutions и таблизацию ancestor/грамматики.
-M6a/M6b добавляет `spawn`/`await`, `async fn`, пул воркеров,
-`skn run --threads N`, `sleep(ms)` и каналы `Chan[T]` с `send`/`recv`.
-Добавлены work-stealing пул (per-worker deque + steal), `Mutex`/`RwLock`/
-`Shared` (`mutex_get`/`mutex_set`/`mutex_update`, `rw_read`/`rw_write`,
-`shared_get`) и минимальный TCP API (`tcp_listen`/`tcp_accept`/
-`tcp_read`/`tcp_read_line`/`tcp_write`/`tcp_close`).
-M7 добавляет stdlib интерпретатора: `read_file`/`write_file`/
-`read_file_bytes`/`write_file_bytes`/`read_stdin_bytes`, `Bytes` с `bytes_len`/`bytes_get`/
-`bytes_slice`/`bytes_concat`/`bytes_patch`, `read_u32_le`/`write_u32_le`/
-`read_u64_le`/`write_u64_le`, `elf_is_valid`/`elf_section_exists`/
-`elf_section_offset`/`elf_section_size`/`elf_section_addr`, text-функции
-(`trim`/`split`/`replace`/`slice`/`parse_int`/`parse_float`/...),
-`fmt_hex`/`fmt_bin`/`fmt_fixed` и демо `calculator.kn`/`elf_patch.kn`.
-M8 добавляет release-polish: ELF `.symtab`/`.strtab` с именами функций,
-call stack интерпретатора при runtime-ошибке, подсветку всего span
-в диагностиках, подсказки ближайших имён/типов, `skn --version`
-и [docs/release.md](docs/release.md).
-M9 добавляет native backtrace: теневой стек имён функций в runtime,
-`pl_trace_enter`/`pl_trace_leave`, символы и `file:line:column` в кадрах;
-работает на x86-64 и ARM64.
-M10 добавляет module visibility для функций, типов, типажей и вариантов (`mod`/`use`/`pub`),
-кооперативную отмену задач (`cancel`), nonblocking TCP
-(`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
-с UTF-8 и Str-интерполяцию
-(`.debug_info/.debug_abbrev/.debug_line`). `skn run` по умолчанию
-проверяет типы; `--no-check` отключает это. 273 теста; native stdlib/logic, параллельный async и blocking pool реализованы, ограничения ниже.
-
-Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
-без libc и `unsafe`; статические стек-эффекты, аффинные + `linear`-типы,
-заимствование; async + multicore work-stealing с явными `Send`/`Sync`;
-логика с cut и табилизацией; `Task`/`spawn`/`await`, пул воркеров,
-`Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
-ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
-отмена, nonblocking TCP и DWARF уже работают.
-Дальше — общие ограничения (UTF-8/ELF) и новые фичи.
-
-- Дизайн: [docs/design.md](docs/design.md)
-- Релиз: [docs/release.md](docs/release.md)
-- Аудит ограничений: [docs/limitations-audit.md](docs/limitations-audit.md)
-- Журнал M10: [docs/m10-log.md](docs/m10-log.md)
-- Рабочее имя: PL (будет заменено)
-
-## Сборка
-
-```sh
-cargo build
-cargo test
-```
+Skein requires Rust 1.85+ and a Linux x86-64 or ARM64 host. On an ARM64 host,
+`skn build` targets ARM64 by default. On x86-64, pass `--target aarch64` to
+cross-compile an ARM64 ELF; the resulting binary can be copied to a phone or
+another ARM64 Linux system and run directly.
 
 ## CLI
 
@@ -115,8 +101,8 @@ cargo run -p pl-cli -- parse examples/hello.kn
 cargo run -p pl-cli -- check examples/pipeline.kn
 cargo run -p pl-cli -- run examples/hello.kn
 cargo run -p pl-cli -- run examples/pipeline.kn
-cargo run -p pl-cli -- build examples/native_hello.kn -o /tmp/pl-hello
-/tmp/pl-hello
+cargo run -p pl-cli -- build examples/native_hello.kn -o /tmp/skein-hello
+/tmp/skein-hello
 ```
 
 ```sh
@@ -214,235 +200,323 @@ skn run examples/modules.kn
 # square
 
 skn run examples/network/echo_server.kn
-# клиент: nc 127.0.0.1 45678
+# client: nc 127.0.0.1 45678
 
 skn run examples/calculator.kn "2 + 3 * (4 - 1)"
 # 2 + 3 * (4 - 1)
 # 11
 
 skn run examples/elf_patch.kn
-# patched .comment at 0x... -> /tmp/pl_elf_patch_demo.elf
+# patched .comment at 0x... -> /tmp/skein_elf_patch_demo.elf
 
 skn --version
 # skn 0.1.0
 
-skn build examples/native_hello.kn -o /tmp/pl-native-hello
-# build ok: /tmp/pl-native-hello
-readelf --debug-dump=decodedline /tmp/pl-native-hello
-addr2line -e /tmp/pl-native-hello 0x4014f6
-skn build examples/native_arith.kn --release -o /tmp/pl-native-arith
-# build ok: /tmp/pl-native-arith
+skn build examples/native_hello.kn -o /tmp/skein-native-hello
+# build ok: /tmp/skein-native-hello
+readelf --debug-dump=decodedline /tmp/skein-native-hello
+addr2line -e /tmp/skein-native-hello 0x4014f6
+skn build examples/native_arith.kn --release -o /tmp/skein-native-arith
+# build ok: /tmp/skein-native-arith
 
-skn build examples/native_hello.kn --target aarch64 -o /tmp/pl-native-arm
-qemu-aarch64-static /tmp/pl-native-arm
-# hello, native pl
+skn build examples/native_hello.kn --target aarch64 -o /tmp/skein-native-arm
+qemu-aarch64-static /tmp/skein-native-arm
+# hello, native skein
 
-/tmp/pl-native-hello
-# hello, native pl
+/tmp/skein-native-hello
+# hello, native skein
 
-skn build examples/native_arith.kn -o /tmp/pl-native-arith
-/tmp/pl-native-arith
+skn build examples/native_arith.kn -o /tmp/skein-native-arith
+/tmp/skein-native-arith
 # 120
 # 15
 ```
 
-`skn check` проверяет типы и печатает сигнатуры функций.
-`skn run` выполняет программу в интерпретаторе; аргументы после пути
-попадают в `main(args: [Str])`.
-`skn build` проходит парсер, type checker, lowering в core IR, Cranelift
-и собственный ELF-линкер; результат — статический исполняемый файл.
+`skn check` type-checks the program and prints function signatures.
+`skn run` executes it in the interpreter; arguments after the source path are
+passed to `main(args: [Str])`. `skn build` runs the parser, type checker, core
+IR lowering, Cranelift, and the custom ELF linker, and writes a static
+executable.
 
-## Ограничения M3
+## Implementation history
 
-- Пайплайны типизируются row-полиморфными стек-эффектами:
-  значения копятся на стеке, ступени потребляют верхние значения,
-  `..a` сохраняется. Native lowering'ит `map`/`where`/`fold`/`each`,
-  секции и `\\name`, но row-полиморфные стек-эффекты (`add`/`dup`)
-  пока только в интерпретаторе.
-- Модули (`mod`/`use`) пока не имеют настоящей видимости: имена
-  сосуществуют глобально; `pub` парсится, но не ограничивает доступ.
-- NLL покрывает прямые ссылки, копии, циклы, `if`/`match` и сохранённые
-  лямбды; сложный control-flow консервативен, замыкания с ссылками
-  нельзя вернуть из функции.
-- Borrow splitting: вложенные поля и индексы; динамический индекс
-  конфликтует с любым другим заимствованием того же корня.
-- Строки индексируются по байтам с проверкой границы UTF-8; `&mut`
-  на индекс строки запрещён.
-- Move-состояние мержится по `if`/`match`; linear можно потребить
-  в `while true { ...; break }`, обычные циклы консервативны.
-- `return` проверяет, что linear-значения в области видимости потреблены.
-- Generic-параметры `T` считаются Copy.
-- Linear-запись должна быть аннотирована: `let t: Ticket = %{...}`.
-- `write` пишет в текущую позицию; `append` и `truncate` задают режим;
-  `seek` за конец файла отклоняется.
-- `sum`, `abs`, `int`, `float` не перегружены для всех числовых типов.
+- **M4a** added the core IR (`pl-ir`), Cranelift code generation
+  (`pl-codegen`), and the custom minimal ELF linker. `skn build` produces a
+  static x86-64 ELF without libc or the system `ld`. Int, Bool, `()`,
+  functions, recursion, `let`/`:=`, `if`, `while`, `break`/`continue`, and
+  printing work natively; `_start`, `write`, and `exit` are syscall stubs.
+  The ELF is split into RX code, RW data, and RW runtime/heap sections. A
+  16 MiB bump allocator and real `Str` values were added, followed by native
+  `[Int]`/`[Bool]`/`[Str]` lists, heap-allocated records, monomorphic ADTs
+  with tag+payload, `match`, `main(args)`, `panic`, and `exit(code)`. The ELF
+  gained section headers `.text/.data/.bss/.runtime/.heap/.shstrtab`.
+  `skn build --release` uses Cranelift `opt_level=speed`; `--target aarch64`
+  emits a static ARM64 ELF with AArch64 syscall stubs. M4 acceptance passed
+  on x86-64 and ARM64 with empty `ldd` output and correct LOAD segments.
+- **M2e** added row-polymorphic pipeline stack effects, generic `impl`,
+  default methods, and `sum`/`abs`/`int`/`float` overloading.
+- **M5** added `rel`/`fact`/`table`, `solve`, unification with an occurs
+  check, DFS, cut, `not`, `is`, typed solutions, and tabling for ancestor and
+  grammar examples.
+- **M6a/M6b** added `spawn`/`await`, `async fn`, a worker pool,
+  `skn run --threads N`, `sleep(ms)`, and `Chan[T]` with `send`/`recv`.
+  Work stealing (per-worker deques), `Mutex`/`RwLock`/`Shared`, and a minimal
+  TCP API (`tcp_listen`/`tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write`/
+  `tcp_close`) followed.
+- **M7** added the interpreter standard library: `read_file`/`write_file`/
+  `read_file_bytes`/`write_file_bytes`/`read_stdin_bytes`, `Bytes` with
+  `bytes_len`/`bytes_get`/`bytes_slice`/`bytes_concat`/`bytes_patch`,
+  `read_u32_le`/`write_u32_le`/`read_u64_le`/`write_u64_le`,
+  `elf_is_valid`/`elf_section_exists`/`elf_section_offset`/
+  `elf_section_size`/`elf_section_addr`, text functions
+  (`trim`/`split`/`replace`/`slice`/`parse_int`/`parse_float`/...),
+  `fmt_hex`/`fmt_bin`/`fmt_fixed`, and the `calculator.kn`/`elf_patch.kn`
+  demos.
+- **M8** added release polish: ELF `.symtab`/`.strtab` with function names,
+  an interpreter call stack on runtime errors, full-span diagnostics,
+  nearest-name/type suggestions, `skn --version`, and
+  [docs/release.md](docs/release.md).
+- **M9** added native backtraces: a shadow stack of function names in the
+  runtime, `pl_trace_enter`/`pl_trace_leave`, symbols, and
+  `file:line:column` in frames on x86-64 and ARM64.
+- **M10** added module visibility for functions, types, traits, and enum
+  variants (`mod`/`use`/`pub`), cooperative task cancellation (`cancel`),
+  nonblocking TCP (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info,
+  native `Char` with UTF-8, and string interpolation
+  (`.debug_info/.debug_abbrev/.debug_line`). `skn run` type-checks by default;
+  `--no-check` disables that. Native stdlib/logic, parallel async, and the
+  blocking pool are implemented; the remaining limitations are listed below.
 
-## Ограничения M4b
+Key decisions: native compilation through Cranelift, a custom ELF linker,
+no libc and no `unsafe`; static stack effects, affine + `linear` types, and
+borrowing; async + multicore work stealing with explicit `Send`/`Sync`;
+logic with cut and tabling. `Task`/`spawn`/`await`, the worker pool,
+`Chan[T]`, `Mutex`/`RwLock`/`Shared`, the TCP echo server, and the
+fs/bytes/ELF/text/fmt standard library, release polish, ELF symbols, native
+backtraces, function modules, cancellation, nonblocking TCP, and DWARF are
+already working. The remaining work is mostly around general limitations
+(UTF-8 and ELF coverage) and new features.
 
-- Нативно поддерживаются `Int`, `Bool`, `Char`, `Str`, `Bytes`, списки
-  (включая `[[T]]`), записи, мономорфные и generic ADT, tuple,
-  пайплайны/лямбды, `Option`/`Result`/`?`, file handles.
-- В native-`match` поддержаны ADT-, tuple-, list-, or- и литеральные
-  паттерны; guard при неудаче уходит в fallback.
-- `panic` даёт код 101, `exit(code)` — заданный код 0..255.
-- Аргументы `main` — `[Str]`; argv[0] отбрасывается, окружение не передаётся.
-- Вывод перед `exit`/`panic` теперь не теряется ни в интерпретаторе, ни в native.
-- Списки и записи поддерживают вложенные элементы; пустые литералы
-  работают при известном типе (аннотация/параметр).
-- Native-интерполяция поддерживает Str/Int/Bool/Char/Float/Bytes,
-  `{{`/`}}` и Int-format specs (`{n:08x}`).
-- Все целые в native — 64-битные; суффиксы ширины пока игнорируются.
-- Add/sub/mul/div/mod и сдвиги в native проверяются и печатают
-  `panic`-диагностику; `i8`/`i16`/`i32`/`u*` по-прежнему 64-битные.
-- `println`/`print` нативно печатают скаляры, `Bytes`, tuple, записи,
-  списки и ADT; `show`/`str` строят строку для этих же типов.
-  Интерполяция поддерживает скаляры, Int-format specs (`x`/`X`/`b`/`o`,
-  zero-padding) и `b"..."` для Bytes.
-- ELF разделён на RX-код, RW-данные и RW runtime/heap; section headers
-  `.text/.data/.bss/.runtime/.heap/.symtab/.strtab/.shstrtab` уже есть.
-- ARM64 поддержан для всего текущего нативного подмножества (проверяется
-  через qemu-aarch64).
-- DWARF/line info, envp/auxv, статический TLS и фатальные обработчики сигналов уже есть.
-- Аллокатор — per-process free-list + bump; task-чанки переиспользуются
-  через арену, native Drop освобождает owned heap-значения. Shared-arena
-  deep-copy значения живут до конца процесса.
-- Рантайм — `_start`, `write`, `exit`, печать, heap, argv/envp/auxv,
-  TLS, сигналы и `panic`; unwinding нет, panic-backtrace через shadow
-  stack добавлен в M9.
-- Целевые платформы — Linux x86-64 и ARM64; envp/auxv, TLS и
-  фатальные сигналы добавлены в M10f.9.
-- `skn run` по-прежнему использует интерпретатор, `skn build` — нативный путь.
+- Design: [docs/design.md](docs/design.md)
+- Grammar: [docs/grammar.md](docs/grammar.md)
+- Native ELF linker: [docs/linker.md](docs/linker.md)
+- Release and packaging: [docs/release.md](docs/release.md)
+- Limitations audit: [docs/limitations-audit.md](docs/limitations-audit.md)
+- Changelog: [changelog.md](changelog.md)
+- M10 work log: [docs/m10-log.md](docs/m10-log.md)
 
-## Ограничения M5
+## Build
 
-- Позитивные страты таблизации используют top-down SLG с
-  suspension/resumption и answer restraint; страты с `cut`/`not`
-  остаются на SCC-level bottom-up fallback. Для `ancestor` и грамматик
-  этого достаточно.
-- `query goal` работает как алиас `solve goal`.
-- Trailing `?`-переменные типизируются как поля решения; unbound
-  query-переменные отфильтровываются.
-- Отношения чистые: I/O, мутации и линейные значения внутри logic-клауз
-  отсутствуют по построению.
-- Native-бэкенд lowering'ит статические `solve` в `[record]`; движок
-  вынесен в `pl-logic`.
+```sh
+cargo build
+cargo test
+```
 
-## Ограничения M6
+## Known limitations (M3)
 
-- Пул work-stealing на уровне задач (per-worker deque + steal), но не
-  stackless-корутин: миграция не происходит внутри `await`.
-- `Task` линейный: handle нужно `await`-ить; задача без await — ошибка.
-- `Mutex`/`RwLock` API упрощён: `get`/`set`/`update`, без guard-объектов;
-  `Shared` неизменяемый.
-- `tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write` прерываются `cancel` через постоянный epoll reactor с eventfd.
-- Native async fork-based: `spawn`/`async fn` выполняются в отдельных
-  процессах, результаты передаются через pipe.
-- `--threads N` задаёт число воркеров; по умолчанию — available_parallelism.
+- Pipelines are typed with row-polymorphic stack effects: values accumulate
+  on the stack, each stage consumes the top values, and `..a` is preserved.
+  Native lowering supports `map`/`where`/`fold`/`each`, sections, and
+  `\name`, but row-polymorphic stack effects (`add`/`dup`) are interpreter-
+  only for now.
+- Modules (`mod`/`use`) do not have full visibility yet: names coexist
+  globally; `pub` is parsed but does not restrict access. (See M10 for the
+  current module visibility implementation.)
+- NLL covers direct references, copies, loops, `if`/`match`, and saved
+  lambdas; complex control flow is conservative, and closures that capture
+  references cannot be returned from a function.
+- Borrow splitting covers nested fields and indices; a dynamic index
+  conflicts with any other borrow of the same root.
+- Strings are indexed by bytes with UTF-8 boundary checks; `&mut` on a string
+  index is rejected.
+- Move state is merged across `if`/`match`; a linear value can be consumed
+  when leaving `while true { ...; break }`, while ordinary loops are
+  conservative.
+- `return` verifies that linear values in scope have been consumed.
+- Generic parameters `T` are treated as `Copy`.
+- A linear record must be annotated: `let t: Ticket = %{...}`.
+- `write` writes at the current position; `append` and `truncate` set the
+  mode; `seek` past the end of a file is rejected.
+- `sum`, `abs`, `int`, and `float` are not overloaded for every numeric type.
 
-## Ограничения M7
+## Known limitations (M4b)
 
-- Stdlib реализован встроенными функциями интерпретатора, а не модулями
-  `pl-std`; namespaces поддерживают `mod`/`use`/`pub`, групповые
-  импорты и алиасы, но без runtime-объектов модулей.
-- `Bytes` — аффинный тип: читающие функции принимают `&Bytes`, а
-  преобразующие (`bytes_patch`, `write_u32_le`, ...) возвращают новый
-  `Bytes`; это копия, а не in-place мутация.
-- ELF-парсер поддерживает только ELF64 little-endian и таблицу секций;
-  program headers, релокации и запись in-place не реализованы.
-  `elf_patch.kn` пишет копию в `/tmp` и не запускает пропатченный файл.
-- `read_file`/`write_file` работают с UTF-8 `Str`; произвольные байты —
-  через `read_file_bytes`/`write_file_bytes`.
-- Калькулятор поддерживает целочисленные `+`, `-`, `*`, `/`, унарный
-  минус и скобки в одной строке; Float не поддерживается. Деление на
-  ноль — `panic`.
-- `skn run` выполняет интерпретатор в потоке с увеличенным стеком
-  (128 MiB); глубокая рекурсия ограничена `MAX_CALL_DEPTH = 512` и
-  даёт диагностику «переполнение стека вызовов».
-- Native-бэкенд lowering'ит ELF-секции, endian, fs/Bytes и text/fmt;
-  async — fork-based. `skn build` без `--target` выбирает архитектуру
-  хоста; ARM64-бинарь можно собрать на x86-64 и запустить на Termux.
+- Native support includes `Int`, `Bool`, `Char`, `Str`, `Bytes`, lists
+  (including `[[T]]`), records, monomorphic and generic ADTs, tuples,
+  pipelines/lambdas, `Option`/`Result`/`?`, and file handles.
+- Native `match` supports ADT, tuple, list, or-, and literal patterns; a
+  failing guard falls through to the fallback branch.
+- `panic` exits with code 101; `exit(code)` uses the requested code in
+  0..255.
+- `main` receives `[Str]` arguments; argv[0] is dropped and the environment
+  is not passed to `main`.
+- Output before `exit`/`panic` is not lost in either the interpreter or
+  native builds.
+- Lists and records support nested elements; empty literals work when the
+  type is known (annotation or parameter).
+- Native interpolation supports Str/Int/Bool/Char/Float/Bytes, `{{`/`}}`,
+  and Int format specs (`{n:08x}`).
+- All native integers are 64-bit; width suffixes are currently ignored.
+- Add/sub/mul/div/mod and shifts are checked natively and report a `panic`
+  diagnostic; `i8`/`i16`/`i32`/`u*` are still 64-bit.
+- `println`/`print` natively print scalars, `Bytes`, tuples, records, lists,
+  and ADTs; `show`/`str` build strings for the same types. Interpolation
+  supports scalars, Int format specs (`x`/`X`/`b`/`o`, zero-padding), and
+  `b"..."` for Bytes.
+- The ELF is split into RX code, RW data, and RW runtime/heap; section
+  headers `.text/.data/.bss/.runtime/.heap/.symtab/.strtab/.shstrtab` exist.
+- ARM64 is supported for the whole current native subset (tested through
+  qemu-aarch64).
+- DWARF/line info, envp/auxv, static TLS, and fatal signal handlers exist.
+- The allocator is a per-process free-list plus bump allocation; task chunks
+  are reused through an arena, and native `Drop` frees owned heap values.
+  Shared-arena deep-copy values live until process exit.
+- The runtime provides `_start`, `write`, `exit`, printing, heap,
+  argv/envp/auxv, TLS, signals, and `panic`; there is no unwinding, and the
+  panic backtrace uses the shadow stack added in M9.
+- Target platforms are Linux x86-64 and ARM64; envp/auxv, TLS, and fatal
+  signals were added in M10f.9.
+- `skn run` still uses the interpreter; `skn build` uses the native path.
 
-## Ограничения M8
+## Known limitations (M5)
 
-- ELF-символы (`.symtab`/`.strtab`) дают имена функций для `nm`/`readelf`;
-  DWARF/line tables добавлены в M10c.
-- Backtrace интерпретатора указывает на объявление функции, а не на
-  точную инструкцию.
-- Диагностика собирает несколько независимых ошибок за `skn check`
-  (по объявлениям/функциям), печатает span/suggestion и стабильные
-  коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0105/PL0106/PL0107/PL0200/PL0300/PL0301`;
-  внутри функции собирает ошибки на statement-уровне.
-- Модульная видимость enforced с M10d.
-- Native ELF/text/logic lowering'ятся; async fork-based, blocking pool
-  реализован.
-- TCP: nonblocking-примитивы, общий epoll reactor с eventfd и
-  blocking pool для fs.
+- Positive tabling strata use top-down SLG with suspension/resumption and
+  answer restraint; strata with `cut`/`not` fall back to SCC-level bottom-up
+  evaluation. This is sufficient for `ancestor` and grammar examples.
+- `query goal` is an alias for `solve goal`.
+- Trailing `?` variables are typed as solution fields; unbound query
+  variables are filtered out.
+- Relations are pure: I/O, mutation, and linear values are absent from logic
+  clauses by construction.
+- The native backend lowers static `solve` to `[record]`; the engine lives in
+  `pl-logic`.
 
-## Ограничения M9
+## Known limitations (M6)
 
-- Native backtrace хранит имена в shadow stack (4096 кадров) и печатает
-  их при `panic`; это не DWARF и не восстановление стека по frame pointers.
-- Глубина native-стека ограничена 4096 кадрами; при переполнении новые
-  кадры молча не добавляются.
-- Имена кадров передаёт `skn build`; при прямом вызове codegen без
-  `trace_names` печатаются только имена функций.
-- DWARF line tables добавлены в M10c; native ELF/logic и параллельный
-  async закрыты в M10f.
+- The work-stealing pool operates at the task level (per-worker deque +
+  steal), not with stackless coroutines: migration does not happen inside
+  `await`.
+- `Task` is linear: the handle must be awaited; dropping a task without
+  `await` is an error.
+- The `Mutex`/`RwLock` API is simplified to `get`/`set`/`update`, with no
+  guard objects; `Shared` is immutable.
+- `tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write` can be interrupted by
+  `cancel` through the persistent epoll reactor with eventfd.
+- Native async is fork-based: `spawn`/`async fn` run in separate processes
+  and results are passed through a pipe.
+- `--threads N` sets the worker count; the default is
+  `available_parallelism`.
 
-## Ограничения M10
+## Known limitations (M7)
 
-- Модульная видимость enforced для функций, типов, типажей и вариантов;
-  методы типажей остаются глобальными именами.
-- `cancel` прерывает blocking TCP через общий epoll reactor и
-  eventfd; blocking fs-вызовы отменяются через blocking pool/SIGTERM
-  (сам fs-поток доигрывает).
-  Native TCP держит один epoll-fd на процесс, cached registration
-  (MOD → DEL+ADD) и eventfd-пробуждение; без eventfd остаётся
-  5 ms polling, с ним — 1 s fallback.
-- `tcp_accept_opt`/`tcp_read_opt` — nonblocking-примитивы; общий
-  epoll reactor используется в blocking-вариантах.
-- DWARF размечает начала функций, а не каждую инструкцию; variable
-  locations и DWARF expressions отсутствуют.
-- Native async fork-based: heap в общей mmap-арене, поэтому значения
-  видны между задачами; Task-метаданные — в per-process слотах. Чанки
-  задач возвращаются в free-list и переиспользуются.
-- Native `solve` вычисляется статически; non-ground `not` разрешён как
+- The standard library is implemented as interpreter builtins, not as
+  `pl-std` modules; namespaces support `mod`/`use`/`pub`, group imports, and
+  aliases, but there are no runtime module objects.
+- `Bytes` is affine: reading functions take `&Bytes`, and transforming
+  functions (`bytes_patch`, `write_u32_le`, ...) return a new `Bytes`; this
+  is a copy, not an in-place mutation.
+- The ELF parser supports only ELF64 little-endian and the section table;
+  program headers, relocations, and in-place writes are not implemented.
+  `elf_patch.kn` writes a copy to `/tmp` and does not run the patched file.
+- `read_file`/`write_file` use UTF-8 `Str`; arbitrary bytes go through
+  `read_file_bytes`/`write_file_bytes`.
+- The calculator supports integer `+`, `-`, `*`, `/`, unary minus, and
+  parentheses in a single line; Float is not supported. Division by zero
+  panics.
+- `skn run` executes the interpreter on a thread with a larger stack
+  (128 MiB); deep recursion is limited by `MAX_CALL_DEPTH = 512` and reports
+  "call stack overflow".
+- The native backend lowers ELF sections, endian, fs/Bytes, and text/fmt;
+  async is fork-based. `skn build` without `--target` selects the host
+  architecture; an ARM64 binary can be built on x86-64 and run on Termux.
+
+## Known limitations (M8)
+
+- ELF symbols (`.symtab`/`.strtab`) provide function names for `nm` and
+  `readelf`; DWARF/line tables were added in M10c.
+- The interpreter backtrace points at the function declaration, not at the
+  exact instruction.
+- Diagnostics collect several independent errors per `skn check` (by
+  declaration/function), print a span/suggestion, and use the stable codes
+  `SKN0001`/`SKN0002`/`SKN0100`/`SKN0101`/`SKN0103`/`SKN0105`/`SKN0106`/
+  `SKN0107`/`SKN0200`/`SKN0300`/`SKN0301`; within a function, errors are
+  collected at statement level.
+- Module visibility is enforced since M10d.
+- Native ELF/text/logic are lowered; async is fork-based and the blocking
+  pool is implemented.
+- TCP: nonblocking primitives, a shared epoll reactor with eventfd, and a
+  blocking pool for fs.
+
+## Known limitations (M9)
+
+- The native backtrace stores names in a shadow stack (4096 frames) and
+  prints them on `panic`; this is not DWARF and does not recover frames from
+  frame pointers.
+- Native stack depth is limited to 4096 frames; when full, new frames are
+  silently not added.
+- Frame names are supplied by `skn build`; when codegen is called directly
+  without `trace_names`, only function names are printed.
+- DWARF line tables were added in M10c; native ELF/logic and parallel async
+  were closed in M10f.
+
+## Known limitations (M10)
+
+- Module visibility is enforced for functions, types, traits, and variants;
+  trait methods remain global names.
+- `cancel` interrupts blocking TCP through the shared epoll reactor and
+  eventfd; blocking fs calls are cancelled through the blocking pool/SIGTERM
+  (the fs thread itself runs to completion).
+  Native TCP keeps one epoll fd per process, uses cached registration
+  (MOD -> DEL+ADD), and wakes through eventfd; without eventfd it falls back
+  to 5 ms polling, with eventfd to 1 s.
+- `tcp_accept_opt`/`tcp_read_opt` are nonblocking primitives; the shared
+  epoll reactor is used by the blocking variants.
+- DWARF marks function starts, not every instruction; variable locations and
+  DWARF expressions are absent.
+- Native async is fork-based: the heap lives in a shared mmap arena, so
+  values are visible across tasks; task metadata lives in per-process slots.
+  Task chunks are returned to the free-list and reused.
+- Native `solve` is evaluated statically; non-ground `not` is allowed as
   negation-as-failure.
-- Native Drop освобождает owned-значения в per-process heap (строки,
-  списки, записи, ADT, параметры, неиспользованные локали), handle-блоки
-  `Shared`/`Mutex`/`RwLock`/`Chan` и boxed-локали функций с refs.
-  Handle в агрегатах/контейнерах/`spawn` клонируются с refcount;
-  getters копируют в heap, set/write/recv/update освобождают старое
-  arena-значение; list-builtins освобождают/клонируют элементы;
-  `ListConcat`/`StrConcat` освобождают временные контейнеры/строки.
-  Native TCP использует общий epoll-fd с cached registration и
-  eventfd-пробуждение при `cancel`; без eventfd — 5 ms polling,
-  с ним — 1 s fallback. `cancel` даёт задаче до 20 ms на
-  кооперативный выход, затем SIGTERM; fs-вызовы по-прежнему не
-  прерываются. Allocator: per-task magazine ≤256 B и
-  address-ordered free-list с two-sided coalescing/top-rewind;
-  shared arena — sorted free-list с coalescing.
-- Native text: `slice` проверяет UTF-8 boundaries, `trim` и
-  `split_whitespace` понимают Unicode whitespace; `split("")` и
-  `replace("", ...)` совпадают с Rust.
+- Native `Drop` frees owned values in the per-process heap (strings, lists,
+  records, ADTs, parameters, unused locals), handle blocks for
+  `Shared`/`Mutex`/`RwLock`/`Chan`, and boxed function locals containing
+  references. Handles in aggregates/containers/`spawn` are cloned with a
+  refcount; getters copy into the heap, while set/write/recv/update free the
+  old arena value; list builtins free/clone elements;
+  `ListConcat`/`StrConcat` free temporary containers/strings. Native TCP
+  uses a shared epoll fd with cached registration and eventfd wakeups on
+  `cancel`; without eventfd it uses 5 ms polling, with eventfd a 1 s
+  fallback. `cancel` gives a task up to 20 ms to exit cooperatively, then
+  sends SIGTERM; fs calls are still not interrupted. The allocator uses a
+  per-task magazine of up to 256 B and an address-ordered free-list with
+  two-sided coalescing/top-rewind; the shared arena uses a sorted free-list
+  with coalescing.
+- Native text: `slice` checks UTF-8 boundaries, `trim` and
+  `split_whitespace` understand Unicode whitespace; `split("")` and
+  `replace("", ...)` match Rust.
 
-## Структура
+## Repository layout
+
+Crate names keep the historical `pl-` prefix; the installed CLI is `skn`.
 
 ```text
 crates/
-  pl-lexer/    # токены, spans, лексер
+  pl-lexer/    # tokens, spans, lexer
   pl-ast/      # AST
-  pl-parser/   # рекурсивный спуск, диагностики
-  pl-types/    # M2–M8: HM, ADT, traits, records, move/linear/borrow/NLL, stdlib
-  pl-interp/   # M1–M8 tree-walking интерпретатор, async, logic, stdlib, trace
-  pl-ir/       # M4a: core IR и lowering из AST
-  pl-codegen/  # Cranelift, x86-64/ARM64 syscall/backtrace, DWARF, ELF-линкер
+  pl-parser/   # recursive descent, diagnostics
+  pl-types/    # M2-M8: HM, ADTs, traits, records, move/linear/borrow/NLL, stdlib
+  pl-interp/   # M1-M8 tree-walking interpreter, async, logic, stdlib, tracing
+  pl-ir/       # M4a: core IR and lowering from the AST
+  pl-codegen/  # Cranelift, x86-64/ARM64 syscalls/backtraces, DWARF, ELF linker
   pl-cli/      # CLI: lex / parse / check / run / build
 docs/
-  design.md    # дизайн языка и архитектура
-  release.md   # release checklist 0.1
-  limitations-audit.md  # найденные ограничения и фиксы
-  m10-log.md   # журнал M10: что/зачем/что дало/время
+  design.md    # language design and architecture
+  grammar.md   # current grammar
+  linker.md    # native ELF linker
+  release.md   # 0.1 release checklist
+  limitations-audit.md  # discovered limitations and fixes
+  m10-log.md   # M10 work log: what/why/result/time
 examples/
   hello.kn
   base64.kn
@@ -491,74 +565,91 @@ examples/
   elf_patch.kn
   network/echo_server.kn
 crates/pl-parser/tests/
-  examples.rs  # все примеры обязаны парситься
+  examples.rs  # every example must parse
 ```
 
-## Ближайшие шаги
+## Roadmap
 
-- [x] M1: tree-walking интерпретатор, `hello.kn`, пайплайны, `match`.
-- [x] M1.5: `for`/`while`, ADT-конструкторы, `Result`/`Option` + `?`.
-- [x] M2a: числовые суффиксы, HM-вывод, ADT/записи/алиасы, `skn check`.
-- [x] M2b: generic-функции и встроенные trait-границы.
-- [x] M2c: row-полиморфные открытые записи и проверка исчерпывающности.
-- [x] M2d: пользовательские `trait`/`impl` с динамической диспетчеризацией.
-- [x] M2e: row-полиморфные стек-эффекты, generic impl/default-методы,
-  перегрузка sum/abs/int/float.
-- [x] M2e-polish: видимость `mod`/`use` (M10d); namespaces — qualified-имена, групповые импорты и алиасы.
-- [x] M3a: move-семантика, `&`/`&mut`/`*`, linear ADT, borrow checker.
-- [x] M3b: мерж веток, запись через `&mut`, linear-записи.
-- [x] M3c: возврат ссылок из ref-параметров (elided lifetimes).
-- [x] M3d: явные `'a`, NLL-lite, linear File API.
-- [x] M3e: NLL для сохранённых ссылок, File write.
-- [x] M3f: borrow splitting по полям, file streaming.
-- [x] M3g: NLL в циклах/копиях/лямбдах, вложенный splitting, write в позицию.
-- [x] M3h: динамические индексы/строки, linear-циклы и `return`, append/truncate.
-- [x] M4a: core IR, Cranelift, syscall-рантайм, ELF-линкер, hello/arith.
-- [x] M4b.1: `println(Bool)`, раздельные RX/RW-сегменты.
-- [x] M4b.2a: bump-аллокатор, `Str`-значения, concat/len/eq, dynamic println.
-- [x] M4b.2b: списки `[Int]`/`[Bool]`/`[Str]`, индексация, `len`, `for`.
-- [x] M4b.2c: закрытые записи, layout полей, доступ/передача/возврат.
-- [x] M4b.2d: мономорфные ADT, конструкторы, `match`, guards.
-- [x] M4b.2e: аргументы `main`, `panic`, нативные ADT/string примеры.
-- [x] M4c.1: section headers, `exit(code)`, native exit-код.
-- [x] M4c.2a: `skn build --release`, Cranelift opt_level=speed.
-- [x] M4c.2b: ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
-- [x] M4: acceptance достигнут на x86-64 и ARM64.
-- [x] M4-polish/DWARF: line info для native (M10c).
-- [x] M5: логика с cut, typed solutions и таблизацией.
-- [x] M6a: `spawn`/`await`, `async fn`, пул воркеров, `--threads N`, sleep.
-- [x] M6b: `Chan[T]`/`send`/`recv` между задачами.
-- [x] M6-polish: work-stealing, `Mutex`/`RwLock`/`Shared`, TCP echo-сервер.
-- [x] M6-runtime-polish: nonblocking TCP и отмена задач (M10b).
-- [x] M10b/M10f.8: nonblocking TCP, epoll-wait и отмена blocking TCP.
-- [x] M6-runtime-polish: параллельный native async, blocking pool, native TCP epoll-wait.
-- [x] M7: fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
-- [x] M8: release-polish — symtab, backtrace, диагностики, `skn --version`.
-- [x] M9: native backtrace через shadow stack, source-имена кадров.
-- [x] M10a: модульная видимость функций, типов, типажей и вариантов (`mod`/`use`/`pub`).
-- [x] M10b: отмена задач, nonblocking TCP.
-- [x] M10c: DWARF v4 line info для native.
-- [x] M10d: видимость функций, типов, типажей и вариантов завершена.
-- [x] M10e: native Char/UTF-8 и Str-интерполяция.
-- [x] M10f.1: native Int-интерполяция.
-- [x] M10f.2: native Bool/Char-интерполяция.
-- [x] M10f.3: native nested ADT/records.
-- [x] M10f.4: native Float, Float-контейнеры и Float-интерполяция.
+- [x] M1: tree-walking interpreter, `hello.kn`, pipelines, `match`.
+- [x] M1.5: `for`/`while`, ADT constructors, `Result`/`Option` + `?`.
+- [x] M2a: numeric suffixes, HM inference, ADT/records/aliases, `skn check`.
+- [x] M2b: generic functions and built-in trait bounds.
+- [x] M2c: row-polymorphic open records and exhaustiveness checking.
+- [x] M2d: user-defined `trait`/`impl` with dynamic dispatch.
+- [x] M2e: row-polymorphic stack effects, generic impl/default methods,
+  `sum`/`abs`/`int`/`float` overloading.
+- [x] M2e-polish: `mod`/`use` visibility (M10d); namespaces with qualified
+  names, group imports, and aliases.
+- [x] M3a: move semantics, `&`/`&mut`/`*`, linear ADTs, borrow checker.
+- [x] M3b: branch merging, mutation through `&mut`, linear records.
+- [x] M3c: returning references from ref parameters (elided lifetimes).
+- [x] M3d: explicit `'a`, NLL-lite, linear File API.
+- [x] M3e: NLL for saved references, File write.
+- [x] M3f: borrow splitting by fields, file streaming.
+- [x] M3g: NLL in loops/copies/lambdas, nested splitting, write at position.
+- [x] M3h: dynamic indices/strings, linear loops and `return`,
+  append/truncate.
+- [x] M4a: core IR, Cranelift, syscall runtime, ELF linker, hello/arith.
+- [x] M4b.1: `println(Bool)`, separate RX/RW segments.
+- [x] M4b.2a: bump allocator, `Str` values, concat/len/eq, dynamic println.
+- [x] M4b.2b: `[Int]`/`[Bool]`/`[Str]` lists, indexing, `len`, `for`.
+- [x] M4b.2c: closed records, field layout, access/passing/return.
+- [x] M4b.2d: monomorphic ADTs, constructors, `match`, guards.
+- [x] M4b.2e: `main` arguments, `panic`, native ADT/string examples.
+- [x] M4c.1: section headers, `exit(code)`, native exit code.
+- [x] M4c.2a: `skn build --release`, Cranelift `opt_level=speed`.
+- [x] M4c.2b: ARM64 ELF, AArch64 runtime stubs, qemu test.
+- [x] M4: acceptance passed on x86-64 and ARM64.
+- [x] M4-polish/DWARF: native line info (M10c).
+- [x] M5: logic with cut, typed solutions, and tabling.
+- [x] M6a: `spawn`/`await`, `async fn`, worker pool, `--threads N`, sleep.
+- [x] M6b: `Chan[T]`/`send`/`recv` between tasks.
+- [x] M6-polish: work stealing, `Mutex`/`RwLock`/`Shared`, TCP echo server.
+- [x] M6-runtime-polish: nonblocking TCP and task cancellation (M10b).
+- [x] M10b/M10f.8: nonblocking TCP, epoll-wait, blocking TCP cancellation.
+- [x] M6-runtime-polish: parallel native async, blocking pool, native TCP
+  epoll-wait.
+- [x] M7: fs/bytes/ELF/text/fmt stdlib, calculator, and safe ELF patcher.
+- [x] M8: release polish - symtab, backtrace, diagnostics, `skn --version`.
+- [x] M9: native backtrace via shadow stack, source frame names.
+- [x] M10a: module visibility for functions, types, traits, and variants
+  (`mod`/`use`/`pub`).
+- [x] M10b: task cancellation, nonblocking TCP.
+- [x] M10c: DWARF v4 line info for native.
+- [x] M10d: function/type/trait/variant visibility completed.
+- [x] M10e: native Char/UTF-8 and Str interpolation.
+- [x] M10f.1: native Int interpolation.
+- [x] M10f.2: native Bool/Char interpolation.
+- [x] M10f.3: native nested ADTs/records.
+- [x] M10f.4: native Float, Float containers, and Float interpolation.
 - [x] M10f.5: native format specs (`x`/`X`/`b`/`o`, zero-padding).
-- [x] M10f.6: native Bytes, печать/интерполяция и контейнеры.
+- [x] M10f.6: native Bytes, printing/interpolation, and containers.
 - [x] M10f.7: native fs (`read_file*`/`write_file*`/`file_exists`).
-- [x] M10f.8: epoll-wait и отмена blocking TCP.
-- [x] M10f.9: envp/auxv, статический TLS и фатальные сигналы.
-- [x] M10f.10: стратификация таблиц и отложенная негация.
-- [x] M10f.11: native последовательный async, sleep/cancel, assert/fmt.
-- [x] M10f.12: native text builtins (`trim`/`starts_with`/`ends_with`/`parse_int`).
-- [x] M10f.13: постоянный epoll reactor с eventfd.
-- [x] M10f.14: SLG-подобная дельта-таблицация со стратификацией.
-- [x] M10f.15: native endian-операции и ELF magic.
-- [x] M10f.16: native ELF-секции (`elf_section_*`).
-- [x] M10f.17: native text remainder (`slice`/`replace`/`parse_float`/`fmt_fixed`/`split*`).
-- [x] M10f.18: native logic (`solve` → `[record]`).
-- [x] M10f.19: параллельный native async (`spawn`/`async fn`/`await`/`cancel`).
-- [x] M10f.20: blocking pool и отмена блокирующего fs.
-- [x] M10f.21: SLG-подобные suspension/resume тесты.
-- [x] M10f завершён.
+- [x] M10f.8: epoll-wait and blocking TCP cancellation.
+- [x] M10f.9: envp/auxv, static TLS, and fatal signals.
+- [x] M10f.10: table stratification and delayed negation.
+- [x] M10f.11: native sequential async, sleep/cancel, assert/fmt.
+- [x] M10f.12: native text builtins (`trim`/`starts_with`/`ends_with`/
+  `parse_int`).
+- [x] M10f.13: persistent epoll reactor with eventfd.
+- [x] M10f.14: SLG-style delta tabling with stratification.
+- [x] M10f.15: native endian operations and ELF magic.
+- [x] M10f.16: native ELF sections (`elf_section_*`).
+- [x] M10f.17: native text remainder (`slice`/`replace`/`parse_float`/
+  `fmt_fixed`/`split*`).
+- [x] M10f.18: native logic (`solve` -> `[record]`).
+- [x] M10f.19: parallel native async (`spawn`/`async fn`/`await`/`cancel`).
+- [x] M10f.20: blocking pool and blocking fs cancellation.
+- [x] M10f.21: SLG-style suspension/resume tests.
+- [x] M10f complete.
+
+## License
+
+Skein is available under either the MIT license or the Apache License 2.0,
+at your option. See [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and the
+verification gate.

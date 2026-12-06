@@ -1,10 +1,10 @@
-//! M2: вывод типов для ядра PL.
+//! M2: type inference for the Skein core.
 //!
-//! Реализован HM-вывод с унификацией, ADT/записями/алиасами, полиморфными
-//! builtin'ами и value-threaded типизацией пайплайнов. Полные row-полиморфные
-//! стек-эффекты — следующий шаг; сейчас пайплайн трактуется как «значение
-//! подаётся первым аргументом следующей ступени», что совпадает с семантикой
-//! интерпретатора.
+//! Implements HM inference with unification, ADTs/records/aliases, polymorphic
+//! builtins, and value-threaded pipeline typing. Full row-polymorphic
+//! stack effects are the next step; for now a pipeline is treated as "the value
+//! is passed as the first argument of the next stage", which matches the semantics
+//! of the interpreter.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -16,7 +16,7 @@ use pl_ast::{
 use pl_lexer::{IntSuffix, Span};
 
 // ----------------------------------------------------------------------
-// Типы
+// Types
 // ----------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -77,7 +77,7 @@ pub enum Type {
     Tuple(Vec<Type>),
     Record {
         fields: Vec<(String, Type)>,
-        /// `Some(var)` — открытая запись с row-переменной.
+        /// `Some(var)` marks an open record with a row variable.
         tail: Option<TypeVar>,
     },
     Ref {
@@ -217,7 +217,7 @@ impl fmt::Display for Type {
 struct Scheme {
     vars: Vec<TypeVar>,
     ty: Type,
-    /// Границы типажей: индекс переменной в `vars` и имена типажей.
+    /// Trait bounds: the index of a variable in `vars` and the trait names.
     bounds: Vec<(usize, Vec<String>)>,
 }
 
@@ -232,7 +232,7 @@ impl Scheme {
 }
 
 // ----------------------------------------------------------------------
-// Ошибки и результат
+// Errors and results
 // ----------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -247,11 +247,11 @@ impl TypeError {
         Self {
             message: message.into(),
             span,
-            code: "PL0100",
+            code: "SKN0100",
         }
     }
 
-    /// Пометить диагностику более конкретным кодом.
+    /// Attach a more specific code to the diagnostic.
     fn with_code(mut self, code: &'static str) -> Self {
         self.code = code;
         self
@@ -269,7 +269,7 @@ impl std::error::Error for TypeError {}
 #[derive(Debug, Clone, Default)]
 pub struct CheckOutput {
     pub functions: Vec<(String, String)>,
-    /// Стек-эффекты функций в форме `(..a Inputs -- ..a Output)`.
+    /// Function stack effects in the form `(..a Inputs -- ..a Output)`.
     pub effects: Vec<(String, String)>,
 }
 
@@ -703,7 +703,7 @@ impl Checker {
     }
 
     // ------------------------------------------------------------------
-    // Типы: сбор и разрешение
+    // Types: collection and resolution
     // ------------------------------------------------------------------
 
     fn collect_type_defs(&mut self, program: &Program) -> Result<(), TypeError> {
@@ -714,7 +714,7 @@ impl Checker {
             let name = decl.name.name.clone();
             if self.type_defs.contains_key(&name) {
                 return Err(TypeError::new(
-                    format!("тип `{name}` уже объявлен"),
+                    format!("type `{name}` is already declared"),
                     decl.name.span,
                 ));
             }
@@ -830,7 +830,7 @@ impl Checker {
                 };
                 if !item.is_pub && item.module != module {
                     return Err(TypeError::new(
-                        format!("`{qualified}` не является публичным типом"),
+                        format!("`{qualified}` is not a public type"),
                         use_decl.span,
                     ));
                 }
@@ -915,8 +915,8 @@ impl Checker {
     fn resolve_type_body(&mut self, name: &str) -> Result<Type, TypeError> {
         let (kind, expr, params, param_names, cached) = {
             let def = self.type_defs.get(name).ok_or_else(|| {
-                TypeError::new(format!("неизвестный тип `{name}`"), Span::default())
-                    .with_code("PL0101")
+                TypeError::new(format!("unknown type `{name}`"), Span::default())
+                    .with_code("SKN0101")
             })?;
             (
                 def.kind,
@@ -943,7 +943,7 @@ impl Checker {
 
         if !self.resolving_types.insert(name.to_string()) {
             return Err(TypeError::new(
-                format!("циклический тип `{name}`"),
+                format!("cyclic type `{name}`"),
                 Span::default(),
             ));
         }
@@ -951,7 +951,7 @@ impl Checker {
         let Some(expr) = expr else {
             self.resolving_types.remove(name);
             return Err(TypeError::new(
-                format!("у типа `{name}` нет тела"),
+                format!("type `{name}` has no body"),
                 Span::default(),
             ));
         };
@@ -970,7 +970,7 @@ impl Checker {
                     _ => {
                         self.resolving_types.remove(name);
                         return Err(TypeError::new(
-                            "ADT должен быть суммой вариантов",
+                            "an ADT must be a sum of variants",
                             expr.span(),
                         ));
                     }
@@ -980,13 +980,13 @@ impl Checker {
                     let TypeExpr::Named { path, args, .. } = variant else {
                         self.resolving_types.remove(name);
                         return Err(TypeError::new(
-                            "вариант ADT должен иметь имя",
+                            "an ADT variant must have a name",
                             variant.span(),
                         ));
                     };
                     let Some(variant_name) = path.last().map(|p| p.name.clone()) else {
                         self.resolving_types.remove(name);
-                        return Err(TypeError::new("пустое имя варианта", variant.span()));
+                        return Err(TypeError::new("empty variant name", variant.span()));
                     };
                     let mut fields = Vec::new();
                     for arg in args {
@@ -1009,7 +1009,7 @@ impl Checker {
                 } = &expr
                 else {
                     self.resolving_types.remove(name);
-                    return Err(TypeError::new("ожидалась запись", expr.span()));
+                    return Err(TypeError::new("expected a record", expr.span()));
                 };
                 let mut resolved = Vec::new();
                 for (field, ty) in fields {
@@ -1019,7 +1019,7 @@ impl Checker {
                     match tail {
                         Some(ident) => Some(*param_map.get(&ident.name).ok_or_else(|| {
                             TypeError::new(
-                                format!("row-переменная `{}` не объявлена", ident.name),
+                                format!("row variable `{}` is not declared", ident.name),
                                 ident.span,
                             )
                         })?),
@@ -1068,7 +1068,7 @@ impl Checker {
             }
             TypeExpr::Named { path, args, span } => {
                 let Some(name) = path.last().map(|p| p.name.clone()) else {
-                    return Err(TypeError::new("пустое имя типа", *span));
+                    return Err(TypeError::new("empty type name", *span));
                 };
                 let full = path
                     .iter()
@@ -1077,7 +1077,7 @@ impl Checker {
                     .join("::");
                 if !self.type_visible_from(&name, &full) {
                     return Err(TypeError::new(
-                        format!("тип `{full}` не виден из текущего модуля"),
+                        format!("type `{full}` is not visible from the current module"),
                         *span,
                     ));
                 }
@@ -1086,7 +1086,7 @@ impl Checker {
                     if def.params.len() != args.len() {
                         return Err(TypeError::new(
                             format!(
-                                "тип `{name}` ожидает {} параметров, получено {}",
+                                "type `{name}` expects {} parameters, got {}",
                                 def.params.len(),
                                 args.len()
                             ),
@@ -1141,13 +1141,11 @@ impl Checker {
                             Ok(Type::Adt("TcpStream".into(), Vec::new()))
                         }
                         _ => {
-                            let mut message = format!("неизвестный тип `{name}`");
+                            let mut message = format!("unknown type `{name}`");
                             if let Some(suggestion) = self.suggest_type(&name) {
-                                message.push_str(&format!(
-                                    "; возможно, имелось в виду `{suggestion}`"
-                                ));
+                                message.push_str(&format!("; did you mean `{suggestion}`?"));
                             }
-                            Err(TypeError::new(message, *span).with_code("PL0101"))
+                            Err(TypeError::new(message, *span).with_code("SKN0101"))
                         }
                     };
                 }
@@ -1177,11 +1175,11 @@ impl Checker {
                     "Option" => Ok(Type::Adt("Option".into(), Vec::new())),
                     "Result" => Ok(Type::Adt("Result".into(), Vec::new())),
                     _ => {
-                        let mut message = format!("неизвестный тип `{name}`");
+                        let mut message = format!("unknown type `{name}`");
                         if let Some(suggestion) = self.suggest_type(&name) {
-                            message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                            message.push_str(&format!("; did you mean `{suggestion}`?"));
                         }
-                        Err(TypeError::new(message, *span).with_code("PL0101"))
+                        Err(TypeError::new(message, *span).with_code("SKN0101"))
                     }
                 }
             }
@@ -1199,7 +1197,7 @@ impl Checker {
                     match tail {
                         Some(ident) => Some(*params.get(&ident.name).ok_or_else(|| {
                             TypeError::new(
-                                format!("row-переменная `{}` не объявлена", ident.name),
+                                format!("row variable `{}` is not declared", ident.name),
                                 ident.span,
                             )
                         })?),
@@ -1222,7 +1220,7 @@ impl Checker {
             }
             TypeExpr::Unit { .. } => Ok(Type::Unit),
             TypeExpr::Sum { span, .. } => Err(TypeError::new(
-                "сумма типов допустима только в объявлении `type`",
+                "type sums are only allowed in a `type` declaration",
                 *span,
             )),
             TypeExpr::Ref {
@@ -1239,11 +1237,11 @@ impl Checker {
     }
 
     // ------------------------------------------------------------------
-    // Constructors, builtins, функции
+    // Constructors, builtins, functions
     // ------------------------------------------------------------------
 
     fn install_constructors(&mut self) -> Result<(), TypeError> {
-        // Встроенные Option/Result, если пользователь не переопределил.
+        // Built-in Option/Result unless the user has redefined them.
         self.install_builtin_constructor("None", 0, "Option", 1, 0);
         self.install_builtin_constructor("Some", 1, "Option", 1, 0);
         self.install_builtin_constructor("Ok", 1, "Result", 2, 0);
@@ -1506,7 +1504,7 @@ impl Checker {
                 Box::new(Type::List(Box::new(Type::Var(vars[0])))),
             )
         });
-        // `filter` — алиас `where`; добавим отдельно с тем же типом.
+        // `filter` is an alias of `where`; add it separately with the same type.
         if let Some(where_scheme) = self.globals.get("where").cloned() {
             self.globals.insert("filter".into(), where_scheme);
         }
@@ -1859,7 +1857,7 @@ impl Checker {
             )
         });
 
-        // Встроенные типажи: методы и границы.
+        // Built-in traits: methods and bounds.
         self.install_poly("eq", 1, |_, vars| {
             Type::Function(
                 vec![Type::Var(vars[0]), Type::Var(vars[0])],
@@ -1956,13 +1954,13 @@ impl Checker {
             let name = decl.name.name.clone();
             if self.traits.contains_key(&name) {
                 return Err(TypeError::new(
-                    format!("типаж `{name}` уже объявлен"),
+                    format!("trait `{name}` is already declared"),
                     decl.name.span,
                 ));
             }
             if decl.params.len() != 1 {
                 return Err(TypeError::new(
-                    "в v1 у типажа должен быть ровно один параметр типа",
+                    "in v1, a trait must have exactly one type parameter",
                     decl.name.span,
                 ));
             }
@@ -1977,13 +1975,13 @@ impl Checker {
                 let method_name = method.name.name.clone();
                 if self.globals.contains_key(&method_name) {
                     return Err(TypeError::new(
-                        format!("метод `{method_name}` конфликтует с существующим именем"),
+                        format!("method `{method_name}` conflicts with an existing name"),
                         method.name.span,
                     ));
                 }
                 if !self.trait_method_names.insert(method_name.clone()) {
                     return Err(TypeError::new(
-                        format!("метод типажа `{method_name}` уже объявлен"),
+                        format!("trait method `{method_name}` is already declared"),
                         method.name.span,
                     ));
                 }
@@ -2088,7 +2086,7 @@ impl Checker {
                 };
                 if !item.is_pub && item.module != module {
                     return Err(TypeError::new(
-                        format!("`{qualified}` не является публичным типажом"),
+                        format!("`{qualified}` is not a public trait"),
                         use_decl.span,
                     ));
                 }
@@ -2160,19 +2158,19 @@ impl Checker {
             let trait_name = decl.trait_name.name.clone();
             if !self.trait_visible_from(&trait_name) {
                 return Err(TypeError::new(
-                    format!("типаж `{trait_name}` не виден из текущего модуля"),
+                    format!("trait `{trait_name}` is not visible from the current module"),
                     decl.trait_name.span,
                 ));
             }
             let Some(trait_def) = self.traits.get(&trait_name).cloned() else {
                 return Err(TypeError::new(
-                    format!("неизвестный типаж `{trait_name}`"),
+                    format!("unknown trait `{trait_name}`"),
                     decl.trait_name.span,
                 ));
             };
             if decl.trait_args.len() != 1 {
                 return Err(TypeError::new(
-                    "в v1 impl должен указывать ровно один аргумент типа",
+                    "in v1, an impl must specify exactly one type argument",
                     decl.span,
                 ));
             }
@@ -2204,8 +2202,8 @@ impl Checker {
             if type_vars.is_empty() {
                 if !is_concrete_impl_type(&impl_ty) {
                     return Err(TypeError::new(
-                        "impl пока поддерживает только конкретные primitive/ADT-типы \
-                         или generic-параметры через `impl[T]`",
+                        "impl currently supports only concrete primitive/ADT types \
+                         or generic parameters via `impl[T]`",
                         decl.trait_args[0].span(),
                     ));
                 }
@@ -2214,7 +2212,7 @@ impl Checker {
                 impl_ty.free_vars(&mut used);
                 if !type_vars.iter().any(|var| used.contains(var)) {
                     return Err(TypeError::new(
-                        "generic impl не использует свои параметры типа",
+                        "generic impl does not use its type parameters",
                         decl.span,
                     ));
                 }
@@ -2224,7 +2222,7 @@ impl Checker {
                 .iter()
                 .any(|existing| existing.trait_name == trait_name && existing.ty == impl_ty)
             {
-                return Err(TypeError::new("повторный impl для этого типа", decl.span));
+                return Err(TypeError::new("duplicate impl for this type", decl.span));
             }
 
             let subst: HashMap<TypeVar, Type> = [(trait_def.param_var, impl_ty.clone())]
@@ -2242,19 +2240,19 @@ impl Checker {
                         continue;
                     }
                     return Err(TypeError::new(
-                        format!("в impl отсутствует метод `{}`", trait_method.name),
+                        format!("impl is missing method `{}`", trait_method.name),
                         decl.span,
                     ));
                 };
                 if !function.type_params.is_empty() {
                     return Err(TypeError::new(
-                        "generic-методы в impl пока не поддерживаются",
+                        "generic methods in impls are not supported yet",
                         function.span,
                     ));
                 }
                 if function.is_async {
                     return Err(TypeError::new(
-                        "async-методы в impl пока не поддерживаются",
+                        "async methods in impls are not supported yet",
                         function.span,
                     ));
                 }
@@ -2270,7 +2268,7 @@ impl Checker {
                 if function.params.len() != expected_params.len() {
                     return Err(TypeError::new(
                         format!(
-                            "метод `{}` ожидает {} параметров",
+                            "method `{}` expects {} parameters",
                             trait_method.name,
                             expected_params.len()
                         ),
@@ -2337,7 +2335,7 @@ impl Checker {
                 if !method_names.contains(&function.name.name) {
                     return Err(TypeError::new(
                         format!(
-                            "метод `{}` не объявлен в типаже `{trait_name}`",
+                            "method `{}` is not declared in trait `{trait_name}`",
                             function.name.name
                         ),
                         function.name.span,
@@ -2383,7 +2381,7 @@ impl Checker {
                 .is_some()
             {
                 return Err(TypeError::new(
-                    format!("отношение `{}` уже объявлено", decl.name.name),
+                    format!("relation `{}` is already declared", decl.name.name),
                     decl.name.span,
                 ));
             }
@@ -2394,14 +2392,14 @@ impl Checker {
         for fact in facts {
             let Some(relation) = self.relations.get(&fact.name.name).cloned() else {
                 return Err(TypeError::new(
-                    format!("факт для неизвестного отношения `{}`", fact.name.name),
+                    format!("fact for unknown relation `{}`", fact.name.name),
                     fact.name.span,
                 ));
             };
             if relation.params.len() != fact.args.len() {
                 return Err(TypeError::new(
                     format!(
-                        "факт `{}` ожидает {} аргументов, получено {}",
+                        "fact `{}` expects {} arguments, got {}",
                         fact.name.name,
                         relation.params.len(),
                         fact.args.len()
@@ -2421,14 +2419,14 @@ impl Checker {
         for table in tables {
             let Some(relation) = self.relations.get_mut(&table.name.name) else {
                 return Err(TypeError::new(
-                    format!("table для неизвестного отношения `{}`", table.name.name),
+                    format!("table for unknown relation `{}`", table.name.name),
                     table.name.span,
                 ));
             };
             if relation.params.len() != table.arity {
                 return Err(TypeError::new(
                     format!(
-                        "table `{}` ожидает арность {}, отношение имеет {}",
+                        "table `{}` expects arity {}, the relation has {}",
                         table.name.name,
                         table.arity,
                         relation.params.len()
@@ -2464,7 +2462,7 @@ impl Checker {
         for name in fields {
             let Some(ty) = vars.get(&name) else {
                 return Err(TypeError::new(
-                    format!("не удалось вывести тип логической переменной `?{name}`"),
+                    format!("could not infer the type of logic variable `?{name}`"),
                     span,
                 ));
             };
@@ -2488,15 +2486,12 @@ impl Checker {
             LogicGoal::True { .. } | LogicGoal::Cut { .. } => Ok(()),
             LogicGoal::Atom { name, args, span } => {
                 let Some(relation) = self.relations.get(name).cloned() else {
-                    return Err(TypeError::new(
-                        format!("неизвестное отношение `{name}`"),
-                        *span,
-                    ));
+                    return Err(TypeError::new(format!("unknown relation `{name}`"), *span));
                 };
                 if relation.params.len() != args.len() {
                     return Err(TypeError::new(
                         format!(
-                            "отношение `{name}` ожидает {} аргументов, получено {}",
+                            "relation `{name}` expects {} arguments, got {}",
                             relation.params.len(),
                             args.len()
                         ),
@@ -2552,7 +2547,7 @@ impl Checker {
                                 branch_sorted.sort();
                                 if sorted != branch_sorted {
                                     return Err(TypeError::new(
-                                        "ветви or связывают разные ?переменные",
+                                        "or branches bind different ?variables",
                                         *span,
                                     ));
                                 }
@@ -2580,7 +2575,7 @@ impl Checker {
                 for name in logic_goal_vars(goal) {
                     if !vars.contains_key(&name) {
                         return Err(TypeError::new(
-                            format!("`not`: переменная `{name}` должна быть связана до not"),
+                            format!("`not`: variable `{name}` must be bound before not"),
                             *span,
                         ));
                     }
@@ -2590,7 +2585,7 @@ impl Checker {
             LogicGoal::Is { target, expr, span } => {
                 let ty = self.logic_arith_type(expr, vars, *span)?;
                 let LogicTerm::Var { name, .. } = target else {
-                    return Err(TypeError::new("`is` слева ожидается переменная", *span));
+                    return Err(TypeError::new("`is` expects a variable on the left", *span));
                 };
                 let existing = vars.get(name).cloned();
                 if let Some(existing) = existing {
@@ -2656,7 +2651,7 @@ impl Checker {
             Expr::Float { .. } => Ok(Type::Float),
             Expr::Ident(ident) => vars.get(&ident.name).cloned().ok_or_else(|| {
                 TypeError::new(
-                    format!("`is`: переменная `{}` должна быть связана", ident.name),
+                    format!("`is`: variable `{}` must be bound", ident.name),
                     span,
                 )
             }),
@@ -2688,7 +2683,7 @@ impl Checker {
                 }
             }
             other => Err(TypeError::new(
-                format!("`is`: неподдерживаемое выражение {}", other.span().start),
+                format!("`is`: unsupported expression {}", other.span().start),
                 span,
             )),
         }
@@ -2719,7 +2714,7 @@ impl Checker {
 
             if type_map.len() != decl.type_params.len() {
                 return Err(TypeError::new(
-                    "параметры типа должны иметь разные имена",
+                    "type parameters must have distinct names",
                     decl.name.span,
                 ));
             }
@@ -2733,13 +2728,16 @@ impl Checker {
                 for bound in &param.bounds {
                     if !self.is_known_trait(&bound.name) {
                         return Err(TypeError::new(
-                            format!("неизвестный типаж `{}`", bound.name),
+                            format!("unknown trait `{}`", bound.name),
                             bound.span,
                         ));
                     }
                     if !self.trait_visible_from(&bound.name) {
                         return Err(TypeError::new(
-                            format!("типаж `{}` не виден из текущего модуля", bound.name),
+                            format!(
+                                "trait `{}` is not visible from the current module",
+                                bound.name
+                            ),
                             bound.span,
                         ));
                     }
@@ -2759,7 +2757,7 @@ impl Checker {
             if self.trait_method_names.contains(&decl.name.name) {
                 return Err(TypeError::new(
                     format!(
-                        "имя функции `{}` конфликтует с методом типажа",
+                        "function name `{}` conflicts with a trait method",
                         decl.name.name
                     ),
                     decl.name.span,
@@ -2791,7 +2789,7 @@ impl Checker {
                 if previous.module != module {
                     return Err(TypeError::new(
                         format!(
-                            "функция `{}` объявлена и как `{}`, и как `{}`",
+                            "function `{}` is declared both as `{}` and as `{}`",
                             decl.name.name, previous.qualified, qualified
                         ),
                         decl.name.span,
@@ -2849,13 +2847,13 @@ impl Checker {
                 };
                 let qualified = segments.join("::");
                 let Some(item) = self.qualified_functions.get(&qualified) else {
-                    // Это может быть тип/типаж/отношение; функции проверяются здесь,
-                    // остальные namespace-проверки появятся отдельно.
+                    // This may be a type/trait/relation; functions are checked here,
+                    // other namespace checks will come separately.
                     continue;
                 };
                 if !item.is_pub && item.module != module {
                     return Err(TypeError::new(
-                        format!("`{qualified}` не является публичной функцией"),
+                        format!("`{qualified}` is not a public function"),
                         use_decl.span,
                     ));
                 }
@@ -2925,11 +2923,8 @@ impl Checker {
                     "sync" => "Sync",
                     other => {
                         errors.push(
-                            TypeError::new(
-                                format!("неизвестный атрибут `@{other}`"),
-                                attribute.span,
-                            )
-                            .with_code("PL0105"),
+                            TypeError::new(format!("unknown attribute `@{other}`"), attribute.span)
+                                .with_code("SKN0105"),
                         );
                         continue;
                     }
@@ -2938,11 +2933,11 @@ impl Checker {
                     errors.push(
                         TypeError::new(
                             format!(
-                                "`@{name_attr}`: тип `{name}` содержит поля, не реализующие {trait_name}"
+                                "`@{name_attr}`: type `{name}` has fields that do not implement {trait_name}"
                             ),
                             attribute.span,
                         )
-                        .with_code("PL0106"),
+                        .with_code("SKN0106"),
                     );
                     continue;
                 }
@@ -2995,7 +2990,7 @@ impl Checker {
             if function.name == "main" {
                 if function.params.len() > 1 {
                     errors.push(TypeError::new(
-                        "`main` может принимать 0 или 1 аргумент",
+                        "`main` may take 0 or 1 arguments",
                         function.span,
                     ));
                     continue;
@@ -3029,11 +3024,8 @@ impl Checker {
                     "sync" => "Sync",
                     other => {
                         errors.push(
-                            TypeError::new(
-                                format!("неизвестный атрибут `@{other}`"),
-                                attribute.span,
-                            )
-                            .with_code("PL0105"),
+                            TypeError::new(format!("unknown attribute `@{other}`"), attribute.span)
+                                .with_code("SKN0105"),
                         );
                         continue;
                     }
@@ -3044,10 +3036,10 @@ impl Checker {
                     if !self.type_satisfies_attribute(&ty, trait_name) {
                         errors.push(
                             TypeError::new(
-                                format!("`@{name}`: тип {ty} не {trait_name}"),
+                                format!("`@{name}`: type {ty} is not {trait_name}"),
                                 attribute.span,
                             )
-                            .with_code("PL0106"),
+                            .with_code("SKN0106"),
                         );
                         all_ok = false;
                     }
@@ -3056,10 +3048,10 @@ impl Checker {
                 if !self.type_satisfies_attribute(&ret, trait_name) {
                     errors.push(
                         TypeError::new(
-                            format!("`@{name}`: возвращаемый тип {ret} не {trait_name}"),
+                            format!("`@{name}`: return type {ret} is not {trait_name}"),
                             attribute.span,
                         )
-                        .with_code("PL0106"),
+                        .with_code("SKN0106"),
                     );
                     all_ok = false;
                 }
@@ -3123,7 +3115,7 @@ impl Checker {
     }
 
     // ------------------------------------------------------------------
-    // Окружение
+    // Environment
     // ------------------------------------------------------------------
 
     fn push_scope(&mut self) {
@@ -3158,7 +3150,7 @@ impl Checker {
         for (name, owner) in owners {
             if owner.linear && owner.state != OwnerState::Moved {
                 return Err(TypeError::new(
-                    format!("linear-значение `{name}` не потреблено"),
+                    format!("linear value `{name}` is not consumed"),
                     owner.span,
                 ));
             }
@@ -3206,7 +3198,7 @@ impl Checker {
             for (name, owner) in scope {
                 if owner.linear && owner.state != OwnerState::Moved {
                     return Err(TypeError::new(
-                        format!("linear-значение `{name}` не потреблено перед return"),
+                        format!("linear value `{name}` is not consumed before return"),
                         span,
                     ));
                 }
@@ -3350,13 +3342,13 @@ impl Checker {
                     if moved {
                         if owner.linear {
                             return Err(TypeError::new(
-                                format!("linear-значение `{name}` потребляется не во всех ветках"),
+                                format!("linear value `{name}` is not consumed in all branches"),
                                 span,
                             ));
                         }
                         OwnerState::Moved
                     } else {
-                        // Заимствования внутри ветки заканчиваются вместе с её блоком.
+                        // Borrows inside a branch end together with its block.
                         OwnerState::Available
                     }
                 };
@@ -3398,7 +3390,7 @@ impl Checker {
             | Type::Never
             | Type::Ref { .. }
             | Type::Function(_, _)
-            // Для generic-кода M3 предполагает Copy-поведение неизвестного T.
+            // For generic code, M3 assumes Copy behavior for an unknown T.
             | Type::Var(_) => true,
             Type::Adt(name, _)
                 if matches!(
@@ -3430,7 +3422,7 @@ impl Checker {
                 value: Some(expr), ..
             }) => self.ensure_ref_return(expr, expr.span()),
             _ => Err(TypeError::new(
-                "возврат ссылки должен быть прямым выражением ref-параметра (M3c)",
+                "a reference return must be a direct ref-parameter expression (M3c)",
                 block.span,
             )),
         }
@@ -3451,13 +3443,11 @@ impl Checker {
                 return match (&return_lifetime, &param.lifetime) {
                     (Some(ret), Some(param_life)) if ret == param_life => Ok(()),
                     (Some(ret), Some(param_life)) => Err(TypeError::new(
-                        format!(
-                            "несовпадение лайфтаймов: возвращается '{ret}, параметр '{param_life}"
-                        ),
+                        format!("lifetime mismatch: returning '{ret}, parameter is '{param_life}"),
                         span,
                     )),
                     (Some(ret), None) => Err(TypeError::new(
-                        format!("для возврата &'{ret} у параметра нужен явный лайфтайм"),
+                        format!("returning &'{ret} requires an explicit lifetime on the parameter"),
                         span,
                     )),
                     (None, _) => Ok(()),
@@ -3466,7 +3456,7 @@ impl Checker {
         }
 
         Err(TypeError::new(
-            "возврат ссылки разрешён только напрямую из ref-параметра (M3d)",
+            "a reference return is only allowed directly from a ref parameter (M3d)",
             span,
         ))
     }
@@ -3477,15 +3467,15 @@ impl Checker {
         };
         match owner.state {
             OwnerState::Moved => Err(TypeError::new(
-                format!("значение `{name}` уже перемещено"),
+                format!("value `{name}` has already been moved"),
                 span,
             )),
             OwnerState::MutBorrowed => Err(TypeError::new(
-                format!("`{name}` заимствовано как `&mut`"),
+                format!("`{name}` is borrowed as `&mut`"),
                 span,
             )),
             OwnerState::Shared(_) if !Self::is_copy_type(&owner.ty) => Err(TypeError::new(
-                format!("нельзя переместить `{name}`: оно заимствовано"),
+                format!("cannot move `{name}`: it is borrowed"),
                 span,
             )),
             _ => Ok(()),
@@ -3498,15 +3488,15 @@ impl Checker {
         };
         match owner.state {
             OwnerState::Moved => Err(TypeError::new(
-                format!("значение `{name}` уже перемещено"),
+                format!("value `{name}` has already been moved"),
                 span,
             )),
             OwnerState::MutBorrowed => Err(TypeError::new(
-                format!("`{name}` заимствовано как `&mut`"),
+                format!("`{name}` is borrowed as `&mut`"),
                 span,
             )),
             OwnerState::Shared(_) if !Self::is_copy_type(&owner.ty) => Err(TypeError::new(
-                format!("нельзя переместить `{name}`: оно заимствовано"),
+                format!("cannot move `{name}`: it is borrowed"),
                 span,
             )),
             _ => {
@@ -3514,7 +3504,7 @@ impl Checker {
                     && (!owner.field_shared.is_empty() || !owner.field_mut.is_empty())
                 {
                     return Err(TypeError::new(
-                        format!("нельзя переместить `{name}`: заимствованы поля"),
+                        format!("cannot move `{name}`: its fields are borrowed"),
                         span,
                     ));
                 }
@@ -3545,8 +3535,8 @@ impl Checker {
 
     fn infer_ref(&mut self, mutable: bool, expr: &Expr, span: Span) -> Result<Type, TypeError> {
         let Some((root, path)) = borrow_place(expr) else {
-            // Ссылка на временное значение: владелец не отслеживается, но
-            // runtime держит значение в Rc<RefCell<...>>, пока жива ссылка.
+            // Reference to a temporary: the owner is not tracked, but
+            // the runtime keeps the value in Rc<RefCell<...>> while the reference lives.
             let inner = self.infer_expr(expr)?;
             return Ok(Type::Ref {
                 mutable,
@@ -3562,16 +3552,13 @@ impl Checker {
             .unwrap_or(false);
         if mutable && !path.is_empty() && root_is_str {
             return Err(TypeError::new(
-                "нельзя взять `&mut` на индекс строки: UTF-8",
+                "cannot take `&mut` of a string index: UTF-8",
                 span,
             ));
         }
 
         let Some(owner) = self.find_owner_mut(&root) else {
-            return Err(TypeError::new(
-                format!("нельзя взять заимствование у `{root}`"),
-                span,
-            ));
+            return Err(TypeError::new(format!("cannot borrow `{root}`"), span));
         };
 
         let place = if path.is_empty() {
@@ -3583,7 +3570,7 @@ impl Checker {
         if path.is_empty() {
             if !owner.field_shared.is_empty() || !owner.field_mut.is_empty() {
                 return Err(TypeError::new(
-                    format!("нельзя заимствовать `{root}` целиком: заимствованы поля"),
+                    format!("cannot borrow `{root}` as a whole: its fields are borrowed"),
                     span,
                 ));
             }
@@ -3592,12 +3579,12 @@ impl Checker {
                     OwnerState::Available => owner.state = OwnerState::MutBorrowed,
                     OwnerState::Moved => {
                         return Err(TypeError::new(
-                            format!("значение `{root}` уже перемещено"),
+                            format!("value `{root}` has already been moved"),
                             span,
                         ));
                     }
                     _ => {
-                        return Err(TypeError::new(format!("нельзя взять `&mut {root}`"), span));
+                        return Err(TypeError::new(format!("cannot take `&mut {root}`"), span));
                     }
                 }
             } else {
@@ -3606,13 +3593,13 @@ impl Checker {
                     OwnerState::Shared(count) => owner.state = OwnerState::Shared(count + 1),
                     OwnerState::Moved => {
                         return Err(TypeError::new(
-                            format!("значение `{root}` уже перемещено"),
+                            format!("value `{root}` has already been moved"),
                             span,
                         ));
                     }
                     OwnerState::MutBorrowed => {
                         return Err(TypeError::new(
-                            format!("нельзя взять `&{root}`: уже есть `&mut`"),
+                            format!("cannot take `&{root}`: there is already a `&mut`"),
                             span,
                         ));
                     }
@@ -3621,7 +3608,7 @@ impl Checker {
         } else {
             if owner.state != OwnerState::Available {
                 return Err(TypeError::new(
-                    format!("нельзя заимствовать `{place}`: заимствована запись"),
+                    format!("cannot borrow `{place}`: the record is borrowed"),
                     span,
                 ));
             }
@@ -3632,7 +3619,10 @@ impl Checker {
                     .chain(owner.field_shared.keys())
                     .any(|existing| paths_conflict(existing, &path));
                 if conflict {
-                    return Err(TypeError::new(format!("`{place}` уже заимствовано"), span));
+                    return Err(TypeError::new(
+                        format!("`{place}` is already borrowed"),
+                        span,
+                    ));
                 }
                 owner.field_mut.insert(path.clone());
             } else {
@@ -3642,7 +3632,7 @@ impl Checker {
                     .any(|existing| paths_conflict(existing, &path));
                 if conflict {
                     return Err(TypeError::new(
-                        format!("нельзя взять `&{place}`: уже есть `&mut`"),
+                        format!("cannot take `&{place}`: there is already a `&mut`"),
                         span,
                     ));
                 }
@@ -3684,7 +3674,7 @@ impl Checker {
                         format!("{root}.{}", path.join("."))
                     };
                     return Err(TypeError::new(
-                        format!("`{place}` заимствовано как `&mut`"),
+                        format!("`{place}` is borrowed as `&mut`"),
                         span,
                     ));
                 }
@@ -3699,11 +3689,11 @@ impl Checker {
                 if let Some(owner) = self.find_owner(&ident.name) {
                     match owner.state {
                         OwnerState::Moved => Err(TypeError::new(
-                            format!("значение `{}` уже перемещено", ident.name),
+                            format!("value `{}` has already been moved", ident.name),
                             ident.span,
                         )),
                         OwnerState::MutBorrowed => Err(TypeError::new(
-                            format!("`{}` заимствовано как `&mut`", ident.name),
+                            format!("`{}` is borrowed as `&mut`", ident.name),
                             ident.span,
                         )),
                         _ => Ok(owner.ty.clone()),
@@ -3728,10 +3718,7 @@ impl Checker {
                 let reference = self.infer_expr(expr)?;
                 match self.resolve(&reference) {
                     Type::Ref { inner, .. } => Ok(*inner),
-                    other => Err(TypeError::new(
-                        format!("нельзя разыменовать {other}"),
-                        *span,
-                    )),
+                    other => Err(TypeError::new(format!("cannot dereference {other}"), *span)),
                 }
             }
             _ => self.infer_expr(expr),
@@ -3752,7 +3739,7 @@ impl Checker {
                 }
                 let Some(tail) = tail else {
                     return Err(TypeError::new(
-                        format!("в записи нет поля `{}`", field.name),
+                        format!("record has no field `{}`", field.name),
                         span,
                     ));
                 };
@@ -3784,7 +3771,10 @@ impl Checker {
                 )?;
                 Ok(field_ty)
             }
-            other => Err(TypeError::new(format!("нельзя взять поле у {other}"), span)),
+            other => Err(TypeError::new(
+                format!("cannot access a field on {other}"),
+                span,
+            )),
         }
     }
 
@@ -3803,10 +3793,10 @@ impl Checker {
                     if index >= 0 && (index as usize) < items.len() {
                         Ok(items[index as usize].clone())
                     } else {
-                        Err(TypeError::new("индекс кортежа вне диапазона", span))
+                        Err(TypeError::new("tuple index out of range", span))
                     }
                 } else {
-                    Err(TypeError::new("индекс кортежа должен быть литералом", span))
+                    Err(TypeError::new("tuple index must be a literal", span))
                 }
             }
             Type::Var(_) => {
@@ -3815,7 +3805,7 @@ impl Checker {
                 Ok(inner)
             }
             other => Err(TypeError::new(
-                format!("индексация не применима к {other}"),
+                format!("indexing is not applicable to {other}"),
                 span,
             )),
         }
@@ -3839,7 +3829,7 @@ impl Checker {
                         inner.push(ch);
                     }
                     if !closed {
-                        return Err(TypeError::new("незавершённая интерполяция в строке", span));
+                        return Err(TypeError::new("unterminated interpolation in string", span));
                     }
                     let name = inner.split(':').next().unwrap_or("").trim();
                     if name.is_empty()
@@ -3848,14 +3838,14 @@ impl Checker {
                         })
                     {
                         return Err(TypeError::new(
-                            format!("в интерполяции ожидалось имя переменной, получено `{name}`"),
+                            format!("expected a variable name in interpolation, got `{name}`"),
                             span,
                         ));
                     }
                     let scheme = self.lookup(name).ok_or_else(|| {
-                        let mut message = format!("неизвестная переменная `{name}` в строке");
+                        let mut message = format!("unknown variable `{name}` in string");
                         if let Some(suggestion) = self.suggest_name(name) {
-                            message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                            message.push_str(&format!("; did you mean `{suggestion}`?"));
                         }
                         TypeError::new(message, span)
                     })?;
@@ -3863,7 +3853,7 @@ impl Checker {
                     let resolved = self.resolve(&ty);
                     if !builtin_type_supports_trait(&resolved, "Show") {
                         return Err(TypeError::new(
-                            format!("значение `{name}` нельзя интерполировать: нет Show"),
+                            format!("value `{name}` cannot be interpolated: no Show"),
                             span,
                         ));
                     }
@@ -3914,7 +3904,7 @@ impl Checker {
     }
 
     // ------------------------------------------------------------------
-    // Унификация и подстановка
+    // Unification and substitution
     // ------------------------------------------------------------------
 
     fn fresh_var(&mut self) -> TypeVar {
@@ -4086,7 +4076,7 @@ impl Checker {
                 }
                 if self.rigid.contains(a) && self.rigid.contains(b) {
                     return Err(format!(
-                        "нельзя отождествить параметры типа {} и {}",
+                        "cannot equate type parameters {} and {}",
                         self.var_label(*a),
                         self.var_label(*b)
                     ));
@@ -4101,12 +4091,12 @@ impl Checker {
             (Type::Var(var), ty) => {
                 if self.rigid.contains(var) {
                     return Err(format!(
-                        "параметр типа {} нельзя специализировать до {ty}",
+                        "type parameter {} cannot be specialized to {ty}",
                         self.var_label(*var)
                     ));
                 }
                 if self.occurs(*var, ty) {
-                    return Err(format!("рекурсивный тип: {} = {ty}", self.var_label(*var)));
+                    return Err(format!("recursive type: {} = {ty}", self.var_label(*var)));
                 }
                 self.subst.insert(*var, ty.clone());
                 Ok(())
@@ -4114,12 +4104,12 @@ impl Checker {
             (ty, Type::Var(var)) => {
                 if self.rigid.contains(var) {
                     return Err(format!(
-                        "параметр типа {} нельзя специализировать до {ty}",
+                        "type parameter {} cannot be specialized to {ty}",
                         self.var_label(*var)
                     ));
                 }
                 if self.occurs(*var, ty) {
-                    return Err(format!("рекурсивный тип: {} = {ty}", self.var_label(*var)));
+                    return Err(format!("recursive type: {} = {ty}", self.var_label(*var)));
                 }
                 self.subst.insert(*var, ty.clone());
                 Ok(())
@@ -4134,7 +4124,7 @@ impl Checker {
             (Type::List(a), Type::List(b)) => self.unify(a, b),
             (Type::Tuple(a), Type::Tuple(b)) => {
                 if a.len() != b.len() {
-                    return Err(format!("разная длина кортежей: {left} и {right}"));
+                    return Err(format!("tuple lengths differ: {left} and {right}"));
                 }
                 for (a, b) in a.iter().zip(b.iter()) {
                     self.unify(a, b)?;
@@ -4166,18 +4156,18 @@ impl Checker {
                 },
             ) => {
                 if a_mutable != b_mutable {
-                    return Err(format!("разные виды ссылок: {left} и {right}"));
+                    return Err(format!("different reference kinds: {left} and {right}"));
                 }
                 if let (Some(a), Some(b)) = (a_lifetime, b_lifetime) {
                     if a != b {
-                        return Err(format!("разные лайфтаймы: '{a} и '{b}"));
+                        return Err(format!("different lifetimes: '{a} and '{b}"));
                     }
                 }
                 self.unify(a_inner, b_inner)
             }
             (Type::Function(a_args, a_ret), Type::Function(b_args, b_ret)) => {
                 if a_args.len() != b_args.len() {
-                    return Err(format!("разная арность функций: {left} и {right}"));
+                    return Err(format!("function arities differ: {left} and {right}"));
                 }
                 for (a, b) in a_args.iter().zip(b_args.iter()) {
                     self.unify(a, b)?;
@@ -4186,14 +4176,14 @@ impl Checker {
             }
             (Type::Adt(a_name, a_args), Type::Adt(b_name, b_args)) => {
                 if a_name != b_name || a_args.len() != b_args.len() {
-                    return Err(format!("разные типы: {left} и {right}"));
+                    return Err(format!("different types: {left} and {right}"));
                 }
                 for (a, b) in a_args.iter().zip(b_args.iter()) {
                     self.unify(a, b)?;
                 }
                 Ok(())
             }
-            _ => Err(format!("несовместимые типы: {left} и {right}")),
+            _ => Err(format!("incompatible types: {left} and {right}")),
         }
     }
 
@@ -4226,12 +4216,12 @@ impl Checker {
                 if extra_a.is_empty() && extra_b.is_empty() {
                     Ok(())
                 } else {
-                    Err("несовместимые закрытые записи".into())
+                    Err("incompatible closed records".into())
                 }
             }
             (Some(var), None) => {
                 if let Some((name, _)) = extra_a.first() {
-                    return Err(format!("в записи не хватает поля `{name}`"));
+                    return Err(format!("record is missing field `{name}`"));
                 }
                 self.unify(
                     &Type::Var(var),
@@ -4243,7 +4233,7 @@ impl Checker {
             }
             (None, Some(var)) => {
                 if let Some((name, _)) = extra_b.first() {
-                    return Err(format!("в записи не хватает поля `{name}`"));
+                    return Err(format!("record is missing field `{name}`"));
                 }
                 self.unify(
                     &Type::Var(var),
@@ -4255,7 +4245,7 @@ impl Checker {
             }
             (Some(a), Some(b)) => {
                 if !extra_a.is_empty() || !extra_b.is_empty() {
-                    return Err("пока нельзя объединить открытые записи с разными полями".into());
+                    return Err("cannot yet merge open records with different fields".into());
                 }
                 self.unify(&Type::Var(a), &Type::Var(b))
             }
@@ -4307,7 +4297,7 @@ impl Checker {
                                 .cloned()
                                 .unwrap_or_else(|| format!("t{}", unresolved.0));
                             return Err(TypeError::new(
-                                format!("не удалось доказать границу `{trait_name}` для {name}"),
+                                format!("could not prove bound `{trait_name}` for {name}"),
                                 *span,
                             ));
                         }
@@ -4317,7 +4307,7 @@ impl Checker {
                     for trait_name in traits {
                         if !self.type_supports_trait(&ty, trait_name) {
                             return Err(TypeError::new(
-                                format!("тип {ty} не реализует `{trait_name}`"),
+                                format!("type {ty} does not implement `{trait_name}`"),
                                 *span,
                             ));
                         }
@@ -4329,7 +4319,7 @@ impl Checker {
     }
 
     // ------------------------------------------------------------------
-    // Вывод выражений
+    // Expression inference
     // ------------------------------------------------------------------
 
     fn infer_block(&mut self, block: &Block) -> Result<Type, TypeError> {
@@ -4477,39 +4467,39 @@ impl Checker {
                 match target {
                     Expr::Ident(ident) => {
                         let scheme = self.lookup(&ident.name).ok_or_else(|| {
-                            TypeError::new(
-                                format!("неизвестная переменная `{}`", ident.name),
-                                ident.span,
-                            )
+                            TypeError::new(format!("unknown variable `{}`", ident.name), ident.span)
                         })?;
                         let target_ty = self.instantiate(&scheme);
                         self.unify_or(&target_ty, &value_ty, target.span())?;
 
                         let Some(owner) = self.find_owner_mut(&ident.name) else {
                             return Err(TypeError::new(
-                                format!("неизвестная переменная `{}`", ident.name),
+                                format!("unknown variable `{}`", ident.name),
                                 ident.span,
                             ));
                         };
                         if !owner.field_shared.is_empty() || !owner.field_mut.is_empty() {
                             return Err(TypeError::new(
-                                format!("нельзя присвоить `{}`: заимствованы поля", ident.name),
+                                format!(
+                                    "cannot assign to `{}`: its fields are borrowed",
+                                    ident.name
+                                ),
                                 ident.span,
                             ));
                         }
                         match owner.state {
                             OwnerState::Moved => Err(TypeError::new(
-                                format!("значение `{}` уже перемещено", ident.name),
+                                format!("value `{}` has already been moved", ident.name),
                                 ident.span,
                             )),
                             OwnerState::MutBorrowed | OwnerState::Shared(_) => Err(TypeError::new(
-                                format!("нельзя присвоить `{}`: оно заимствовано", ident.name),
+                                format!("cannot assign to `{}`: it is borrowed", ident.name),
                                 ident.span,
                             )),
                             OwnerState::Available => {
                                 if owner.linear {
                                     Err(TypeError::new(
-                                        "нельзя переприсвоить linear-значение; сначала потреби его",
+                                        "cannot reassign a linear value; consume it first",
                                         ident.span,
                                     ))
                                 } else {
@@ -4529,13 +4519,13 @@ impl Checker {
                             Type::Ref { mutable: true, .. } => {}
                             Type::Ref { mutable: false, .. } => {
                                 return Err(TypeError::new(
-                                    "нельзя писать через `&T`; нужна `&mut T`",
+                                    "cannot write through `&T`; `&mut T` is required",
                                     *span,
                                 ));
                             }
                             other => {
                                 return Err(TypeError::new(
-                                    format!("нельзя разыменовать {other}"),
+                                    format!("cannot dereference {other}"),
                                     *span,
                                 ));
                             }
@@ -4544,7 +4534,7 @@ impl Checker {
                         Ok(Type::Unit)
                     }
                     other => Err(TypeError::new(
-                        "присваивание поддерживается только для переменных",
+                        "assignment is only supported for variables",
                         other.span(),
                     )),
                 }
@@ -4554,7 +4544,7 @@ impl Checker {
                 if let Some(Expr::Lambda { body, .. }) = value {
                     if self.lambda_captures_ref(body) {
                         return Err(TypeError::new(
-                            "нельзя вернуть замыкание, захватывающее ссылку (M3g)",
+                            "cannot return a closure that captures a reference (M3g)",
                             *span,
                         ));
                     }
@@ -4567,10 +4557,13 @@ impl Checker {
                     .current_return
                     .last()
                     .cloned()
-                    .ok_or_else(|| TypeError::new("`return` вне функции", *span))?;
+                    .ok_or_else(|| TypeError::new("`return` outside a function", *span))?;
                 if contains_ref(&value_ty) {
                     let Some(expr) = value else {
-                        return Err(TypeError::new("возврат ссылки без выражения", *span));
+                        return Err(TypeError::new(
+                            "reference return without an expression",
+                            *span,
+                        ));
                     };
                     self.ensure_ref_return(expr, *span)?;
                 }
@@ -4586,8 +4579,8 @@ impl Checker {
                 let before = self.snapshot_owners();
                 let body_result = self.infer_block(body);
                 let after = self.snapshot_owners();
-                // `while true { ...; break }` исполняется не более одного раза,
-                // поэтому состояние после тела можно взять как выходное.
+                // `while true { ...; break }` runs at most once,
+                // so the state after the body can be used as the exit state.
                 let single_pass = matches!(cond, Expr::Bool { value: true, .. })
                     && block_exits_after_single_pass(body);
                 let merged = if single_pass {
@@ -4622,7 +4615,7 @@ impl Checker {
                     }
                     other => {
                         return Err(TypeError::new(
-                            format!("`for` не может итерировать {other}"),
+                            format!("`for` cannot iterate over {other}"),
                             *span,
                         ));
                     }
@@ -4675,7 +4668,10 @@ impl Checker {
                     .any(|scope| scope.contains_key(&ident.name));
                 if !is_local && !self.variant_visible_from(&ident.name, false) {
                     return Err(TypeError::new(
-                        format!("вариант `{}` не виден из текущего модуля", ident.name),
+                        format!(
+                            "variant `{}` is not visible from the current module",
+                            ident.name
+                        ),
                         ident.span,
                     ));
                 }
@@ -4683,13 +4679,13 @@ impl Checker {
                     if let Some(visibility) = self.function_modules.get(&ident.name) {
                         if !self.function_visible_from(visibility) {
                             let from = if self.current_module.is_empty() {
-                                "верхнего уровня".to_string()
+                                "the top level".to_string()
                             } else {
-                                format!("модуля `{}`", self.current_module.join("::"))
+                                format!("module `{}`", self.current_module.join("::"))
                             };
                             return Err(TypeError::new(
                                 format!(
-                                    "функция `{}` не видна из {from}; добавьте `use {}`",
+                                    "function `{}` is not visible from {from}; add `use {}`",
                                     ident.name, visibility.qualified
                                 ),
                                 ident.span,
@@ -4703,9 +4699,9 @@ impl Checker {
                     self.use_owner(&ident.name, ident.span)?;
                 }
                 let scheme = self.lookup(&ident.name).ok_or_else(|| {
-                    let mut message = format!("неизвестное имя `{}`", ident.name);
+                    let mut message = format!("unknown name `{}`", ident.name);
                     if let Some(suggestion) = self.suggest_name(&ident.name) {
-                        message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                        message.push_str(&format!("; did you mean `{suggestion}`?"));
                     }
                     TypeError::new(message, ident.span)
                 })?;
@@ -4723,7 +4719,7 @@ impl Checker {
                     .unwrap_or("");
                 if !self.variant_visible_from(last_name, segments.len() > 1) {
                     return Err(TypeError::new(
-                        format!("вариант `{last_name}` не виден из текущего модуля"),
+                        format!("variant `{last_name}` is not visible from the current module"),
                         *span,
                     ));
                 }
@@ -4733,7 +4729,7 @@ impl Checker {
                         && !self.current_module.starts_with(&visibility.module)
                     {
                         return Err(TypeError::new(
-                            format!("функция `{full}` не является публичной"),
+                            format!("function `{full}` is not public"),
                             *span,
                         ));
                     }
@@ -4743,12 +4739,12 @@ impl Checker {
                 }
                 let last = segments.last().unwrap();
                 let scheme = self.lookup(&last.name).ok_or_else(|| {
-                    let mut message = format!("неизвестный путь `{full}`");
+                    let mut message = format!("unknown path `{full}`");
                     let suggestion = self
                         .suggest_name(&full)
                         .or_else(|| self.suggest_name(&last.name));
                     if let Some(suggestion) = suggestion {
-                        message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                        message.push_str(&format!("; did you mean `{suggestion}`?"));
                     }
                     TypeError::new(message, *span)
                 })?;
@@ -4901,7 +4897,7 @@ impl Checker {
             } => {
                 let subject_ty = self.infer_expr(scrutinee)?;
                 if arms.is_empty() {
-                    return Err(TypeError::new("`match` без веток", *span));
+                    return Err(TypeError::new("`match` with no arms", *span));
                 }
 
                 let before = self.snapshot_owners();
@@ -4961,9 +4957,9 @@ impl Checker {
             }
             Expr::Quote { name, span } => {
                 let scheme = self.lookup(&name.name).ok_or_else(|| {
-                    let mut message = format!("неизвестное слово `{}`", name.name);
+                    let mut message = format!("unknown word `{}`", name.name);
                     if let Some(suggestion) = self.suggest_name(&name.name) {
-                        message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
+                        message.push_str(&format!("; did you mean `{suggestion}`?"));
                     }
                     TypeError::new(message, *span)
                 })?;
@@ -4980,7 +4976,7 @@ impl Checker {
                         if used && !self.type_supports_trait(&owner.ty, "Send") {
                             return Err(TypeError::new(
                                 format!(
-                                    "spawn: захваченное значение `{name}` типа {} не Send",
+                                    "spawn: captured value `{name}` of type {} is not Send",
                                     owner.ty
                                 ),
                                 *span,
@@ -4991,7 +4987,7 @@ impl Checker {
                 let ty = self.infer_block(block)?;
                 if !self.type_supports_trait(&ty, "Send") {
                     return Err(TypeError::new(
-                        format!("spawn: результат типа {ty} не является Send"),
+                        format!("spawn: result of type {ty} is not Send"),
                         *span,
                     ));
                 }
@@ -5004,7 +5000,7 @@ impl Checker {
                         Ok(args[0].clone())
                     }
                     other => Err(TypeError::new(
-                        format!("await ожидает Task[T], получено {other}"),
+                        format!("await expects Task[T], got {other}"),
                         *span,
                     )),
                 }
@@ -5025,11 +5021,11 @@ impl Checker {
     }
 
     fn infer_pipeline(&mut self, stages: &[Expr], span: Span) -> Result<Type, TypeError> {
-        // Пайплайн типизируется как стек-эффект над неизвестной row-переменной
-        // `..a`: значения выше row потребляются и производятся ступенями,
-        // сама row остаётся нетронутой (row-полиморфизм).
+        // A pipeline is typed as a stack effect over an unknown row variable
+        // `..a`: values above the row are consumed and produced by the stages,
+        // while the row itself stays untouched (row polymorphism).
         let Some(first) = stages.first() else {
-            return Err(TypeError::new("пустой пайплайн", span));
+            return Err(TypeError::new("empty pipeline", span));
         };
         let mut stack = vec![self.infer_expr(first)?];
 
@@ -5040,7 +5036,7 @@ impl Checker {
                 if args.len() > params.len() {
                     return Err(TypeError::new(
                         format!(
-                            "ступень получает {} явных аргументов, а функция принимает {}",
+                            "stage receives {} explicit arguments but the function takes {}",
                             args.len(),
                             params.len()
                         ),
@@ -5066,7 +5062,7 @@ impl Checker {
         if stack.len() != 1 {
             return Err(TypeError::new(
                 format!(
-                    "пайплайн оставляет {} значений на стеке; нужен ровно один результат",
+                    "pipeline leaves {} values on the stack; exactly one result is required",
                     stack.len()
                 ),
                 span,
@@ -5079,7 +5075,7 @@ impl Checker {
         match self.resolve(ty) {
             Type::Function(params, ret) => Ok((params, *ret)),
             other => Err(TypeError::new(
-                format!("ступень пайплайна должна быть функцией, получено {other}"),
+                format!("a pipeline stage must be a function, got {other}"),
                 span,
             )),
         }
@@ -5095,13 +5091,13 @@ impl Checker {
         if stack.len() < params.len() {
             let available = stack.iter().map(ToString::to_string).collect::<Vec<_>>();
             let available = if available.is_empty() {
-                "пусто".to_string()
+                "empty".to_string()
             } else {
                 available.join(" ")
             };
             return Err(TypeError::new(
                 format!(
-                    "недостаточно значений на стеке для ступени: нужно {}, доступно {} [{available}] (эффект {})",
+                    "not enough values on the stack for the stage: need {}, available {} [{available}] (effect {})",
                     params.len(),
                     stack.len(),
                     self.effect_string(params, ret)
@@ -5114,7 +5110,7 @@ impl Checker {
             self.unify(expected, actual).map_err(|message| {
                 TypeError::new(
                     format!(
-                        "{message} (эффект ступени {})",
+                        "{message} (stage effect {})",
                         self.effect_string(params, ret)
                     ),
                     stage.span(),
@@ -5145,7 +5141,7 @@ impl Checker {
             .current_return
             .last()
             .cloned()
-            .ok_or_else(|| TypeError::new("`?` вне функции", span))?;
+            .ok_or_else(|| TypeError::new("`?` outside a function", span))?;
 
         match resolved {
             Type::Adt(name, args) if name == "Result" && args.len() == 2 => {
@@ -5162,11 +5158,11 @@ impl Checker {
                 Ok(value)
             }
             Type::Var(_) => Err(TypeError::new(
-                "не удалось вывести Result/Option для `?`",
+                "could not infer Result/Option for `?`",
                 span,
             )),
             other => Err(TypeError::new(
-                format!("`?` применим только к Result/Option, получено {other}"),
+                format!("`?` is only applicable to Result/Option, got {other}"),
                 span,
             )),
         }
@@ -5211,7 +5207,7 @@ impl Checker {
                     Ok(())
                 } else {
                     Err(TypeError::new(
-                        format!("неисчерпывающий match: не хватает {}", missing.join(", ")),
+                        format!("non-exhaustive match: missing {}", missing.join(", ")),
                         span,
                     ))
                 }
@@ -5220,7 +5216,7 @@ impl Checker {
                 let variants = self.adt_variant_names(name);
                 if variants.is_empty() {
                     return Err(TypeError::new(
-                        "неисчерпывающий match: добавь `_` или ветку для всех вариантов",
+                        "non-exhaustive match: add `_` or an arm for every variant",
                         span,
                     ));
                 }
@@ -5233,7 +5229,7 @@ impl Checker {
                 } else {
                     Err(TypeError::new(
                         format!(
-                            "неисчерпывающий match: не хватает варианта {}",
+                            "non-exhaustive match: missing variant {}",
                             missing
                                 .iter()
                                 .map(|name| format!("`{name}`"))
@@ -5253,21 +5249,18 @@ impl Checker {
                     missing.push("`[]`");
                 }
                 if !coverage.list_nonempty {
-                    missing.push("непустого списка (`[h, ..t]`)");
+                    missing.push("non-empty list (`[h, ..t]`)");
                 }
                 if missing.is_empty() {
                     Ok(())
                 } else {
                     Err(TypeError::new(
-                        format!("неисчерпывающий match: не хватает {}", missing.join(", ")),
+                        format!("non-exhaustive match: missing {}", missing.join(", ")),
                         span,
                     ))
                 }
             }
-            _ => Err(TypeError::new(
-                "неисчерпывающий match: добавь ветку `_`",
-                span,
-            )),
+            _ => Err(TypeError::new("non-exhaustive match: add a `_` arm", span)),
         }
     }
 
@@ -5378,7 +5371,10 @@ impl Checker {
             Pattern::Ident(ident) => {
                 if !self.variant_visible_from(&ident.name, false) {
                     return Err(TypeError::new(
-                        format!("вариант `{}` не виден из текущего модуля", ident.name),
+                        format!(
+                            "variant `{}` is not visible from the current module",
+                            ident.name
+                        ),
                         ident.span,
                     ));
                 }
@@ -5393,7 +5389,7 @@ impl Checker {
                         let resolved = self.resolve(&ty);
                         if let Type::Function(_, _) = resolved {
                             return Err(TypeError::new(
-                                format!("конструктор `{}` требует аргументы", ident.name),
+                                format!("constructor `{}` requires arguments", ident.name),
                                 ident.span,
                             ));
                         }
@@ -5440,13 +5436,13 @@ impl Checker {
                     }
                     other => {
                         return Err(TypeError::new(
-                            format!("паттерн-кортеж не подходит к {other}"),
+                            format!("tuple pattern does not match {other}"),
                             *span,
                         ));
                     }
                 };
                 if types.len() != items.len() {
-                    return Err(TypeError::new("разная длина кортежа", *span));
+                    return Err(TypeError::new("tuple length mismatch", *span));
                 }
                 for (pattern, ty) in items.iter().zip(types.iter()) {
                     self.infer_pattern(pattern, ty)?;
@@ -5477,7 +5473,7 @@ impl Checker {
                     }
                     other => {
                         return Err(TypeError::new(
-                            format!("паттерн-запись не подходит к {other}"),
+                            format!("record pattern does not match {other}"),
                             *span,
                         ));
                     }
@@ -5487,7 +5483,7 @@ impl Checker {
                     let Some((_, ty)) = field_types.iter().find(|(field, _)| field == &name.name)
                     else {
                         return Err(TypeError::new(
-                            format!("в записи нет поля `{}`", name.name),
+                            format!("record has no field `{}`", name.name),
                             *span,
                         ));
                     };
@@ -5501,7 +5497,7 @@ impl Checker {
             Pattern::Constructor { path, args, span } => {
                 let name = path.last().map(|p| p.name.clone()).unwrap_or_default();
                 let scheme = self.lookup(&name).ok_or_else(|| {
-                    TypeError::new(format!("неизвестный конструктор `{name}`"), *span)
+                    TypeError::new(format!("unknown constructor `{name}`"), *span)
                 })?;
                 let constructor_ty = self.instantiate(&scheme);
                 let resolved = self.resolve(&constructor_ty);
@@ -5512,13 +5508,13 @@ impl Checker {
 
                 let Type::Function(fields, result) = resolved else {
                     return Err(TypeError::new(
-                        format!("конструктор `{name}` не принимает аргументы"),
+                        format!("constructor `{name}` takes no arguments"),
                         *span,
                     ));
                 };
                 if fields.len() != args.len() {
                     return Err(TypeError::new(
-                        format!("конструктор `{name}` ожидает {} аргументов", fields.len()),
+                        format!("constructor `{name}` expects {} arguments", fields.len()),
                         *span,
                     ));
                 }
@@ -5568,7 +5564,7 @@ impl Checker {
 
                 if left_bindings != right_bindings {
                     return Err(TypeError::new(
-                        "ветви or-паттерна должны связывать одинаковые имена",
+                        "or-pattern branches must bind the same names",
                         *span,
                     ));
                 }
@@ -5597,7 +5593,10 @@ impl Checker {
                         self.unify_or(&ty, &Type::Int(IntWidth::I64), span)?;
                         Ok(Type::Int(IntWidth::I64))
                     }
-                    other => Err(TypeError::new(format!("`-` не применим к {other}"), span)),
+                    other => Err(TypeError::new(
+                        format!("`-` is not applicable to {other}"),
+                        span,
+                    )),
                 }
             }
             UnOp::Not => {
@@ -5610,13 +5609,16 @@ impl Checker {
                     Type::Ref { inner, .. } => {
                         if !Self::is_copy_type(&inner) {
                             return Err(TypeError::new(
-                                "нельзя переместить значение из-под ссылки",
+                                "cannot move a value out from behind a reference",
                                 span,
                             ));
                         }
                         Ok(*inner)
                     }
-                    other => Err(TypeError::new(format!("`*` не применим к {other}"), span)),
+                    other => Err(TypeError::new(
+                        format!("`*` is not applicable to {other}"),
+                        span,
+                    )),
                 }
             }
         }
@@ -5648,7 +5650,7 @@ impl Checker {
                     }
                     other => {
                         return Err(TypeError::new(
-                            format!("сравнение не применимо к {other}"),
+                            format!("comparison is not applicable to {other}"),
                             span,
                         ));
                     }
@@ -5693,7 +5695,7 @@ impl Checker {
                 }
             }
             _ => Err(TypeError::new(
-                format!("`+` не применим к {left_resolved} и {right_resolved}"),
+                format!("`+` is not applicable to {left_resolved} and {right_resolved}"),
                 span,
             )),
         }
@@ -5719,7 +5721,7 @@ impl Checker {
                 }
             }
             _ => Err(TypeError::new(
-                format!("арифметика не применима к {left_resolved} и {right_resolved}"),
+                format!("arithmetic is not applicable to {left_resolved} and {right_resolved}"),
                 span,
             )),
         }
@@ -5727,7 +5729,7 @@ impl Checker {
 }
 
 // ----------------------------------------------------------------------
-// Вспомогательное
+// Helpers
 // ----------------------------------------------------------------------
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -6546,7 +6548,7 @@ mod tests {
             report
                 .errors
                 .iter()
-                .any(|error| error.code == "PL0106" && error.message.contains("Bad"))
+                .any(|error| error.code == "SKN0106" && error.message.contains("Bad"))
         );
 
         let positive =
@@ -6604,7 +6606,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            error.message.contains("тип") || error.message.contains("функц"),
+            error.message.contains("type") || error.message.contains("function"),
             "{error:?}"
         );
     }
@@ -6624,9 +6626,9 @@ mod tests {
             report
                 .errors
                 .iter()
-                .any(|error| error.code == "PL0106" && error.message.contains("&Int"))
+                .any(|error| error.code == "SKN0106" && error.message.contains("&Int"))
         );
-        assert!(report.errors.iter().any(|error| error.code == "PL0105"));
+        assert!(report.errors.iter().any(|error| error.code == "SKN0105"));
 
         let ok = parse_source(
             "@send fn good(x: Int) -> Int { x }\n\
@@ -6649,7 +6651,7 @@ mod tests {
         .expect("parse");
         let report = check_all(&program);
         assert_eq!(report.errors.len(), 3, "{:?}", report.errors);
-        assert!(report.errors.iter().all(|error| error.code == "PL0100"));
+        assert!(report.errors.iter().all(|error| error.code == "SKN0100"));
     }
 
     #[test]
@@ -6658,7 +6660,7 @@ mod tests {
             .expect("parse");
         let report = check_all(&program);
         assert_eq!(report.errors.len(), 2, "{:?}", report.errors);
-        assert!(report.errors.iter().all(|error| error.code == "PL0100"));
+        assert!(report.errors.iter().all(|error| error.code == "SKN0100"));
         assert!(report.errors[0].span.start < report.errors[1].span.start);
     }
 
@@ -6733,13 +6735,13 @@ mod tests {
     #[test]
     fn rejects_mixed_integer_widths() {
         let error = check_src("fn add(x: u8, y: u16) -> u8 { x + y }").unwrap_err();
-        assert!(error.message.contains("не применим"), "{error:?}");
+        assert!(error.message.contains("not applicable"), "{error:?}");
     }
 
     #[test]
     fn rejects_return_type_mismatch() {
         let error = check_src("fn f() -> Int {\n  \"x\"\n}").unwrap_err();
-        assert!(error.message.contains("несовместимые типы"), "{error:?}");
+        assert!(error.message.contains("incompatible types"), "{error:?}");
     }
 
     #[test]
@@ -6765,7 +6767,7 @@ fn main() { println(1) }"#,
         )
         .unwrap_err();
         assert!(
-            error.message.contains("типаж `Pretty` не виден"),
+            error.message.contains("trait `Pretty` is not visible"),
             "{error:?}"
         );
 
@@ -6775,7 +6777,7 @@ impl Pretty[Int] { fn pretty(x: Int) -> Str { "x" } }
 fn main() { println(1) }"#,
         )
         .unwrap_err();
-        assert!(error.message.contains("не виден"), "{error:?}");
+        assert!(error.message.contains("not visible"), "{error:?}");
 
         let error = check_src(
             r#"mod pretty { trait Pretty[T] { fn pretty(x: T) -> Str } }
@@ -6783,7 +6785,7 @@ use pretty::Pretty
 fn main() { println(1) }"#,
         )
         .unwrap_err();
-        assert!(error.message.contains("не является публичным"), "{error:?}");
+        assert!(error.message.contains("is not a public"), "{error:?}");
     }
 
     #[test]
@@ -6808,7 +6810,7 @@ fn main() { let c = Red; println(c) }"#,
         )
         .unwrap_err();
         assert!(
-            error.message.contains("вариант `Red` не виден"),
+            error.message.contains("variant `Red` is not visible"),
             "{error:?}"
         );
 
@@ -6818,7 +6820,7 @@ fn main() { let c = Hidden; println(c) }"#,
         )
         .unwrap_err();
         assert!(
-            error.message.contains("вариант `Hidden` не виден"),
+            error.message.contains("variant `Hidden` is not visible"),
             "{error:?}"
         );
     }
@@ -6848,14 +6850,14 @@ fn main() {
 fn main() { let x: types::Secret = 1; println(x) }"#,
         )
         .unwrap_err();
-        assert!(error.message.contains("не виден"), "{error:?}");
+        assert!(error.message.contains("not visible"), "{error:?}");
 
         let error = check_src(
             r#"mod types { pub type Header = Int }
 fn main() { let x: Header = 1; println(x) }"#,
         )
         .unwrap_err();
-        assert!(error.message.contains("не виден"), "{error:?}");
+        assert!(error.message.contains("not visible"), "{error:?}");
 
         let error = check_src(
             r#"mod types { type Secret = Int }
@@ -6863,7 +6865,7 @@ use types::Secret
 fn main() { let x: Secret = 1; println(x) }"#,
         )
         .unwrap_err();
-        assert!(error.message.contains("не является публичным"), "{error:?}");
+        assert!(error.message.contains("is not a public"), "{error:?}");
     }
 
     #[test]
@@ -6885,7 +6887,7 @@ fn main() {
 fn main() { println(elf::secret()) }"#,
         )
         .unwrap_err();
-        assert!(error.message.contains("не является публичной"), "{error:?}");
+        assert!(error.message.contains("is not public"), "{error:?}");
 
         let error = check_src(
             r#"mod elf { pub fn public() -> Int { 1 } }
@@ -6893,7 +6895,7 @@ fn main() { println(public()) }"#,
         )
         .unwrap_err();
         assert!(
-            error.message.contains("не видна из верхнего уровня"),
+            error.message.contains("is not visible from the top level"),
             "{error:?}"
         );
 
@@ -6903,7 +6905,10 @@ use elf::secret
 fn main() { println(secret()) }"#,
         )
         .unwrap_err();
-        assert!(error.message.contains("не является публичной"), "{error:?}");
+        assert!(
+            error.message.contains("is not a public function"),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -6925,13 +6930,13 @@ fn main() { println(secret()) }"#,
 }"#,
         )
         .unwrap_err();
-        assert!(error.message.contains("or-паттерна"), "{error:?}");
+        assert!(error.message.contains("or-pattern"), "{error:?}");
     }
 
     #[test]
     fn rejects_unknown_name() {
         let error = check_src("fn main() { println(nope) }").unwrap_err();
-        assert!(error.message.contains("неизвестное имя"), "{error:?}");
+        assert!(error.message.contains("unknown name"), "{error:?}");
     }
 
     #[test]
@@ -6944,21 +6949,18 @@ fn main() { println(secret()) }"#,
 }"#,
         );
         let error = check_src(r#"fn main() { println("x = {pritnln}") }"#).unwrap_err();
-        assert!(
-            error.message.contains("неизвестная переменная"),
-            "{error:?}"
-        );
-        assert!(error.message.contains("возможно"), "{error:?}");
+        assert!(error.message.contains("unknown variable"), "{error:?}");
+        assert!(error.message.contains("did you mean"), "{error:?}");
     }
 
     #[test]
     fn suggests_close_identifiers_and_types() {
         let error = check_src("fn main() { pritnln(1) }").unwrap_err();
-        assert!(error.message.contains("возможно"), "{error:?}");
+        assert!(error.message.contains("did you mean"), "{error:?}");
         assert!(error.message.contains("println"), "{error:?}");
 
         let error = check_src("fn main() { let x: Innt = 1; println(x) }").unwrap_err();
-        assert!(error.message.contains("возможно"), "{error:?}");
+        assert!(error.message.contains("did you mean"), "{error:?}");
         assert!(error.message.contains("Int"), "{error:?}");
     }
 
@@ -6971,7 +6973,7 @@ fn main() { println(secret()) }"#,
              }",
         )
         .unwrap_err();
-        assert!(error.message.contains("несовместимые типы"), "{error:?}");
+        assert!(error.message.contains("incompatible types"), "{error:?}");
     }
 
     #[test]
@@ -7034,7 +7036,7 @@ fn main() { println(secret()) }"#,
     #[test]
     fn rejects_task_leak() {
         let error = check_src("fn main() { let t = spawn { 1 } }").unwrap_err();
-        assert!(error.message.contains("не потреблено"), "{error:?}");
+        assert!(error.message.contains("not consumed"), "{error:?}");
     }
 
     #[test]
@@ -7048,7 +7050,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("не Send"), "{error:?}");
+        assert!(error.message.contains("not Send"), "{error:?}");
     }
 
     #[test]
@@ -7109,7 +7111,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("перемещено"), "{error:?}");
+        assert!(error.message.contains("moved"), "{error:?}");
     }
 
     #[test]
@@ -7196,7 +7198,7 @@ fn main() { println(secret()) }"#,
     fn rejects_unknown_logic_relation() {
         let error =
             check_src("fn main() { solve missing(1) | each (sol -> println(sol)) }").unwrap_err();
-        assert!(error.message.contains("неизвестное отношение"), "{error:?}");
+        assert!(error.message.contains("unknown relation"), "{error:?}");
     }
 
     #[test]
@@ -7206,7 +7208,7 @@ fn main() { println(secret()) }"#,
              fn main() { solve parent(\"Alice\") | each (sol -> println(sol)) }",
         )
         .unwrap_err();
-        assert!(error.message.contains("ожидает 2"), "{error:?}");
+        assert!(error.message.contains("expects 2"), "{error:?}");
     }
 
     #[test]
@@ -7280,13 +7282,13 @@ fn main() { println(secret()) }"#,
     #[test]
     fn rejects_pipeline_leftover_values() {
         let error = check_src("fn main() { let x = 1 | 2 }").unwrap_err();
-        assert!(error.message.contains("оставляет"), "{error:?}");
+        assert!(error.message.contains("leaves"), "{error:?}");
     }
 
     #[test]
     fn rejects_pipeline_stack_underflow() {
         let error = check_src("fn main() { let x = 1 | add }").unwrap_err();
-        assert!(error.message.contains("недостаточно"), "{error:?}");
+        assert!(error.message.contains("not enough"), "{error:?}");
         assert!(error.message.contains("..a"), "{error:?}");
     }
 
@@ -7299,13 +7301,13 @@ fn main() { println(secret()) }"#,
              }",
         )
         .unwrap_err();
-        assert!(error.message.contains("несовместимые типы"), "{error:?}");
+        assert!(error.message.contains("incompatible types"), "{error:?}");
     }
 
     #[test]
     fn rejects_if_branch_mismatch() {
         let error = check_src("fn main() { let x = if true { 1 } else { \"a\" } }").unwrap_err();
-        assert!(error.message.contains("несовместимые типы"), "{error:?}");
+        assert!(error.message.contains("incompatible types"), "{error:?}");
     }
 
     #[test]
@@ -7358,14 +7360,14 @@ fn main() { println(secret()) }"#,
              fn main() { println(max_of(println, println)) }",
         )
         .unwrap_err();
-        assert!(error.message.contains("не реализует"), "{error:?}");
+        assert!(error.message.contains("does not implement"), "{error:?}");
     }
 
     #[test]
     fn rejects_rigid_type_specialization() {
         let error = check_src("fn bad[T](x: T) -> T { 1 }").unwrap_err();
         assert!(
-            error.message.contains("параметр типа") || error.message.contains("несовместимые"),
+            error.message.contains("type parameter") || error.message.contains("incompatible"),
             "{error:?}"
         );
     }
@@ -7373,7 +7375,7 @@ fn main() { println(secret()) }"#,
     #[test]
     fn rejects_unknown_trait() {
         let error = check_src("fn f[T: Nope](x: T) -> T { x }").unwrap_err();
-        assert!(error.message.contains("неизвестный типаж"), "{error:?}");
+        assert!(error.message.contains("unknown trait"), "{error:?}");
     }
 
     #[test]
@@ -7399,7 +7401,7 @@ fn main() { println(secret()) }"#,
              fn main() { println(name_of(%{age: 36})) }",
         )
         .unwrap_err();
-        assert!(error.message.contains("запис"), "{error:?}");
+        assert!(error.message.contains("record"), "{error:?}");
     }
 
     #[test]
@@ -7412,7 +7414,7 @@ fn main() { println(secret()) }"#,
              }",
         )
         .unwrap_err();
-        assert!(error.message.contains("неисчерпывающий"), "{error:?}");
+        assert!(error.message.contains("non-exhaustive"), "{error:?}");
         assert!(error.message.contains("None"), "{error:?}");
     }
 
@@ -7439,7 +7441,7 @@ fn main() { println(secret()) }"#,
              }",
         )
         .unwrap_err();
-        assert!(error.message.contains("непустого"), "{error:?}");
+        assert!(error.message.contains("non-empty"), "{error:?}");
     }
 
     #[test]
@@ -7502,7 +7504,7 @@ fn main() { println(secret()) }"#,
              fn main() { println(1) }",
         )
         .unwrap_err();
-        assert!(error.message.contains("отсутствует метод"), "{error:?}");
+        assert!(error.message.contains("missing method"), "{error:?}");
     }
 
     #[test]
@@ -7513,7 +7515,7 @@ fn main() { println(secret()) }"#,
              fn main() { println(1) }",
         )
         .unwrap_err();
-        assert!(error.message.contains("несовместимые типы"), "{error:?}");
+        assert!(error.message.contains("incompatible types"), "{error:?}");
     }
 
     #[test]
@@ -7553,7 +7555,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("перемещено"), "{error:?}");
+        assert!(error.message.contains("moved"), "{error:?}");
     }
 
     #[test]
@@ -7567,7 +7569,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("заимствовано"), "{error:?}");
+        assert!(error.message.contains("borrowed"), "{error:?}");
     }
 
     #[test]
@@ -7614,7 +7616,7 @@ fn main() { println(secret()) }"#,
     #[test]
     fn rejects_lifetime_mismatch() {
         let error = check_src("fn bad['a, 'b](x: &'a Int) -> &'b Int { x }").unwrap_err();
-        assert!(error.message.contains("лайфтайм"), "{error:?}");
+        assert!(error.message.contains("lifetime"), "{error:?}");
     }
 
     #[test]
@@ -7638,7 +7640,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("не потреблено"), "{error:?}");
+        assert!(error.message.contains("not consumed"), "{error:?}");
     }
 
     #[test]
@@ -7652,7 +7654,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("перемещено"), "{error:?}");
+        assert!(error.message.contains("moved"), "{error:?}");
     }
 
     #[test]
@@ -7676,7 +7678,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("перемещено"), "{error:?}");
+        assert!(error.message.contains("moved"), "{error:?}");
     }
 
     #[test]
@@ -7769,7 +7771,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("заимствовано"), "{error:?}");
+        assert!(error.message.contains("borrowed"), "{error:?}");
     }
 
     #[test]
@@ -7839,7 +7841,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("заимствовано"), "{error:?}");
+        assert!(error.message.contains("borrowed"), "{error:?}");
     }
 
     #[test]
@@ -7896,7 +7898,10 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("не во всех ветках"), "{error:?}");
+        assert!(
+            error.message.contains("not consumed in all branches"),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -7910,7 +7915,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("перед return"), "{error:?}");
+        assert!(error.message.contains("before return"), "{error:?}");
     }
 
     #[test]
@@ -7926,7 +7931,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("заимствовано"), "{error:?}");
+        assert!(error.message.contains("borrowed"), "{error:?}");
     }
 
     #[test]
@@ -7939,7 +7944,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("замыкание"), "{error:?}");
+        assert!(error.message.contains("closure"), "{error:?}");
     }
 
     #[test]
@@ -7952,7 +7957,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("перемещено"), "{error:?}");
+        assert!(error.message.contains("moved"), "{error:?}");
     }
 
     #[test]
@@ -7967,7 +7972,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("заимствовано"), "{error:?}");
+        assert!(error.message.contains("borrowed"), "{error:?}");
     }
 
     #[test]
@@ -7981,7 +7986,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("заимствованы поля"), "{error:?}");
+        assert!(error.message.contains("fields are borrowed"), "{error:?}");
     }
 
     #[test]
@@ -8024,7 +8029,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("заимствовано"), "{error:?}");
+        assert!(error.message.contains("borrowed"), "{error:?}");
     }
 
     #[test]
@@ -8051,7 +8056,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("заимствовано"), "{error:?}");
+        assert!(error.message.contains("borrowed"), "{error:?}");
     }
 
     #[test]
@@ -8070,7 +8075,7 @@ fn main() { println(secret()) }"#,
     #[test]
     fn rejects_returning_reference() {
         let error = check_src("fn bad(x: Int) -> &Int { &x }").unwrap_err();
-        assert!(error.message.contains("ref-параметра"), "{error:?}");
+        assert!(error.message.contains("ref parameter"), "{error:?}");
     }
 
     #[test]
@@ -8083,7 +8088,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("не потреблено"), "{error:?}");
+        assert!(error.message.contains("not consumed"), "{error:?}");
     }
 
     #[test]
@@ -8098,7 +8103,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("перемещено"), "{error:?}");
+        assert!(error.message.contains("moved"), "{error:?}");
     }
 
     #[test]
@@ -8149,7 +8154,10 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("не во всех ветках"), "{error:?}");
+        assert!(
+            error.message.contains("not consumed in all branches"),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -8176,7 +8184,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("не потреблено"), "{error:?}");
+        assert!(error.message.contains("not consumed"), "{error:?}");
     }
 
     #[test]
@@ -8189,7 +8197,7 @@ fn main() { println(secret()) }"#,
              \x20 }",
         )
         .unwrap_err();
-        assert!(error.message.contains("перемещено"), "{error:?}");
+        assert!(error.message.contains("moved"), "{error:?}");
     }
 
     #[test]

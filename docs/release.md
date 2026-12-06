@@ -1,24 +1,23 @@
-# Skein — release, packaging и установка
+# Skein - release, packaging, and installation
 
-Текущая версия: **0.1.0**. Это первый публичный срез Skein: статически
-типизированный язык с интерпретатором и нативным x86-64/ARM64
-бэкендом, а не production-runtime.
+Current version: **0.1.0**. This is the first public slice of Skein: a
+statically typed language with an interpreter and a native x86-64/ARM64
+backend, not a production runtime.
 
-## Версионирование
+## Versioning
 
 - SemVer: `MAJOR.MINOR.PATCH`.
-- До `1.0` минорные версии (`0.x`) могут содержать несовместимые
-  изменения языка/stdlib; они перечисляются в `changelog.md`.
-- Патч-версии — исправления без намеренных breaking changes.
-- Версия задаётся в `Cargo.toml` (`[workspace.package] version`) и
-  печатается `skn --version` вместе с коротким git-коммитом и профилем:
-  `skn 0.1.0 (38f0d1a, release)`. Это помогает заметить устаревший
-  бинарь.
-- Релизный тег: `vX.Y.Z`.
+- Before `1.0`, minor versions (`0.x`) may contain incompatible language or
+  standard-library changes; these are listed in `changelog.md`.
+- Patch versions contain fixes without intentional breaking changes.
+- The version is set in `Cargo.toml` (`[workspace.package] version`) and
+  printed by `skn --version` together with the short git commit and profile:
+  `skn 0.1.0 (38f0d1a, release)`. This makes stale binaries easy to spot.
+- Release tag: `vX.Y.Z`.
 
-## Артефакты
+## Artifacts
 
-`scripts/package.sh` собирает host-релиз:
+`scripts/package.sh` builds a host release:
 
 ```text
 dist/
@@ -28,6 +27,7 @@ dist/
     LICENSE-MIT
     README.md
     changelog.md
+    CONTRIBUTING.md
     SHA256SUMS
     share/doc/skein/*.md
     share/examples/skein/examples/*.kn
@@ -36,54 +36,54 @@ dist/
   skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
-Тарбол детерминирован настолько, насколько позволяет toolchain:
-сортировка файлов, `--mtime` из последнего git-коммита, owner/group 0.
-Бинарник strip'ится, если доступен `strip`. Публикуется SHA-256;
-если задан `SKEIN_GPG_KEY`, `package.sh` дополнительно делает
-detached ASCII-armored подпись `*.tar.gz.asc`.
+The tarball is deterministic as far as the toolchain allows: files are
+sorted, `--mtime` comes from the latest git commit, and owner/group are 0.
+The binary is stripped when `strip` is available. A SHA-256 checksum is
+published; when `SKEIN_GPG_KEY` is set, `package.sh` also creates a detached
+ASCII-armored signature `*.tar.gz.asc`.
 
-## Сборка из исходников
+## Building from source
 
 ```sh
 cargo build --release --locked -p pl-cli
 ./target/release/skn --version
 ```
 
-Требования: Rust 1.85+, Linux x86-64 или ARM64. Для ARM64-сборки нужен
-aarch64-toolchain/Cranelift target; `skn build --target aarch64`
-собирает ARM64 ELF, но сам CLI остаётся host-бинарником. По умолчанию
-`skn build` выбирает архитектуру хоста (x86-64 или ARM64).
+Requirements: Rust 1.85+, Linux x86-64 or ARM64. The ARM64 build uses the
+aarch64 target in Cranelift; `skn build --target aarch64` emits an ARM64 ELF,
+while the CLI itself remains a host binary. By default, `skn build` selects
+the host architecture (x86-64 or ARM64).
 
-## Установка
+## Installation
 
-Из исходников:
+From source:
 
 ```sh
 ./scripts/install.sh
-# или
+# or
 PREFIX=/usr/local sudo ./scripts/install.sh
 ```
 
-По умолчанию ставит в `~/.local`:
+The default prefix is `~/.local`:
 
 ```text
 $PREFIX/bin/skn
 $PREFIX/share/doc/skein/*.md
 ```
 
-Флаги: `--prefix DIR`, `--skip-build`, `--uninstall`.
-Устанавливается и man-страница `share/man/man1/skn.1`.
+Flags: `--prefix DIR`, `--skip-build`, `--uninstall`. The man page
+`share/man/man1/skn.1` is installed as well.
 
 ### Termux / ARM64
 
-Кросс-компиляция программы с x86-64 хоста:
+Cross-compiling a program from an x86-64 host:
 
 ```sh
 skn build examples/base64.kn --target aarch64 -o base64-arm64
-# скопировать base64-arm64 на телефон и запустить
+# copy base64-arm64 to the phone and run it
 ```
 
-Сборка самого компилятора на Termux:
+Building the compiler itself on Termux:
 
 ```sh
 pkg install rust clang
@@ -92,9 +92,9 @@ cargo build --release --locked -p pl-cli
 ./base64-arm64 "Hello"
 ```
 
-`skn build` без `--target` на ARM64-хосте собирает ARM64 ELF.
+On an ARM64 host, `skn build` without `--target` emits an ARM64 ELF.
 
-Из тарбола:
+From a tarball:
 
 ```sh
 tar -xzf skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz
@@ -102,89 +102,93 @@ sudo install -m755 skein-0.1.0-x86_64-unknown-linux-gnu/bin/skn /usr/local/bin/s
 sudo cp -R skein-0.1.0-x86_64-unknown-linux-gnu/share/doc/skein /usr/local/share/doc/
 ```
 
-Проверка checksum:
+Checksum verification:
 
 ```sh
 sha256sum -c skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
-## Пакетирование
+## Packaging
 
 ```sh
-./scripts/package.sh              # собрать release и упаковать
-./scripts/package.sh --skip-build # упаковать готовый target/release/skn
+./scripts/package.sh              # build a release and package it
+./scripts/package.sh --skip-build # package an existing target/release/skn
 make package
 ```
 
-Артефакты кладутся в `dist/` (игнорируется git).
+Artifacts are written to `dist/` (ignored by git).
 
-## Проверка перед релизом
+## Pre-release verification
 
 ```sh
 ./scripts/verify.sh
-# или
+# or
 make verify
 ```
 
-`verify.sh` выполняет:
+`verify.sh` runs:
 
 - `cargo fmt --all -- --check`;
 - `cargo clippy --all-targets -- -D warnings`;
 - `cargo test`;
-- `skn check`/`skn run` для всех `examples/*.kn`;
-- native build/run всех примеров на x86-64 и, если доступен
-  `qemu-aarch64-static`, на ARM64;
-- release-сборка `cargo build --release --locked -p pl-cli` и smoke
-  `target/release/skn run`/`build` на `base64.kn` (x86-64 и ARM64).
+- `skn check`/`skn run` for every `examples/*.kn`;
+- native build/run of every example on x86-64 and, when
+  `qemu-aarch64-static` is available, on ARM64;
+- a release build (`cargo build --release --locked -p pl-cli`) and smoke
+  tests for `target/release/skn run`/`build` on `base64.kn` (x86-64 and
+  ARM64).
 
-Текущий gate: **313 тестов**, clippy чист, все примеры native
-x86-64/ARM64 проходят.
+Current gate: **313 tests**, clean clippy, and every example passes natively
+on x86-64 and ARM64.
 
-## Что входит в 0.1.0
+## What is in 0.1.0
 
-- Лексер, парсер, AST, диагностики с file:line:column и span.
-- HM-вывод типов, ADT, записи, trait/impl, generic, stack effects.
-- Move/borrow/NLL, линейные типы, `&`/`&mut`, owned refs.
-- Интерпретатор: пайплайны, `spawn`/`await`, `async fn`, `Chan`,
-  `Mutex`/`RwLock`/`Shared`, логика с cut/таблизацией.
-- Stdlib интерпретатора: fs/bytes/ELF/text/fmt.
-- Нативный бэкенд: Cranelift, собственный ELF-линкер, x86-64 и ARM64,
+- Lexer, parser, AST, and diagnostics with file:line:column and spans.
+- HM type inference, ADTs, records, trait/impl, generics, and stack effects.
+- Move/borrow/NLL, linear types, `&`/`&mut`, and owned references.
+- Interpreter: pipelines, `spawn`/`await`, `async fn`, `Chan`,
+  `Mutex`/`RwLock`/`Shared`, and logic with cut/tabling.
+- Interpreter standard library: fs/bytes/ELF/text/fmt.
+- Native backend: Cranelift, custom ELF linker, x86-64 and ARM64,
   `.text/.data/.bss/.runtime/.heap/.symtab/.strtab`.
-- Native backtrace, DWARF v4 line info, ELF-символы.
+- Native backtraces, DWARF v4 line info, and ELF symbols.
 - Native ownership: Drop/free-list, shared arena, handle refcount,
-  агрегаты/контейнеры/`spawn`, boxed locals, owned refs.
-- TCP с epoll-wait и отменой; nonblocking TCP.
-- Логика: негрунтовые answer-таблицы, answer subsumption/compaction.
-- Грамматика: `docs/grammar.md`; линкер: `docs/linker.md`.
+  aggregates/containers/`spawn`, boxed locals, and owned references.
+- TCP with epoll-wait and cancellation; nonblocking TCP.
+- Logic: non-ground answer tables, answer subsumption/compaction.
+- Grammar: `docs/grammar.md`; linker: `docs/linker.md`.
 
-## Известные ограничения 0.1.0
+## Known limitations in 0.1.0
 
-- Native-бэкенд поддерживает не весь язык; логика вычисляется
-  статически, ELF-патчинг — через stdlib-копию.
-- UTF-8: индексация строк по байтам, `Char` — по code point; нет
-  графемных кластеров и `&mut` на индекс строки.
-- Allocator: per-process heap 16 MiB, shared arena 64 MiB; нет
-  per-thread кэшей/compaction.
-- ELF stdlib: только ELF64 little-endian и таблица секций; нет
-  program headers/релокаций в API.
-- TCP API блокирующий (есть nonblocking-примитивы); fs-отмена через
-  SIGTERM после grace, не кооперативная.
-- Diagnostics: multi-error по независимым объявлениям/функциям и statement-уровню внутри функции; стабильные коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0105/PL0106/PL0107/PL0200/PL0300/PL0301`.
-- Модули: `mod`/`use`/`pub`, групповые импорты/алиасы и qualified-имена;
-  runtime-объектов модулей нет.
-- `@send`/`@sync` проверяют функции и типы; для generic-типов
-  генерируется условный маркерный impl.
-- Function-типы `fn(T) -> R`: именованные function pointers и
-  non-capturing lambdas в native; capturing closures не поддержаны.
-- Нет package manager/`pl.toml`, REPL и LSP.
+- The native backend does not cover the whole language; logic is evaluated
+  statically, and ELF patching goes through a standard-library copy.
+- UTF-8: strings are indexed by bytes and `Char` by code point; there are no
+  grapheme clusters, and `&mut` on a string index is rejected.
+- Allocator: a 16 MiB per-process heap and a 64 MiB shared arena; no
+  per-thread caches or compaction.
+- ELF standard library: ELF64 little-endian and the section table only; no
+  program headers or relocations in the API.
+- The TCP API is blocking (nonblocking primitives are available); fs
+  cancellation uses SIGTERM after a grace period rather than cooperative
+  cancellation.
+- Diagnostics: multiple errors per independent declaration/function and per
+  statement inside a function; stable codes
+  `SKN0001/SKN0002/SKN0100/SKN0101/SKN0103/SKN0105/SKN0106/SKN0107/SKN0200/SKN0300/SKN0301`.
+- Modules: `mod`/`use`/`pub`, group imports/aliases, and qualified names;
+  there are no runtime module objects.
+- `@send`/`@sync` check functions and types; generic types get a conditional
+  marker impl.
+- Function types `fn(T) -> R`: named function pointers and non-capturing
+  lambdas work natively; capturing closures are not supported.
+- There is no package manager/`skein.skn` manifest, REPL, or LSP yet.
 
-## Чек-лист релиза
+## Release checklist
 
-1. Обновить версию в `Cargo.toml`.
-2. Обновить `changelog.md`, `docs/m10-log.md`, `docs/release.md`.
-3. `./scripts/verify.sh`.
-4. `./scripts/package.sh`.
-5. Проверить `tar -tzf`, `sha256sum -c`, `skn --version`, установку в
-   временный `PREFIX`.
-6. Commit, tag `vX.Y.Z`.
-7. Опубликовать tar.gz + `.sha256` (и исходники).
+1. Update the version in `Cargo.toml`.
+2. Update `changelog.md`, `docs/m10-log.md`, and `docs/release.md`.
+3. Run `./scripts/verify.sh`.
+4. Run `./scripts/package.sh`.
+5. Check `tar -tzf`, `sha256sum -c`, `skn --version`, and installation into a
+   temporary `PREFIX`.
+6. Commit and tag `vX.Y.Z`.
+7. Publish the tar.gz + `.sha256` (and the source).

@@ -1,4 +1,4 @@
-# Первая программа на PL.
+# The first Skein program.
 fn main() {
-  println("hello, pl")
+  println("hello, skein")
 }

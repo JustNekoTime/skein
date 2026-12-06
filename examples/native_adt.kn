@@ -1,4 +1,4 @@
-# Нативные ADT и match.
+# Native ADTs and match.
 type Shape = Circle(Int) | Rect(Int, Int)
 
 fn area(shape: Shape) -> Int {

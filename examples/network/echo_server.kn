@@ -1,6 +1,6 @@
-# M6-polish: минимальный TCP echo-сервер.
-# Запуск: skn run examples/network/echo_server.kn
-# Клиент: nc 127.0.0.1 45678
+# M6-polish: a minimal TCP echo server.
+# Run: skn run examples/network/echo_server.kn
+# Client: nc 127.0.0.1 45678
 fn main() {
   let listener = tcp_listen("127.0.0.1:45678")
   let client = tcp_accept(listener)

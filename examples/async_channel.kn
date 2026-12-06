@@ -1,4 +1,4 @@
-# M6b: сообщение между задачей и main через Chan.
+# M6b: message passing between a task and main via Chan.
 fn main() {
   let ch: Chan[Int] = chan()
   let worker = spawn {

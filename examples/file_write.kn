@@ -1,4 +1,4 @@
-# Linear File API: create/write/close и чтение обратно.
+# Linear File API: create/write/close and read back.
 fn main() {
   let file = create("/tmp/pl_m3e_write.txt")
   write(&mut file, "hello")

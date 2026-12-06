@@ -1,4 +1,4 @@
-# Перегрузка sum/abs/int/float для Int и Float.
+# sum/abs/int/float overloading for Int and Float.
 fn magnitude[T: Num](x: T) -> T { abs(x) }
 fn total[T: Sum](xs: [T]) -> T { sum(xs) }
 

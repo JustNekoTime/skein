@@ -1,8 +1,8 @@
-//! Core IR для нативного бэкенда.
+//! Core IR for the native backend.
 //!
-//! IR намеренно простой: виртуальные регистры, плоский список инструкций
-//! и явные метки. Кодогенератор может хранить регистры в стековых слотах
-//! и не заботиться о SSA-построении.
+//! The IR is intentionally simple: virtual registers, a flat instruction list
+//! and explicit labels. The code generator may keep registers in stack slots
+//! and does not have to worry about SSA construction.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -13,7 +13,7 @@ use pl_ast::{
 };
 use pl_lexer::Span;
 
-/// Скалярный тип элемента списка.
+/// Scalar element type for lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ElemType {
     Int,
@@ -98,7 +98,7 @@ pub struct AdtLayout {
     pub max_fields: u32,
 }
 
-/// Тип значения в core IR.
+/// Value type in the core IR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,
@@ -707,26 +707,26 @@ pub enum Inst {
         ret: Type,
         args: Vec<Reg>,
     },
-    /// Напечатать строку как есть (обычно уже с `\n`).
+    /// Print a string as-is (usually already ending in `\n`).
     PrintStr(String),
-    /// Напечатать Int и перевод строки.
+    /// Print an Int followed by a newline.
     PrintInt(Reg),
-    /// Напечатать Float и перевод строки.
+    /// Print a Float followed by a newline.
     PrintFloat(Reg),
-    /// Напечатать Bytes в отладочном виде и перевод строки.
+    /// Print Bytes in debug form followed by a newline.
     PrintBytes(Reg),
-    /// Напечатать Str-значение и перевод строки.
+    /// Print a Str value followed by a newline.
     PrintStrValue(Reg),
-    /// Напечатать значение без перевода строки.
+    /// Print a value without a trailing newline.
     PrintValue {
         reg: Reg,
         ty: Type,
     },
-    /// Напечатать Char и перевод строки.
+    /// Print a Char followed by a newline.
     PrintChar(Reg),
-    /// Паника: сообщение Str и завершение процесса.
+    /// Panic: a Str message and terminate the process.
     Panic(Reg),
-    /// Немедленный exit с кодом Int.
+    /// Immediate exit with an Int code.
     Exit(Reg),
     Label(Label),
     Jump(Label),
@@ -741,7 +741,7 @@ pub enum Inst {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
-    /// Регистры параметров занимают начало `regs`.
+    /// Parameter registers occupy the beginning of `regs`.
     pub params: Vec<Reg>,
     pub ret: Type,
     pub regs: Vec<Type>,
@@ -859,7 +859,7 @@ impl Layouts {
         match expr {
             TypeExpr::Named { path, args, span } => {
                 let Some(name) = path.last() else {
-                    return Err(LowerError::new("пустой тип", *span));
+                    return Err(LowerError::new("empty type", *span));
                 };
                 if args.is_empty() {
                     if let Some(ty) = subst.get(&name.name) {
@@ -891,7 +891,7 @@ impl Layouts {
                     return Ok(Type::Adt(*id));
                 }
                 Err(LowerError::new(
-                    format!("неизвестный тип `{}`", name.name),
+                    format!("unknown type `{}`", name.name),
                     *span,
                 ))
             }
@@ -914,13 +914,14 @@ impl Layouts {
         args: Vec<Type>,
         span: Span,
     ) -> Result<Type, LowerError> {
-        let decl =
-            self.generic_adts.get(name).cloned().ok_or_else(|| {
-                LowerError::new(format!("неизвестный generic ADT `{name}`"), span)
-            })?;
+        let decl = self
+            .generic_adts
+            .get(name)
+            .cloned()
+            .ok_or_else(|| LowerError::new(format!("unknown generic ADT `{name}`"), span))?;
         if decl.params.len() != args.len() {
             return Err(LowerError::new(
-                format!("`{name}` ожидает {} type-аргументов", decl.params.len()),
+                format!("`{name}` expects {} type arguments", decl.params.len()),
                 span,
             ));
         }
@@ -948,16 +949,16 @@ impl Layouts {
             TypeExpr::Sum { variants, .. } => variants.clone(),
             TypeExpr::Named { .. } => vec![decl.value.clone()],
             _ => {
-                return Err(LowerError::new(format!("`{name}` не является ADT"), span));
+                return Err(LowerError::new(format!("`{name}` is not an ADT"), span));
             }
         };
         let mut lowered = Vec::new();
         for variant in &variants {
             let TypeExpr::Named { path, args, span } = variant else {
-                return Err(LowerError::new("вариант ADT должен иметь имя", span));
+                return Err(LowerError::new("ADT variant must have a name", span));
             };
             let Some(variant_name) = path.last() else {
-                return Err(LowerError::new("пустое имя варианта", *span));
+                return Err(LowerError::new("empty variant name", *span));
             };
             let mut fields = Vec::new();
             for field in args {
@@ -1232,7 +1233,7 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
 
     if !signatures.contains_key("main") {
         return Err(LowerError::new(
-            "для нативного бинарника нужна функция `main`",
+            "a `main` function is required for a native binary",
             program.span,
         ));
     }
@@ -1293,10 +1294,10 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
             &mut generic,
         ) {
             Ok(function) => functions.push(function),
-            Err(error) if error.message.contains("неизвестное имя") => {
+            Err(error) if error.message.contains("unknown name") => {
                 return Err(LowerError::new(
                     format!(
-                        "native: лямбда захватывает внешнюю переменную; capturing lambdas не поддержаны ({})",
+                        "native: the lambda captures an outer variable; capturing lambdas are not supported ({})",
                         error.message
                     ),
                     error.span,
@@ -1536,12 +1537,12 @@ fn collect_adts(program: &Program, layouts: &mut Layouts) -> Result<(), LowerErr
         for variant in &variants {
             let TypeExpr::Named { path, args, span } = &variant else {
                 return Err(LowerError::new(
-                    "вариант ADT должен иметь имя",
+                    "ADT variant must have a name",
                     variant.span(),
                 ));
             };
             let Some(name) = path.last() else {
-                return Err(LowerError::new("пустое имя варианта", *span));
+                return Err(LowerError::new("empty variant name", *span));
             };
             let mut fields = Vec::new();
             for arg in args {
@@ -1620,10 +1621,7 @@ fn elem_type_from(ty: Type, span: Span, layouts: &mut Layouts) -> Result<ElemTyp
         Type::Record(id) => Ok(ElemType::Record(id)),
         Type::Ref(id) => Ok(ElemType::Ref(id)),
         other => Err(LowerError::new(
-            format!(
-                "значение типа {} пока не поддерживается здесь",
-                other.name()
-            ),
+            format!("a value of type {} is not yet supported here", other.name()),
             span,
         )),
     }
@@ -1877,7 +1875,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
         }
         TypeExpr::Named { path, args, span } => {
             let Some(name) = path.last() else {
-                return Err(LowerError::new("пустой тип", *span));
+                return Err(LowerError::new("empty type", *span));
             };
             if name.name == "File" && args.is_empty() {
                 return Ok(Type::Adt(layouts.intern_file_adt()));
@@ -1911,7 +1909,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             if let Some(alias) = layouts.record_aliases.get(&name.name).cloned() {
                 if !args.is_empty() {
                     return Err(LowerError::new(
-                        "generic record alias в native не поддерживается",
+                        "generic record aliases are not supported in native",
                         *span,
                     ));
                 }
@@ -1927,7 +1925,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             if let Some(id) = layouts.adt_by_name.get(&name.name).copied() {
                 if !args.is_empty() {
                     return Err(LowerError::new(
-                        "generic ADT в native пока не поддерживаются",
+                        "generic ADTs are not yet supported in native",
                         *span,
                     ));
                 }
@@ -1951,7 +1949,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             } else {
                 Err(LowerError::new(
                     format!(
-                        "нативный бэкенд M4a пока не поддерживает тип `{}`",
+                        "the native M4a backend does not yet support type `{}`",
                         name.name
                     ),
                     *span,
@@ -1982,7 +1980,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
         } => {
             if *open {
                 return Err(LowerError::new(
-                    "нативный бэкенд M4b пока не поддерживает открытые записи",
+                    "the native M4b backend does not yet support open records",
                     *span,
                 ));
             }
@@ -1996,7 +1994,7 @@ fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerErr
             Ok(Type::Record(id))
         }
         other => Err(LowerError::new(
-            "нативный бэкенд M4b пока поддерживает только Int, Bool, Str и ()",
+            "the native M4b backend currently supports only Int, Bool, Str and ()",
             other.span(),
         )),
     }
@@ -2139,7 +2137,7 @@ fn parse_interpolation(text: &str, span: Span) -> Result<Vec<InterpolationPart>,
                     inner.push(ch);
                 }
                 if !closed {
-                    return Err(LowerError::new("незавершённая интерполяция", span));
+                    return Err(LowerError::new("unterminated interpolation", span));
                 }
                 let (name, spec) = match inner.split_once(':') {
                     Some((name, spec)) => (name.trim(), Some(spec.trim().to_string())),
@@ -2151,12 +2149,12 @@ fn parse_interpolation(text: &str, span: Span) -> Result<Vec<InterpolationPart>,
                     })
                 {
                     return Err(LowerError::new(
-                        format!("в интерполяции ожидалось имя переменной, получено `{name}`"),
+                        format!("expected a variable name in the interpolation, got `{name}`"),
                         span,
                     ));
                 }
                 if spec.as_deref() == Some("") {
-                    return Err(LowerError::new("пустой format spec в интерполяции", span));
+                    return Err(LowerError::new("empty format spec in interpolation", span));
                 }
                 parts.push(InterpolationPart::Var {
                     name: name.to_string(),
@@ -2168,7 +2166,7 @@ fn parse_interpolation(text: &str, span: Span) -> Result<Vec<InterpolationPart>,
                 literal.push('}');
             }
             '}' => {
-                return Err(LowerError::new("одиночная `}` в native-строке", span));
+                return Err(LowerError::new("single `}` in a native string", span));
             }
             other => literal.push(other),
         }
@@ -2181,15 +2179,15 @@ fn parse_interpolation(text: &str, span: Span) -> Result<Vec<InterpolationPart>,
 
 fn logic_term_kind(term: &LogicTerm) -> &'static str {
     match term {
-        LogicTerm::Var { .. } => "переменной",
-        LogicTerm::Atom { .. } => "атома",
+        LogicTerm::Var { .. } => "variable",
+        LogicTerm::Atom { .. } => "atom",
         LogicTerm::Int { .. } => "Int",
         LogicTerm::Float { .. } => "Float",
         LogicTerm::Str { .. } => "Str",
         LogicTerm::Bool { .. } => "Bool",
         LogicTerm::Unit { .. } => "Unit",
-        LogicTerm::List { .. } => "списка",
-        LogicTerm::Record { .. } => "записи",
+        LogicTerm::List { .. } => "list",
+        LogicTerm::Record { .. } => "record",
     }
 }
 
@@ -2332,9 +2330,8 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lookup(&self, name: &str, span: Span) -> Result<Value, LowerError> {
-        self.try_lookup(name).ok_or_else(|| {
-            LowerError::new(format!("нативный бэкенд: неизвестное имя `{name}`"), span)
-        })
+        self.try_lookup(name)
+            .ok_or_else(|| LowerError::new(format!("native backend: unknown name `{name}`"), span))
     }
 
     fn load_local(&mut self, value: Value) -> Result<Value, LowerError> {
@@ -2499,7 +2496,7 @@ impl<'a> FunctionLowerer<'a> {
                     self.define(name.name.clone(), Value::unit());
                 } else {
                     let Some(reg) = value.reg else {
-                        return Err(LowerError::new("значение без регистра", *span));
+                        return Err(LowerError::new("value has no register", *span));
                     };
                     self.define(name.name.clone(), Value::scalar(value.ty, reg));
                 }
@@ -2518,7 +2515,7 @@ impl<'a> FunctionLowerer<'a> {
                         if !self.types_compatible(target.ty, value.ty) {
                             return Err(LowerError::new(
                                 format!(
-                                    "несовместимые типы присваивания: {} и {}",
+                                    "incompatible assignment types: {} and {}",
                                     target.ty.name(),
                                     value.ty.name()
                                 ),
@@ -2526,7 +2523,7 @@ impl<'a> FunctionLowerer<'a> {
                             ));
                         }
                         let (Some(dst), Some(src)) = (target.reg, value.reg) else {
-                            return Err(LowerError::new("присваивание без регистра", *span));
+                            return Err(LowerError::new("assignment has no register", *span));
                         };
                         if !self.box_locals
                             && self.owned_regs.contains_key(&dst)
@@ -2557,7 +2554,7 @@ impl<'a> FunctionLowerer<'a> {
                         let reference = self.lower_expr(expr)?;
                         let Type::Ref(id) = reference.ty else {
                             return Err(LowerError::new(
-                                "присваивание по `*` ожидает ссылку",
+                                "assignment through `*` expects a reference",
                                 *span,
                             ));
                         };
@@ -2566,7 +2563,7 @@ impl<'a> FunctionLowerer<'a> {
                         if !self.types_compatible(info.inner, value.ty) {
                             return Err(LowerError::new(
                                 format!(
-                                    "несовместимые типы присваивания: {} и {}",
+                                    "incompatible assignment types: {} and {}",
                                     info.inner.name(),
                                     value.ty.name()
                                 ),
@@ -2574,7 +2571,7 @@ impl<'a> FunctionLowerer<'a> {
                             ));
                         }
                         let (Some(ptr), Some(src)) = (reference.reg, value.reg) else {
-                            return Err(LowerError::new("присваивание без регистра", *span));
+                            return Err(LowerError::new("assignment has no register", *span));
                         };
                         self.emit(Inst::StoreRef {
                             ptr,
@@ -2588,7 +2585,7 @@ impl<'a> FunctionLowerer<'a> {
                         if !self.types_compatible(ty, value.ty) {
                             return Err(LowerError::new(
                                 format!(
-                                    "несовместимые типы присваивания: {} и {}",
+                                    "incompatible assignment types: {} and {}",
                                     ty.name(),
                                     value.ty.name()
                                 ),
@@ -2596,7 +2593,7 @@ impl<'a> FunctionLowerer<'a> {
                             ));
                         }
                         let Some(src) = value.reg else {
-                            return Err(LowerError::new("значение без регистра", *span));
+                            return Err(LowerError::new("value has no register", *span));
                         };
                         self.emit(Inst::StoreRef {
                             ptr,
@@ -2606,7 +2603,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     _ => {
                         return Err(LowerError::new(
-                            "нативный бэкенд не поддерживает такое присваивание",
+                            "the native backend does not support this kind of assignment",
                             *span,
                         ));
                     }
@@ -2644,7 +2641,7 @@ impl<'a> FunctionLowerer<'a> {
                     } else if let Some(reg) = lowered.reg {
                         if self.owned_refs.contains_key(&reg) {
                             return Err(LowerError::new(
-                                "временную `&mut`-ссылку нельзя возвращать",
+                                "a temporary `&mut` reference cannot be returned",
                                 *span,
                             ));
                         }
@@ -2662,11 +2659,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     (ty, _) => {
                         return Err(LowerError::new(
-                            format!(
-                                "return ожидает {}, получено {}",
-                                ty.name(),
-                                lowered.ty.name()
-                            ),
+                            format!("return expects {}, got {}", ty.name(), lowered.ty.name()),
                             *span,
                         ));
                     }
@@ -2675,14 +2668,14 @@ impl<'a> FunctionLowerer<'a> {
             }
             Stmt::Break { span } => {
                 let Some((end, _)) = self.loops.last().copied() else {
-                    return Err(LowerError::new("`break` вне цикла", *span));
+                    return Err(LowerError::new("`break` outside a loop", *span));
                 };
                 self.emit(Inst::Jump(end));
                 Ok(Value::unit())
             }
             Stmt::Continue { span } => {
                 let Some((_, cond)) = self.loops.last().copied() else {
-                    return Err(LowerError::new("`continue` вне цикла", *span));
+                    return Err(LowerError::new("`continue` outside a loop", *span));
                 };
                 self.emit(Inst::Jump(cond));
                 Ok(Value::unit())
@@ -2751,7 +2744,7 @@ impl<'a> FunctionLowerer<'a> {
                         InterpolationPart::Var { name, spec } => {
                             let value = self.try_lookup(&name).ok_or_else(|| {
                                 LowerError::new(
-                                    format!("неизвестная переменная `{name}` в интерполяции"),
+                                    format!("unknown variable `{name}` in interpolation"),
                                     *span,
                                 )
                             })?;
@@ -2761,7 +2754,7 @@ impl<'a> FunctionLowerer<'a> {
                                 Type::Int => {
                                     let Some(src) = value.reg else {
                                         return Err(LowerError::new(
-                                            "Int-интерполяция без регистра",
+                                            "Int interpolation has no register",
                                             *span,
                                         ));
                                     };
@@ -2783,7 +2776,7 @@ impl<'a> FunctionLowerer<'a> {
                                 Type::Bool => {
                                     let Some(src) = value.reg else {
                                         return Err(LowerError::new(
-                                            "Bool-интерполяция без регистра",
+                                            "Bool interpolation has no register",
                                             *span,
                                         ));
                                     };
@@ -2794,7 +2787,7 @@ impl<'a> FunctionLowerer<'a> {
                                 Type::Char => {
                                     let Some(src) = value.reg else {
                                         return Err(LowerError::new(
-                                            "Char-интерполяция без регистра",
+                                            "Char interpolation has no register",
                                             *span,
                                         ));
                                     };
@@ -2805,7 +2798,7 @@ impl<'a> FunctionLowerer<'a> {
                                 Type::Float => {
                                     let Some(src) = value.reg else {
                                         return Err(LowerError::new(
-                                            "Float-интерполяция без регистра",
+                                            "Float interpolation has no register",
                                             *span,
                                         ));
                                     };
@@ -2816,7 +2809,7 @@ impl<'a> FunctionLowerer<'a> {
                                 Type::Bytes => {
                                     let Some(src) = value.reg else {
                                         return Err(LowerError::new(
-                                            "Bytes-интерполяция без регистра",
+                                            "Bytes interpolation has no register",
                                             *span,
                                         ));
                                     };
@@ -2827,7 +2820,7 @@ impl<'a> FunctionLowerer<'a> {
                                 other => {
                                     return Err(LowerError::new(
                                         format!(
-                                            "native-интерполяция поддерживает Str/Int/Bool/Char/Float/Bytes, `{name}` имеет {}",
+                                            "native interpolation supports Str/Int/Bool/Char/Float/Bytes, but `{name}` has {}",
                                             other.name()
                                         ),
                                         *span,
@@ -2840,7 +2833,10 @@ impl<'a> FunctionLowerer<'a> {
                         None => value,
                         Some(previous) => {
                             let (Some(lhs), Some(rhs)) = (previous.reg, value.reg) else {
-                                return Err(LowerError::new("интерполяция без регистра", *span));
+                                return Err(LowerError::new(
+                                    "interpolation has no register",
+                                    *span,
+                                ));
                             };
                             let dst = self.alloc_reg(Type::Str);
                             self.emit(Inst::StrConcat { dst, lhs, rhs });
@@ -2848,7 +2844,7 @@ impl<'a> FunctionLowerer<'a> {
                         }
                     });
                 }
-                result.ok_or_else(|| LowerError::new("пустая интерполяция", *span))
+                result.ok_or_else(|| LowerError::new("empty interpolation", *span))
             }
             Expr::Pipeline { stages, span } => self.lower_pipeline(stages, *span),
             Expr::Question { expr, span } => self.lower_question(expr, *span),
@@ -2914,13 +2910,13 @@ impl<'a> FunctionLowerer<'a> {
                     return Ok(Value::scalar(ty, dst));
                 }
                 Err(LowerError::new(
-                    format!("нативный бэкенд: неизвестное имя `{}`", ident.name),
+                    format!("native backend: unknown name `{}`", ident.name),
                     ident.span,
                 ))
             }
             Expr::Path { segments, span } => {
                 let Some(last) = segments.last() else {
-                    return Err(LowerError::new("пустой путь", *span));
+                    return Err(LowerError::new("empty path", *span));
                 };
                 if let Some(info) = self.layouts.constructors.get(&last.name).cloned() {
                     if info.fields.is_empty() {
@@ -2928,7 +2924,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                 }
                 Err(LowerError::new(
-                    format!("нативный бэкенд: неизвестный путь `{}`", last.name),
+                    format!("native backend: unknown path `{}`", last.name),
                     *span,
                 ))
             }
@@ -2948,13 +2944,13 @@ impl<'a> FunctionLowerer<'a> {
                     UnOp::Not if value.ty == Type::Bool => (UnaryOp::Not, Type::Bool),
                     _ => {
                         return Err(LowerError::new(
-                            format!("унарный оператор не применим к {}", value.ty.name()),
+                            format!("unary operator is not applicable to {}", value.ty.name()),
                             *span,
                         ));
                     }
                 };
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("операнд без регистра", *span));
+                    return Err(LowerError::new("operand has no register", *span));
                 };
                 let dst = self.alloc_reg(ty);
                 self.emit(Inst::Unary { dst, op, src });
@@ -2983,7 +2979,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let (op, ty) = binary_type(*op, left.ty, right.ty, *span)?;
                 let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-                    return Err(LowerError::new("операнд без регистра", *span));
+                    return Err(LowerError::new("operand has no register", *span));
                 };
                 let dst = self.alloc_reg(ty);
                 self.emit(Inst::Binary { dst, op, lhs, rhs });
@@ -3008,7 +3004,7 @@ impl<'a> FunctionLowerer<'a> {
                     Expr::Ident(ident) => (ident.name.clone(), ident.span),
                     Expr::Path { segments, span } => {
                         let Some(last) = segments.last() else {
-                            return Err(LowerError::new("пустой путь вызова", *span));
+                            return Err(LowerError::new("empty call path", *span));
                         };
                         (last.name.clone(), *span)
                     }
@@ -3042,14 +3038,14 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "assert" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("assert ожидает Bool", *span));
+                        return Err(LowerError::new("assert expects Bool", *span));
                     }
                     let cond = self.lower_expr(&args[0])?;
                     if cond.ty != Type::Bool {
-                        return Err(LowerError::new("assert ожидает Bool", args[0].span()));
+                        return Err(LowerError::new("assert expects Bool", args[0].span()));
                     }
                     let Some(cond) = cond.reg else {
-                        return Err(LowerError::new("assert без регистра", args[0].span()));
+                        return Err(LowerError::new("assert has no register", args[0].span()));
                     };
                     let ok = self.fresh_label();
                     let fail = self.fresh_label();
@@ -3080,7 +3076,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     let (op, ty) = binary_type(AstBinOp::Eq, left.ty, right.ty, *span)?;
                     let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-                        return Err(LowerError::new("eq без регистра", *span));
+                        return Err(LowerError::new("eq has no register", *span));
                     };
                     let dst = self.alloc_reg(ty);
                     self.emit(Inst::Binary { dst, op, lhs, rhs });
@@ -3092,7 +3088,7 @@ impl<'a> FunctionLowerer<'a> {
                     self.restore_direct_args(args);
                     let (op, ty) = binary_type(AstBinOp::Eq, left.ty, right.ty, *span)?;
                     let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-                        return Err(LowerError::new("assert_eq без регистра", *span));
+                        return Err(LowerError::new("assert_eq has no register", *span));
                     };
                     let cond = self.alloc_reg(ty);
                     self.emit(Inst::Binary {
@@ -3123,15 +3119,21 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "starts_with" || name == "ends_with" {
                     if args.len() != 2 {
-                        return Err(LowerError::new(format!("{name} ожидает две Str"), *span));
+                        return Err(LowerError::new(
+                            format!("{name} expects two Str values"),
+                            *span,
+                        ));
                     }
                     let text = self.lower_ref_arg(&args[0])?;
                     let pattern = self.lower_expr(&args[1])?;
                     if text.ty != Type::Str || pattern.ty != Type::Str {
-                        return Err(LowerError::new(format!("{name} ожидает две Str"), *span));
+                        return Err(LowerError::new(
+                            format!("{name} expects two Str values"),
+                            *span,
+                        ));
                     }
                     let (Some(text), Some(pattern)) = (text.reg, pattern.reg) else {
-                        return Err(LowerError::new("Str без регистра", *span));
+                        return Err(LowerError::new("Str has no register", *span));
                     };
                     let dst = self.alloc_reg(Type::Bool);
                     if name == "starts_with" {
@@ -3143,14 +3145,14 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "trim" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("trim ожидает Str", *span));
+                        return Err(LowerError::new("trim expects Str", *span));
                     }
                     let text = self.lower_ref_arg(&args[0])?;
                     if text.ty != Type::Str {
-                        return Err(LowerError::new("trim ожидает Str", args[0].span()));
+                        return Err(LowerError::new("trim expects Str", args[0].span()));
                     }
                     let Some(src) = text.reg else {
-                        return Err(LowerError::new("Str без регистра", args[0].span()));
+                        return Err(LowerError::new("Str has no register", args[0].span()));
                     };
                     let dst = self.alloc_reg(Type::Str);
                     self.emit(Inst::StrTrim { dst, src });
@@ -3158,17 +3160,17 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "split_whitespace" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("split_whitespace ожидает Str", *span));
+                        return Err(LowerError::new("split_whitespace expects Str", *span));
                     }
                     let text = self.lower_ref_arg(&args[0])?;
                     if text.ty != Type::Str {
                         return Err(LowerError::new(
-                            "split_whitespace ожидает Str",
+                            "split_whitespace expects Str",
                             args[0].span(),
                         ));
                     }
                     let Some(text) = text.reg else {
-                        return Err(LowerError::new("Str без регистра", args[0].span()));
+                        return Err(LowerError::new("Str has no register", args[0].span()));
                     };
                     let ty = Type::List(ElemType::Str);
                     let dst = self.alloc_reg(ty);
@@ -3177,15 +3179,15 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "split" {
                     if args.len() != 2 {
-                        return Err(LowerError::new("split ожидает две Str", *span));
+                        return Err(LowerError::new("split expects two Str values", *span));
                     }
                     let text = self.lower_ref_arg(&args[0])?;
                     let separator = self.lower_expr(&args[1])?;
                     if text.ty != Type::Str || separator.ty != Type::Str {
-                        return Err(LowerError::new("split ожидает две Str", *span));
+                        return Err(LowerError::new("split expects two Str values", *span));
                     }
                     let (Some(text), Some(separator)) = (text.reg, separator.reg) else {
-                        return Err(LowerError::new("split без регистра", *span));
+                        return Err(LowerError::new("split has no register", *span));
                     };
                     let ty = Type::List(ElemType::Str);
                     let dst = self.alloc_reg(ty);
@@ -3198,16 +3200,16 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "replace" {
                     if args.len() != 3 {
-                        return Err(LowerError::new("replace ожидает три Str", *span));
+                        return Err(LowerError::new("replace expects three Str values", *span));
                     }
                     let text = self.lower_ref_arg(&args[0])?;
                     let from = self.lower_expr(&args[1])?;
                     let to = self.lower_expr(&args[2])?;
                     if text.ty != Type::Str || from.ty != Type::Str || to.ty != Type::Str {
-                        return Err(LowerError::new("replace ожидает три Str", *span));
+                        return Err(LowerError::new("replace expects three Str values", *span));
                     }
                     let (Some(text), Some(from), Some(to)) = (text.reg, from.reg, to.reg) else {
-                        return Err(LowerError::new("replace без регистра", *span));
+                        return Err(LowerError::new("replace has no register", *span));
                     };
                     let dst = self.alloc_reg(Type::Str);
                     self.emit(Inst::StrReplace {
@@ -3220,16 +3222,16 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "slice" {
                     if args.len() != 3 {
-                        return Err(LowerError::new("slice ожидает Str, Int и Int", *span));
+                        return Err(LowerError::new("slice expects Str, Int and Int", *span));
                     }
                     let text = self.lower_ref_arg(&args[0])?;
                     let start = self.lower_expr(&args[1])?;
                     let end = self.lower_expr(&args[2])?;
                     if text.ty != Type::Str || start.ty != Type::Int || end.ty != Type::Int {
-                        return Err(LowerError::new("slice ожидает Str, Int и Int", *span));
+                        return Err(LowerError::new("slice expects Str, Int and Int", *span));
                     }
                     let (Some(src), Some(start), Some(end)) = (text.reg, start.reg, end.reg) else {
-                        return Err(LowerError::new("slice без регистра", *span));
+                        return Err(LowerError::new("slice has no register", *span));
                     };
                     let dst = self.alloc_reg(Type::Str);
                     self.emit(Inst::StrSlice {
@@ -3247,7 +3249,7 @@ impl<'a> FunctionLowerer<'a> {
                 {
                     if args.len() != 2 {
                         return Err(LowerError::new(
-                            format!("{name} ожидает Bytes и Str"),
+                            format!("{name} expects Bytes and Str"),
                             *span,
                         ));
                     }
@@ -3255,12 +3257,12 @@ impl<'a> FunctionLowerer<'a> {
                     let section = self.lower_ref_arg(&args[1])?;
                     if data.ty != Type::Bytes || section.ty != Type::Str {
                         return Err(LowerError::new(
-                            format!("{name} ожидает Bytes и Str"),
+                            format!("{name} expects Bytes and Str"),
                             *span,
                         ));
                     }
                     let (Some(data), Some(section)) = (data.reg, section.reg) else {
-                        return Err(LowerError::new("ELF-аргумент без регистра", *span));
+                        return Err(LowerError::new("ELF argument has no register", *span));
                     };
                     let (field, ty) = match name.as_str() {
                         "elf_section_exists" => (0u8, Type::Bool),
@@ -3279,17 +3281,17 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "elf_is_valid" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("elf_is_valid ожидает Bytes", *span));
+                        return Err(LowerError::new("elf_is_valid expects Bytes", *span));
                     }
                     let data = self.lower_ref_arg(&args[0])?;
                     if data.ty != Type::Bytes {
                         return Err(LowerError::new(
-                            "elf_is_valid ожидает Bytes",
+                            "elf_is_valid expects Bytes",
                             args[0].span(),
                         ));
                     }
                     let Some(src) = data.reg else {
-                        return Err(LowerError::new("Bytes без регистра", args[0].span()));
+                        return Err(LowerError::new("Bytes has no register", args[0].span()));
                     };
                     let dst = self.alloc_reg(Type::Bool);
                     self.emit(Inst::ElfIsValid { dst, src });
@@ -3298,7 +3300,7 @@ impl<'a> FunctionLowerer<'a> {
                 if name == "read_u32_le" || name == "read_u64_le" {
                     if args.len() != 2 {
                         return Err(LowerError::new(
-                            format!("{name} ожидает Bytes и Int"),
+                            format!("{name} expects Bytes and Int"),
                             *span,
                         ));
                     }
@@ -3306,12 +3308,12 @@ impl<'a> FunctionLowerer<'a> {
                     let offset = self.lower_expr(&args[1])?;
                     if data.ty != Type::Bytes || offset.ty != Type::Int {
                         return Err(LowerError::new(
-                            format!("{name} ожидает Bytes и Int"),
+                            format!("{name} expects Bytes and Int"),
                             *span,
                         ));
                     }
                     let (Some(src), Some(offset)) = (data.reg, offset.reg) else {
-                        return Err(LowerError::new("Bytes без регистра", *span));
+                        return Err(LowerError::new("Bytes has no register", *span));
                     };
                     let dst = self.alloc_reg(Type::Int);
                     if name == "read_u32_le" {
@@ -3324,7 +3326,7 @@ impl<'a> FunctionLowerer<'a> {
                 if name == "write_u32_le" || name == "write_u64_le" {
                     if args.len() != 3 {
                         return Err(LowerError::new(
-                            format!("{name} ожидает Bytes, Int и Int"),
+                            format!("{name} expects Bytes, Int and Int"),
                             *span,
                         ));
                     }
@@ -3333,13 +3335,13 @@ impl<'a> FunctionLowerer<'a> {
                     let value = self.lower_expr(&args[2])?;
                     if data.ty != Type::Bytes || offset.ty != Type::Int || value.ty != Type::Int {
                         return Err(LowerError::new(
-                            format!("{name} ожидает Bytes, Int и Int"),
+                            format!("{name} expects Bytes, Int and Int"),
                             *span,
                         ));
                     }
                     let (Some(src), Some(offset), Some(value)) = (data.reg, offset.reg, value.reg)
                     else {
-                        return Err(LowerError::new("Bytes без регистра", *span));
+                        return Err(LowerError::new("Bytes has no register", *span));
                     };
                     let dst = self.alloc_reg(Type::Bytes);
                     if name == "write_u32_le" {
@@ -3361,15 +3363,15 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "fmt_fixed" {
                     if args.len() != 2 {
-                        return Err(LowerError::new("fmt_fixed ожидает Float и Int", *span));
+                        return Err(LowerError::new("fmt_fixed expects Float and Int", *span));
                     }
                     let value = self.lower_expr(&args[0])?;
                     let digits = self.lower_expr(&args[1])?;
                     if value.ty != Type::Float || digits.ty != Type::Int {
-                        return Err(LowerError::new("fmt_fixed ожидает Float и Int", *span));
+                        return Err(LowerError::new("fmt_fixed expects Float and Int", *span));
                     }
                     let (Some(value), Some(digits)) = (value.reg, digits.reg) else {
-                        return Err(LowerError::new("fmt_fixed без регистра", *span));
+                        return Err(LowerError::new("fmt_fixed has no register", *span));
                     };
                     let dst = self.alloc_reg(Type::Str);
                     self.emit(Inst::FmtFixed { dst, value, digits });
@@ -3377,14 +3379,14 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "parse_float" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("parse_float ожидает Str", *span));
+                        return Err(LowerError::new("parse_float expects Str", *span));
                     }
                     let text = self.lower_ref_arg(&args[0])?;
                     if text.ty != Type::Str {
-                        return Err(LowerError::new("parse_float ожидает Str", args[0].span()));
+                        return Err(LowerError::new("parse_float expects Str", args[0].span()));
                     }
                     let Some(src) = text.reg else {
-                        return Err(LowerError::new("Str без регистра", args[0].span()));
+                        return Err(LowerError::new("Str has no register", args[0].span()));
                     };
                     let dst = self.alloc_reg(Type::Float);
                     self.emit(Inst::ParseFloat { dst, src });
@@ -3392,14 +3394,14 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "parse_int" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("parse_int ожидает Str", *span));
+                        return Err(LowerError::new("parse_int expects Str", *span));
                     }
                     let text = self.lower_ref_arg(&args[0])?;
                     if text.ty != Type::Str {
-                        return Err(LowerError::new("parse_int ожидает Str", args[0].span()));
+                        return Err(LowerError::new("parse_int expects Str", args[0].span()));
                     }
                     let Some(src) = text.reg else {
-                        return Err(LowerError::new("Str без регистра", args[0].span()));
+                        return Err(LowerError::new("Str has no register", args[0].span()));
                     };
                     let dst = self.alloc_reg(Type::Int);
                     self.emit(Inst::ParseInt { dst, src });
@@ -3407,17 +3409,20 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "fmt_hex" || name == "fmt_bin" {
                     if args.len() != 1 {
-                        return Err(LowerError::new(format!("{name} ожидает один Int"), *span));
+                        return Err(LowerError::new(
+                            format!("{name} expects a single Int"),
+                            *span,
+                        ));
                     }
                     let value = self.lower_expr(&args[0])?;
                     if value.ty != Type::Int {
                         return Err(LowerError::new(
-                            format!("{name} ожидает Int"),
+                            format!("{name} expects Int"),
                             args[0].span(),
                         ));
                     }
                     let Some(src) = value.reg else {
-                        return Err(LowerError::new("fmt без регистра", args[0].span()));
+                        return Err(LowerError::new("fmt has no register", args[0].span()));
                     };
                     let prefix = self.alloc_reg(Type::Str);
                     self.emit(Inst::ConstStr {
@@ -3442,7 +3447,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "cancel" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("cancel ожидает одну задачу", *span));
+                        return Err(LowerError::new("cancel expects one task", *span));
                     }
                     let value = self.lower_expr(&args[0])?;
                     if let Some(task) = value.reg {
@@ -3456,38 +3461,38 @@ impl<'a> FunctionLowerer<'a> {
                 if name == "sleep" && args.len() == 1 {
                     let value = self.lower_expr(&args[0])?;
                     if value.ty != Type::Int {
-                        return Err(LowerError::new("sleep ожидает Int-миллисекунды", *span));
+                        return Err(LowerError::new("sleep expects Int milliseconds", *span));
                     }
                     let Some(reg) = value.reg else {
-                        return Err(LowerError::new("sleep без регистра", args[0].span()));
+                        return Err(LowerError::new("sleep has no register", args[0].span()));
                     };
                     self.emit(Inst::Sleep { millis: reg });
                     return Ok(Value::unit());
                 }
                 if name == "exit" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("exit ожидает один Int", *span));
+                        return Err(LowerError::new("exit expects a single Int", *span));
                     }
                     let value = self.lower_expr(&args[0])?;
                     if value.ty != Type::Int {
-                        return Err(LowerError::new("exit ожидает Int", args[0].span()));
+                        return Err(LowerError::new("exit expects Int", args[0].span()));
                     }
                     let Some(reg) = value.reg else {
-                        return Err(LowerError::new("exit без регистра", args[0].span()));
+                        return Err(LowerError::new("exit has no register", args[0].span()));
                     };
                     self.emit(Inst::Exit(reg));
                     return Ok(Value::unit());
                 }
                 if name == "panic" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("panic ожидает один Str", *span));
+                        return Err(LowerError::new("panic expects a single Str", *span));
                     }
                     let value = self.lower_expr(&args[0])?;
                     if value.ty != Type::Str {
-                        return Err(LowerError::new("panic ожидает Str", args[0].span()));
+                        return Err(LowerError::new("panic expects Str", args[0].span()));
                     }
                     let Some(reg) = value.reg else {
-                        return Err(LowerError::new("panic без регистра", args[0].span()));
+                        return Err(LowerError::new("panic has no register", args[0].span()));
                     };
                     self.emit(Inst::Panic(reg));
                     return Ok(Value::unit());
@@ -3497,7 +3502,7 @@ impl<'a> FunctionLowerer<'a> {
                     self.restore_direct_args(args);
                     if value.ty == Type::Str {
                         let Some(src) = value.reg else {
-                            return Err(LowerError::new("Str без регистра", args[0].span()));
+                            return Err(LowerError::new("Str has no register", args[0].span()));
                         };
                         let dst = self.alloc_reg(Type::Int);
                         self.emit(Inst::StrLen { dst, src });
@@ -3506,7 +3511,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     if matches!(value.ty, Type::List(_) | Type::NestedList(_)) {
                         let Some(src) = value.reg else {
-                            return Err(LowerError::new("список без регистра", args[0].span()));
+                            return Err(LowerError::new("list has no register", args[0].span()));
                         };
                         let dst = self.alloc_reg(Type::Int);
                         self.emit(Inst::ListLen { dst, src });
@@ -3515,7 +3520,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     if value.ty == Type::Bytes {
                         let Some(src) = value.reg else {
-                            return Err(LowerError::new("Bytes без регистра", args[0].span()));
+                            return Err(LowerError::new("Bytes has no register", args[0].span()));
                         };
                         let dst = self.alloc_reg(Type::Int);
                         self.emit(Inst::BytesLen { dst, src });
@@ -3523,7 +3528,7 @@ impl<'a> FunctionLowerer<'a> {
                         return Ok(Value::scalar(Type::Int, dst));
                     }
                     return Err(LowerError::new(
-                        "нативный `len` пока поддерживает Str, List и Bytes",
+                        "native `len` currently supports Str, List and Bytes",
                         args[0].span(),
                     ));
                 }
@@ -3532,7 +3537,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "Some" {
                     if args.len() != 1 {
-                        return Err(LowerError::new("Some ожидает один аргумент", *span));
+                        return Err(LowerError::new("Some expects one argument", *span));
                     }
                     let value = self.lower_expr(&args[0])?;
                     let elem = elem_type_from(value.ty, args[0].span(), self.layouts)?;
@@ -3541,12 +3546,15 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if name == "Ok" || name == "Err" {
                     return Err(LowerError::new(
-                        format!("{name} требует контекста типа Result"),
+                        format!("{name} requires a Result type context"),
                         *span,
                     ));
                 }
                 if name == "None" {
-                    return Err(LowerError::new("None требует контекста типа Option", *span));
+                    return Err(LowerError::new(
+                        "None requires an Option type context",
+                        *span,
+                    ));
                 }
                 if let Some(info) = self.layouts.generic_constructors.get(&name).cloned() {
                     return self.lower_generic_constructor(&info, args, *span);
@@ -3564,14 +3572,14 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let Some(signature) = self.signatures.get(&name).cloned() else {
                     return Err(LowerError::new(
-                        format!("неизвестная функция `{name}`"),
+                        format!("unknown function `{name}`"),
                         name_span,
                     ));
                 };
                 if args.len() != signature.params.len() {
                     return Err(LowerError::new(
                         format!(
-                            "`{name}` ожидает {} аргументов, получено {}",
+                            "`{name}` expects {} arguments, got {}",
                             signature.params.len(),
                             args.len()
                         ),
@@ -3629,7 +3637,7 @@ impl<'a> FunctionLowerer<'a> {
             Expr::Field { base, field, span } => self.lower_field(base, field, *span),
             Expr::Block(block) => self.lower_block(block),
             other => Err(LowerError::new(
-                "нативный бэкенд M4a пока не поддерживает это выражение",
+                "the native M4a backend does not yet support this expression",
                 other.span(),
             )),
         }
@@ -3641,7 +3649,7 @@ impl<'a> FunctionLowerer<'a> {
             1 => ElemType::Int,
             2 => ElemType::Bool,
             3 => ElemType::Str,
-            _ => return Err(LowerError::new("неизвестное поле File", Span::default())),
+            _ => return Err(LowerError::new("unknown File field", Span::default())),
         };
         let dst = self.alloc_reg(field.ty());
         self.emit(Inst::FieldLoad {
@@ -3692,14 +3700,14 @@ impl<'a> FunctionLowerer<'a> {
 
     fn file_parts(&mut self, value: Value, span: Span) -> Result<Reg, LowerError> {
         let Type::Adt(id) = value.ty else {
-            return Err(LowerError::new("ожидался File", span));
+            return Err(LowerError::new("expected File", span));
         };
         if self.layouts.adts[id.0 as usize].name != "File" {
-            return Err(LowerError::new("ожидался File", span));
+            return Err(LowerError::new("expected File", span));
         }
         value
             .reg
-            .ok_or_else(|| LowerError::new("File без регистра", span))
+            .ok_or_else(|| LowerError::new("File has no register", span))
     }
 
     fn handle_info(&self, ty: Type) -> Option<(u8, ElemType, AdtId)> {
@@ -3790,13 +3798,13 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<(AdtId, Reg), LowerError> {
         let Type::Adt(id) = value.ty else {
-            return Err(LowerError::new(format!("ожидался {expected}"), span));
+            return Err(LowerError::new(format!("expected {expected}"), span));
         };
         if self.layouts.adts[id.0 as usize].name != expected {
-            return Err(LowerError::new(format!("ожидался {expected}"), span));
+            return Err(LowerError::new(format!("expected {expected}"), span));
         }
         let Some(base) = value.reg else {
-            return Err(LowerError::new("handle без регистра", span));
+            return Err(LowerError::new("handle has no register", span));
         };
         let ptr = self.alloc_reg(Type::Int);
         self.emit(Inst::FieldLoad {
@@ -3871,7 +3879,7 @@ impl<'a> FunctionLowerer<'a> {
         if !self.elem_matches(elem, value.ty) {
             return Err(LowerError::new(
                 format!(
-                    "ожидался элемент {}, получено {}",
+                    "expected element {}, got {}",
                     elem.ty().name(),
                     value.ty.name()
                 ),
@@ -3879,7 +3887,7 @@ impl<'a> FunctionLowerer<'a> {
             ));
         }
         let Some(src) = value.reg else {
-            return Err(LowerError::new("значение без регистра", span));
+            return Err(LowerError::new("value has no register", span));
         };
         let dst = self.alloc_reg(Type::Int);
         self.emit(Inst::ToRaw { dst, src, ty: elem });
@@ -3904,7 +3912,7 @@ impl<'a> FunctionLowerer<'a> {
             if !self.elem_matches(elem, value.ty) {
                 return Err(LowerError::new(
                     format!(
-                        "ожидался элемент {}, получено {}",
+                        "expected element {}, got {}",
                         elem.ty().name(),
                         value.ty.name()
                     ),
@@ -3912,7 +3920,7 @@ impl<'a> FunctionLowerer<'a> {
                 ));
             }
             let Some(src) = value.reg else {
-                return Err(LowerError::new("значение без регистра", span));
+                return Err(LowerError::new("value has no register", span));
             };
             let owned = self.owned_regs.contains_key(&src);
             let borrowed = self.borrowed_regs.contains(&src);
@@ -3961,14 +3969,14 @@ impl<'a> FunctionLowerer<'a> {
         }
         if name == "compare" {
             if args.len() != 2 {
-                return Err(LowerError::new("compare ожидает два аргумента", span));
+                return Err(LowerError::new("compare expects two arguments", span));
             }
             let left = self.lower_expr(&args[0])?;
             let right = self.lower_expr(&args[1])?;
             self.restore_direct_args(args);
             if left.ty == Type::Str && right.ty == Type::Str {
                 let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-                    return Err(LowerError::new("compare без регистра", span));
+                    return Err(LowerError::new("compare has no register", span));
                 };
                 let dst = self.alloc_reg(Type::Int);
                 self.emit(Inst::StrCmp { dst, lhs, rhs });
@@ -3977,7 +3985,7 @@ impl<'a> FunctionLowerer<'a> {
             if left.ty != right.ty || !matches!(left.ty, Type::Int | Type::Float | Type::Char) {
                 return Err(LowerError::new(
                     format!(
-                        "compare не поддерживает {} и {}",
+                        "compare does not support {} and {}",
                         left.ty.name(),
                         right.ty.name()
                     ),
@@ -3985,7 +3993,7 @@ impl<'a> FunctionLowerer<'a> {
                 ));
             }
             let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-                return Err(LowerError::new("compare без регистра", span));
+                return Err(LowerError::new("compare has no register", span));
             };
             let gt = self.alloc_reg(Type::Bool);
             self.emit(Inst::Binary {
@@ -4029,7 +4037,7 @@ impl<'a> FunctionLowerer<'a> {
         };
         if args.len() != 2 {
             return Err(LowerError::new(
-                format!("{name} ожидает два аргумента"),
+                format!("{name} expects two arguments"),
                 span,
             ));
         }
@@ -4047,7 +4055,7 @@ impl<'a> FunctionLowerer<'a> {
         let (op, ty) = binary_type(op, left.ty, right.ty, span)?;
         let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
             return Err(LowerError::new(
-                format!("{name}: операнд без регистра"),
+                format!("{name}: operand has no register"),
                 span,
             ));
         };
@@ -4081,7 +4089,7 @@ impl<'a> FunctionLowerer<'a> {
         let arity = |count: usize| {
             if args.len() != count {
                 Err(LowerError::new(
-                    format!("{name} ожидает {count} аргументов"),
+                    format!("{name} expects {count} arguments"),
                     span,
                 ))
             } else {
@@ -4122,7 +4130,7 @@ impl<'a> FunctionLowerer<'a> {
                 let (id, ptr) = self.handle_parts(value, "Shared", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
-                    .ok_or_else(|| LowerError::new("Shared без типа", span))?;
+                    .ok_or_else(|| LowerError::new("Shared has no type", span))?;
                 let raw = self.alloc_reg(Type::Int);
                 self.emit(Inst::HandleGet {
                     dst: raw,
@@ -4144,7 +4152,7 @@ impl<'a> FunctionLowerer<'a> {
                 let (id, ptr) = self.handle_parts(value, "Mutex", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
-                    .ok_or_else(|| LowerError::new("Mutex без типа", span))?;
+                    .ok_or_else(|| LowerError::new("Mutex has no type", span))?;
                 let raw = self.alloc_reg(Type::Int);
                 self.emit(Inst::HandleGet {
                     dst: raw,
@@ -4161,7 +4169,7 @@ impl<'a> FunctionLowerer<'a> {
                 let (id, ptr) = self.handle_parts(value, "Mutex", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
-                    .ok_or_else(|| LowerError::new("Mutex без типа", span))?;
+                    .ok_or_else(|| LowerError::new("Mutex has no type", span))?;
                 let old = self.alloc_reg(Type::Int);
                 self.emit(Inst::HandleReadRaw {
                     dst: old,
@@ -4184,7 +4192,7 @@ impl<'a> FunctionLowerer<'a> {
                 let (id, ptr) = self.handle_parts(value, "Mutex", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
-                    .ok_or_else(|| LowerError::new("Mutex без типа", span))?;
+                    .ok_or_else(|| LowerError::new("Mutex has no type", span))?;
                 self.emit(Inst::HandleLock { handle: ptr });
                 let raw = self.alloc_reg(Type::Int);
                 self.emit(Inst::HandleReadRaw {
@@ -4198,7 +4206,7 @@ impl<'a> FunctionLowerer<'a> {
                 if updated.ty != elem.ty() {
                     return Err(LowerError::new(
                         format!(
-                            "mutex_update ожидает {}, получено {}",
+                            "mutex_update expects {}, got {}",
                             elem.ty().name(),
                             updated.ty.name()
                         ),
@@ -4225,7 +4233,7 @@ impl<'a> FunctionLowerer<'a> {
                 let (id, ptr) = self.handle_parts(value, "RwLock", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
-                    .ok_or_else(|| LowerError::new("RwLock без типа", span))?;
+                    .ok_or_else(|| LowerError::new("RwLock has no type", span))?;
                 let raw = self.alloc_reg(Type::Int);
                 self.emit(Inst::HandleGet {
                     dst: raw,
@@ -4242,7 +4250,7 @@ impl<'a> FunctionLowerer<'a> {
                 let (id, ptr) = self.handle_parts(value, "RwLock", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
-                    .ok_or_else(|| LowerError::new("RwLock без типа", span))?;
+                    .ok_or_else(|| LowerError::new("RwLock has no type", span))?;
                 let old = self.alloc_reg(Type::Int);
                 self.emit(Inst::HandleReadRaw {
                     dst: old,
@@ -4286,7 +4294,7 @@ impl<'a> FunctionLowerer<'a> {
                 let (id, ptr) = self.handle_parts(value, "Chan", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
-                    .ok_or_else(|| LowerError::new("Chan без типа", span))?;
+                    .ok_or_else(|| LowerError::new("Chan has no type", span))?;
                 let message = self.lower_expr(&args[1])?;
                 let raw = self.value_to_shared_raw(message, elem, args[1].span())?;
                 self.emit(Inst::ChanSend {
@@ -4303,7 +4311,7 @@ impl<'a> FunctionLowerer<'a> {
                     if let Some(pending) = self.pending_chans.get(&reg).copied() {
                         let Some(elem) = pending else {
                             return Err(LowerError::new(
-                                "recv: тип канала не выведен (нужен send или аннотация Chan[T])",
+                                "recv: channel type was not inferred (send or a Chan[T] annotation is required)",
                                 span,
                             ));
                         };
@@ -4322,7 +4330,7 @@ impl<'a> FunctionLowerer<'a> {
                 let (id, ptr) = self.handle_parts(value, "Chan", args[0].span())?;
                 let elem = self
                     .handle_elem(id)
-                    .ok_or_else(|| LowerError::new("Chan без типа", span))?;
+                    .ok_or_else(|| LowerError::new("Chan has no type", span))?;
                 let raw = self.alloc_reg(Type::Int);
                 self.emit(Inst::ChanRecv {
                     dst: raw,
@@ -4350,18 +4358,18 @@ impl<'a> FunctionLowerer<'a> {
     fn tcp_handle(&mut self, value: Value, expected: &str, span: Span) -> Result<Reg, LowerError> {
         let Type::Adt(id) = value.ty else {
             return Err(LowerError::new(
-                format!("{expected} ожидает TCP-хэндл"),
+                format!("{expected} expects a TCP handle"),
                 span,
             ));
         };
         if self.layouts.adts[id.0 as usize].name != expected {
             return Err(LowerError::new(
-                format!("{expected} ожидает TCP-хэндл"),
+                format!("{expected} expects a TCP handle"),
                 span,
             ));
         }
         let Some(base) = value.reg else {
-            return Err(LowerError::new("TCP-хэндл без регистра", span));
+            return Err(LowerError::new("TCP handle has no register", span));
         };
         let ptr = self.alloc_reg(Type::Int);
         self.emit(Inst::FieldLoad {
@@ -4407,7 +4415,7 @@ impl<'a> FunctionLowerer<'a> {
         let arity = |count: usize| {
             if args.len() != count {
                 Err(LowerError::new(
-                    format!("{name} ожидает {count} аргументов"),
+                    format!("{name} expects {count} arguments"),
                     span,
                 ))
             } else {
@@ -4419,10 +4427,10 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let addr = self.lower_expr(&args[0])?;
                 if addr.ty != Type::Str {
-                    return Err(LowerError::new("tcp_listen ожидает Str", args[0].span()));
+                    return Err(LowerError::new("tcp_listen expects Str", args[0].span()));
                 }
                 let Some(addr) = addr.reg else {
-                    return Err(LowerError::new("адрес без регистра", args[0].span()));
+                    return Err(LowerError::new("address has no register", args[0].span()));
                 };
                 let fd = self.alloc_reg(Type::Int);
                 self.emit(Inst::TcpListen { dst: fd, addr });
@@ -4458,10 +4466,10 @@ impl<'a> FunctionLowerer<'a> {
                 let stream = self.tcp_handle(stream, "TcpStream", args[0].span())?;
                 let data = self.lower_expr(&args[1])?;
                 if data.ty != Type::Str {
-                    return Err(LowerError::new("tcp_write ожидает Str", args[1].span()));
+                    return Err(LowerError::new("tcp_write expects Str", args[1].span()));
                 }
                 let Some(data) = data.reg else {
-                    return Err(LowerError::new("данные без регистра", args[1].span()));
+                    return Err(LowerError::new("data has no register", args[1].span()));
                 };
                 self.emit(Inst::TcpWrite { stream, data });
                 Ok(Some(Value::unit()))
@@ -4478,11 +4486,11 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let value = self.lower_expr(&args[0])?;
                 let Type::Adt(id) = value.ty else {
-                    return Err(LowerError::new("tcp_close ожидает TCP-хэндл", span));
+                    return Err(LowerError::new("tcp_close expects a TCP handle", span));
                 };
                 let kind = self.layouts.adts[id.0 as usize].name.clone();
                 if kind != "TcpListener" && kind != "TcpStream" {
-                    return Err(LowerError::new("tcp_close ожидает TCP-хэндл", span));
+                    return Err(LowerError::new("tcp_close expects a TCP handle", span));
                 }
                 let handle = self.tcp_handle(value, &kind, span)?;
                 self.emit(Inst::TcpClose { handle });
@@ -4500,12 +4508,12 @@ impl<'a> FunctionLowerer<'a> {
                 let flag = self.lower_expr(&args[1])?;
                 if flag.ty != Type::Bool {
                     return Err(LowerError::new(
-                        format!("{name} ожидает Bool"),
+                        format!("{name} expects Bool"),
                         args[1].span(),
                     ));
                 }
                 let Some(flag) = flag.reg else {
-                    return Err(LowerError::new("флаг без регистра", args[1].span()));
+                    return Err(LowerError::new("flag has no register", args[1].span()));
                 };
                 self.emit(Inst::TcpNonblocking { handle, flag });
                 Ok(Some(Value::unit()))
@@ -4620,7 +4628,7 @@ impl<'a> FunctionLowerer<'a> {
         let arity = |count: usize| {
             if args.len() != count {
                 Err(LowerError::new(
-                    format!("{name} ожидает {count} аргументов"),
+                    format!("{name} expects {count} arguments"),
                     span,
                 ))
             } else {
@@ -4632,10 +4640,10 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let path = self.lower_expr(&args[0])?;
                 if path.ty != Type::Str {
-                    return Err(LowerError::new("open/create ожидает Str-путь", span));
+                    return Err(LowerError::new("open/create expects a Str path", span));
                 }
                 let Some(path_reg) = path.reg else {
-                    return Err(LowerError::new("путь без регистра", span));
+                    return Err(LowerError::new("path has no register", span));
                 };
                 let content = self.alloc_reg(Type::Str);
                 if name == "open" {
@@ -4663,11 +4671,11 @@ impl<'a> FunctionLowerer<'a> {
                 let file = self.lower_maybe_ref_arg(&args[0])?;
                 let data = self.lower_expr(&args[1])?;
                 if data.ty != Type::Str {
-                    return Err(LowerError::new("write ожидает Str", span));
+                    return Err(LowerError::new("write expects Str", span));
                 }
                 let base = self.file_parts(file, span)?;
                 let Some(data) = data.reg else {
-                    return Err(LowerError::new("данные без регистра", span));
+                    return Err(LowerError::new("data has no register", span));
                 };
                 let content = self.file_field_load(base, 0)?;
                 let cursor = self.file_field_load(base, 1)?;
@@ -4846,11 +4854,11 @@ impl<'a> FunctionLowerer<'a> {
                 let file = self.lower_maybe_ref_arg(&args[0])?;
                 let count = self.lower_expr(&args[1])?;
                 if count.ty != Type::Int {
-                    return Err(LowerError::new("read_bytes ожидает Int", span));
+                    return Err(LowerError::new("read_bytes expects Int", span));
                 }
                 let base = self.file_parts(file, span)?;
                 let Some(count) = count.reg else {
-                    return Err(LowerError::new("count без регистра", span));
+                    return Err(LowerError::new("count has no register", span));
                 };
                 let content = self.file_field_load(base, 0)?;
                 let cursor = self.file_field_load(base, 1)?;
@@ -4901,11 +4909,11 @@ impl<'a> FunctionLowerer<'a> {
                 let file = self.lower_maybe_ref_arg(&args[0])?;
                 let position = self.lower_expr(&args[1])?;
                 if position.ty != Type::Int {
-                    return Err(LowerError::new("seek ожидает Int", span));
+                    return Err(LowerError::new("seek expects Int", span));
                 }
                 let base = self.file_parts(file, span)?;
                 let Some(position) = position.reg else {
-                    return Err(LowerError::new("позиция без регистра", span));
+                    return Err(LowerError::new("position has no register", span));
                 };
                 self.file_field_store(base, 1, position);
                 Ok(Some(Value::unit()))
@@ -4962,12 +4970,12 @@ impl<'a> FunctionLowerer<'a> {
         let value = self.lower_expr(expr)?;
         let Some(elem) = self.list_elem_type(value.ty) else {
             return Err(LowerError::new(
-                format!("ожидался список, получено {}", value.ty.name()),
+                format!("expected a list, got {}", value.ty.name()),
                 expr.span(),
             ));
         };
         let Some(reg) = value.reg else {
-            return Err(LowerError::new("список без регистра", expr.span()));
+            return Err(LowerError::new("list has no register", expr.span()));
         };
         Ok((reg, elem))
     }
@@ -5027,16 +5035,16 @@ impl<'a> FunctionLowerer<'a> {
     fn lower_question(&mut self, expr: &Expr, span: Span) -> Result<Value, LowerError> {
         let value = self.lower_expr(expr)?;
         let Type::Adt(id) = value.ty else {
-            return Err(LowerError::new("`?` ожидает Option или Result", span));
+            return Err(LowerError::new("`?` expects Option or Result", span));
         };
         let Some(source) = value.reg else {
-            return Err(LowerError::new("значение без регистра", span));
+            return Err(LowerError::new("value has no register", span));
         };
         let layout = self.layouts.adts[id.0 as usize].clone();
         let (error_variant, success_variant) = match layout.name.as_str() {
             "Option" => (0u32, 1u32),
             "Result" => (1u32, 0u32),
-            _ => return Err(LowerError::new("`?` ожидает Option или Result", span)),
+            _ => return Err(LowerError::new("`?` expects Option or Result", span)),
         };
         let tag = self.alloc_reg(Type::Int);
         self.emit(Inst::AdtTag {
@@ -5066,14 +5074,14 @@ impl<'a> FunctionLowerer<'a> {
         self.emit(Inst::Label(fail));
         let Type::Adt(ret_id) = self.function.ret else {
             return Err(LowerError::new(
-                "`?` требует, чтобы функция возвращала Option/Result",
+                "`?` requires the function to return Option/Result",
                 span,
             ));
         };
         let ret_layout = self.layouts.adts[ret_id.0 as usize].clone();
         if ret_layout.name != layout.name {
             return Err(LowerError::new(
-                "`?` и тип возврата функции несовместимы",
+                "`?` is incompatible with the function return type",
                 span,
             ));
         }
@@ -5115,7 +5123,7 @@ impl<'a> FunctionLowerer<'a> {
 
     fn lower_pipeline(&mut self, stages: &[Expr], span: Span) -> Result<Value, LowerError> {
         let Some((first, rest)) = stages.split_first() else {
-            return Err(LowerError::new("пустой пайплайн", span));
+            return Err(LowerError::new("empty pipeline", span));
         };
         let mut stack = vec![self.lower_expr(first)?];
         for stage in rest {
@@ -5123,7 +5131,7 @@ impl<'a> FunctionLowerer<'a> {
         }
         if stack.len() != 1 {
             return Err(LowerError::new(
-                format!("пайплайн оставляет {} значений", stack.len()),
+                format!("pipeline leaves {} values", stack.len()),
                 span,
             ));
         }
@@ -5139,7 +5147,7 @@ impl<'a> FunctionLowerer<'a> {
         if stack.len() < count {
             return Err(LowerError::new(
                 format!(
-                    "пайплайну не хватает значений: нужно {count}, на стеке {}",
+                    "pipeline is missing values: needs {count}, stack has {}",
                     stack.len()
                 ),
                 span,
@@ -5158,46 +5166,43 @@ impl<'a> FunctionLowerer<'a> {
         match stage {
             Expr::Call { callee, args, .. } => {
                 let Some(name) = Self::call_name(callee) else {
-                    return Err(LowerError::new(
-                        "пайплайн поддерживает только прямые вызовы",
-                        span,
-                    ));
+                    return Err(LowerError::new("pipeline supports only direct calls", span));
                 };
                 match name.as_str() {
                     "each" => {
                         let previous = stack
                             .pop()
-                            .ok_or_else(|| LowerError::new("each без значения", span))?;
+                            .ok_or_else(|| LowerError::new("each has no value", span))?;
                         stack.push(self.lower_each(previous, args, span)?);
                     }
                     "map" => {
                         let previous = stack
                             .pop()
-                            .ok_or_else(|| LowerError::new("map без значения", span))?;
+                            .ok_or_else(|| LowerError::new("map has no value", span))?;
                         stack.push(self.lower_map(previous, args, span)?);
                     }
                     "where" | "filter" => {
                         let previous = stack
                             .pop()
-                            .ok_or_else(|| LowerError::new("where без значения", span))?;
+                            .ok_or_else(|| LowerError::new("where has no value", span))?;
                         stack.push(self.lower_where(previous, args, span)?);
                     }
                     "fold" => {
                         let previous = stack
                             .pop()
-                            .ok_or_else(|| LowerError::new("fold без значения", span))?;
+                            .ok_or_else(|| LowerError::new("fold has no value", span))?;
                         stack.push(self.lower_fold(previous, args, span)?);
                     }
                     "take" | "drop" => {
                         if args.len() != 1 {
                             return Err(LowerError::new(
-                                format!("{name} в пайплайне ожидает один аргумент"),
+                                format!("{name} in a pipeline expects one argument"),
                                 span,
                             ));
                         }
                         let previous = stack
                             .pop()
-                            .ok_or_else(|| LowerError::new(format!("{name} без значения"), span))?;
+                            .ok_or_else(|| LowerError::new(format!("{name} has no value"), span))?;
                         let count = self.lower_expr(&args[0])?;
                         stack.push(self.lower_list_take_drop_values(
                             previous,
@@ -5209,26 +5214,26 @@ impl<'a> FunctionLowerer<'a> {
                     "push" => {
                         if args.len() != 1 {
                             return Err(LowerError::new(
-                                "push в пайплайне ожидает один аргумент",
+                                "push in a pipeline expects one argument",
                                 span,
                             ));
                         }
                         let previous = stack
                             .pop()
-                            .ok_or_else(|| LowerError::new("push без значения", span))?;
+                            .ok_or_else(|| LowerError::new("push has no value", span))?;
                         let value = self.lower_expr(&args[0])?;
                         stack.push(self.lower_list_push_values(previous, value, span)?);
                     }
                     "join" => {
                         if args.len() != 1 {
                             return Err(LowerError::new(
-                                "join в пайплайне ожидает разделитель",
+                                "join in a pipeline expects a separator",
                                 span,
                             ));
                         }
                         let previous = stack
                             .pop()
-                            .ok_or_else(|| LowerError::new("join без значения", span))?;
+                            .ok_or_else(|| LowerError::new("join has no value", span))?;
                         let separator = self.lower_expr(&args[0])?;
                         stack.push(self.lower_list_join_values(previous, separator, span)?);
                     }
@@ -5240,7 +5245,7 @@ impl<'a> FunctionLowerer<'a> {
                 let name = segments
                     .last()
                     .map(|segment| segment.name.clone())
-                    .ok_or_else(|| LowerError::new("пустой путь", span))?;
+                    .ok_or_else(|| LowerError::new("empty path", span))?;
                 self.lower_stack_call(&name, &[], stack, span)?;
             }
             Expr::Quote { name, .. } => {
@@ -5266,7 +5271,7 @@ impl<'a> FunctionLowerer<'a> {
         {
             if args.len() > 2 {
                 return Err(LowerError::new(
-                    format!("{name} ожидает не больше двух аргументов"),
+                    format!("{name} expects at most two arguments"),
                     span,
                 ));
             }
@@ -5282,7 +5287,7 @@ impl<'a> FunctionLowerer<'a> {
         if let Some(signature) = self.signatures.get(name).cloned() {
             if args.len() > signature.params.len() {
                 return Err(LowerError::new(
-                    format!("`{name}` получает слишком много аргументов"),
+                    format!("`{name}` receives too many arguments"),
                     span,
                 ));
             }
@@ -5298,13 +5303,13 @@ impl<'a> FunctionLowerer<'a> {
         if args.is_empty() {
             let previous = stack
                 .pop()
-                .ok_or_else(|| LowerError::new(format!("{name} без значения"), span))?;
+                .ok_or_else(|| LowerError::new(format!("{name} has no value"), span))?;
             let result = self.lower_unary_builtin_value(name, previous, span)?;
             stack.push(result);
             return Ok(());
         }
         Err(LowerError::new(
-            format!("пайплайн: {name} с аргументами пока не поддерживается"),
+            format!("pipeline: {name} with arguments is not yet supported"),
             span,
         ))
     }
@@ -5316,10 +5321,7 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         if values.len() != 2 {
-            return Err(LowerError::new(
-                format!("{name} ожидает два значения"),
-                span,
-            ));
+            return Err(LowerError::new(format!("{name} expects two values"), span));
         }
         let left = values[0];
         let right = values[1];
@@ -5328,7 +5330,7 @@ impl<'a> FunctionLowerer<'a> {
             "sub" => AstBinOp::Sub,
             "mul" => AstBinOp::Mul,
             "div" => AstBinOp::Div,
-            _ => return Err(LowerError::new(format!("{name} не оператор"), span)),
+            _ => return Err(LowerError::new(format!("{name} is not an operator"), span)),
         };
         if left.ty == Type::Bytes || right.ty == Type::Bytes {
             return self.lower_bytes_binary(op, left, right, span);
@@ -5342,7 +5344,7 @@ impl<'a> FunctionLowerer<'a> {
         let (op, ty) = binary_type(op, left.ty, right.ty, span)?;
         let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
             return Err(LowerError::new(
-                format!("{name}: операнд без регистра"),
+                format!("{name}: operand has no register"),
                 span,
             ));
         };
@@ -5531,7 +5533,7 @@ impl<'a> FunctionLowerer<'a> {
         if args.len() != decl.params.len() {
             return Err(LowerError::new(
                 format!(
-                    "`{name}` ожидает {} аргументов, получено {}",
+                    "`{name}` expects {} arguments, got {}",
                     decl.params.len(),
                     args.len()
                 ),
@@ -5567,7 +5569,7 @@ impl<'a> FunctionLowerer<'a> {
         for param in &params {
             if !subst.contains_key(param) {
                 return Err(LowerError::new(
-                    format!("не удалось вывести type-аргумент `{param}` для `{name}`"),
+                    format!("could not infer type argument `{param}` for `{name}`"),
                     span,
                 ));
             }
@@ -5580,7 +5582,7 @@ impl<'a> FunctionLowerer<'a> {
             if !self.types_compatible(*expected, value.ty) {
                 return Err(LowerError::new(
                     format!(
-                        "аргумент `{name}` ожидает {}, получено {}",
+                        "argument `{name}` expects {}, got {}",
                         expected.name(),
                         value.ty.name()
                     ),
@@ -5627,7 +5629,7 @@ impl<'a> FunctionLowerer<'a> {
         if values.len() != params.len() {
             return Err(LowerError::new(
                 format!(
-                    "`{name}` ожидает {} аргументов, получено {}",
+                    "`{name}` expects {} arguments, got {}",
                     params.len(),
                     values.len()
                 ),
@@ -5639,7 +5641,7 @@ impl<'a> FunctionLowerer<'a> {
             if !self.types_compatible(*expected, value.ty) {
                 return Err(LowerError::new(
                     format!(
-                        "аргумент `{name}` ожидает {}, получено {}",
+                        "argument `{name}` expects {}, got {}",
                         expected.name(),
                         value.ty.name()
                     ),
@@ -5647,13 +5649,13 @@ impl<'a> FunctionLowerer<'a> {
                 ));
             }
             let Some(mut reg) = value.reg else {
-                return Err(LowerError::new("аргумент без регистра", span));
+                return Err(LowerError::new("argument has no register", span));
             };
             if let Some((kind, _, _)) = self.handle_info(value.ty) {
                 if kind != 4 {
                     let cloned = self.clone_handle_value(Value::scalar(value.ty, reg), false)?;
                     let Some(cloned) = cloned.reg else {
-                        return Err(LowerError::new("клон handle без регистра", span));
+                        return Err(LowerError::new("handle clone has no register", span));
                     };
                     self.moved_regs.remove(&reg);
                     reg = cloned;
@@ -5679,13 +5681,13 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         let Type::Function(id) = callee.ty else {
-            return Err(LowerError::new("indirect-вызов не функции", span));
+            return Err(LowerError::new("indirect call is not a function", span));
         };
         let signature = self.layouts.function_sigs[id.0 as usize].clone();
         if args.len() != signature.params.len() {
             return Err(LowerError::new(
                 format!(
-                    "indirect-функция ожидает {} аргументов, получено {}",
+                    "indirect function expects {} arguments, got {}",
                     signature.params.len(),
                     args.len()
                 ),
@@ -5698,7 +5700,7 @@ impl<'a> FunctionLowerer<'a> {
         }
         let regs = self.prepare_user_call_args("fn", &signature.params, values, span)?;
         let Some(callee) = callee.reg else {
-            return Err(LowerError::new("indirect-вызов без регистра", span));
+            return Err(LowerError::new("indirect call has no register", span));
         };
         let dst = if signature.ret == Type::Unit {
             None
@@ -5771,7 +5773,7 @@ impl<'a> FunctionLowerer<'a> {
             "len" => match value.ty {
                 Type::Str => {
                     let Some(src) = value.reg else {
-                        return Err(LowerError::new("Str без регистра", span));
+                        return Err(LowerError::new("Str has no register", span));
                     };
                     let dst = self.alloc_reg(Type::Int);
                     self.emit(Inst::StrLen { dst, src });
@@ -5780,7 +5782,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 Type::Bytes => {
                     let Some(src) = value.reg else {
-                        return Err(LowerError::new("Bytes без регистра", span));
+                        return Err(LowerError::new("Bytes has no register", span));
                     };
                     let dst = self.alloc_reg(Type::Int);
                     self.emit(Inst::BytesLen { dst, src });
@@ -5789,7 +5791,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 Type::List(_) | Type::NestedList(_) => {
                     let Some(src) = value.reg else {
-                        return Err(LowerError::new("список без регистра", span));
+                        return Err(LowerError::new("list has no register", span));
                     };
                     let dst = self.alloc_reg(Type::Int);
                     self.emit(Inst::ListLen { dst, src });
@@ -5797,16 +5799,16 @@ impl<'a> FunctionLowerer<'a> {
                     Ok(Value::scalar(Type::Int, dst))
                 }
                 other => Err(LowerError::new(
-                    format!("len не поддерживает {}", other.name()),
+                    format!("len does not support {}", other.name()),
                     span,
                 )),
             },
             "reverse" => {
                 let Some(elem) = self.list_elem_type(value.ty) else {
-                    return Err(LowerError::new("reverse ожидает список", span));
+                    return Err(LowerError::new("reverse expects a list", span));
                 };
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("список без регистра", span));
+                    return Err(LowerError::new("list has no register", span));
                 };
                 let borrowed = self.borrowed_regs.contains(&src);
                 let ty = Type::List(elem);
@@ -5823,10 +5825,10 @@ impl<'a> FunctionLowerer<'a> {
             }
             "head" | "last" => {
                 let Some(elem) = self.list_elem_type(value.ty) else {
-                    return Err(LowerError::new(format!("{name} ожидает список"), span));
+                    return Err(LowerError::new(format!("{name} expects a list"), span));
                 };
                 let Some(list) = value.reg else {
-                    return Err(LowerError::new("список без регистра", span));
+                    return Err(LowerError::new("list has no register", span));
                 };
                 let borrowed = self.borrowed_regs.contains(&list);
                 let index = if name == "head" {
@@ -5881,10 +5883,10 @@ impl<'a> FunctionLowerer<'a> {
             }
             "sum" => {
                 let Type::List(elem) = value.ty else {
-                    return Err(LowerError::new("sum ожидает список", span));
+                    return Err(LowerError::new("sum expects a list", span));
                 };
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("список без регистра", span));
+                    return Err(LowerError::new("list has no register", span));
                 };
                 let ty = elem.ty();
                 let dst = self.alloc_reg(ty);
@@ -5893,7 +5895,7 @@ impl<'a> FunctionLowerer<'a> {
                     ElemType::Float => self.emit(Inst::ListSumFloat { dst, src }),
                     _ => {
                         return Err(LowerError::new(
-                            format!("sum не поддерживает {}", elem.name()),
+                            format!("sum does not support {}", elem.name()),
                             span,
                         ));
                     }
@@ -5903,10 +5905,10 @@ impl<'a> FunctionLowerer<'a> {
             }
             "odd" | "even" => {
                 if value.ty != Type::Int {
-                    return Err(LowerError::new(format!("{name} ожидает Int"), span));
+                    return Err(LowerError::new(format!("{name} expects Int"), span));
                 }
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("Int без регистра", span));
+                    return Err(LowerError::new("Int has no register", span));
                 };
                 let one = self.alloc_reg(Type::Int);
                 self.emit(Inst::ConstInt { dst: one, value: 1 });
@@ -5955,7 +5957,7 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(Value::scalar(Type::Str, dst))
             }
             _ => Err(LowerError::new(
-                format!("пайплайн: {name} пока не поддерживается"),
+                format!("pipeline: {name} is not yet supported"),
                 span,
             )),
         }
@@ -5970,7 +5972,7 @@ impl<'a> FunctionLowerer<'a> {
             return Ok(value);
         }
         let Some(src) = value.reg else {
-            return Err(LowerError::new("значение без регистра", span));
+            return Err(LowerError::new("value has no register", span));
         };
         let dst = self.alloc_reg(Type::Int);
         match value.ty {
@@ -5979,7 +5981,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Str => self.emit(Inst::ParseInt { dst, src }),
             other => {
                 return Err(LowerError::new(
-                    format!("int не поддерживает {}", other.name()),
+                    format!("int does not support {}", other.name()),
                     span,
                 ));
             }
@@ -5992,7 +5994,7 @@ impl<'a> FunctionLowerer<'a> {
             return Ok(value);
         }
         let Some(src) = value.reg else {
-            return Err(LowerError::new("значение без регистра", span));
+            return Err(LowerError::new("value has no register", span));
         };
         let dst = self.alloc_reg(Type::Float);
         match value.ty {
@@ -6000,7 +6002,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Str => self.emit(Inst::ParseFloat { dst, src }),
             other => {
                 return Err(LowerError::new(
-                    format!("float не поддерживает {}", other.name()),
+                    format!("float does not support {}", other.name()),
                     span,
                 ));
             }
@@ -6019,7 +6021,7 @@ impl<'a> FunctionLowerer<'a> {
                 if params.len() != args.len() {
                     return Err(LowerError::new(
                         format!(
-                            "лямбда ожидает {} аргументов, получено {}",
+                            "lambda expects {} arguments, got {}",
                             params.len(),
                             args.len()
                         ),
@@ -6039,14 +6041,14 @@ impl<'a> FunctionLowerer<'a> {
             }
             Expr::SectionLeft { op, lhs, .. } => {
                 if args.len() != 1 {
-                    return Err(LowerError::new("секция ожидает один аргумент", span));
+                    return Err(LowerError::new("section expects one argument", span));
                 }
                 let left = self.lower_expr(lhs)?;
                 let Some(right) = args[0].reg else {
-                    return Err(LowerError::new("аргумент без регистра", span));
+                    return Err(LowerError::new("argument has no register", span));
                 };
                 let Some(left_reg) = left.reg else {
-                    return Err(LowerError::new("секция без регистра", span));
+                    return Err(LowerError::new("section has no register", span));
                 };
                 let (op, ty) = binary_type(*op, left.ty, args[0].ty, span)?;
                 let dst = self.alloc_reg(ty);
@@ -6060,14 +6062,14 @@ impl<'a> FunctionLowerer<'a> {
             }
             Expr::SectionRight { op, rhs, .. } => {
                 if args.len() != 1 {
-                    return Err(LowerError::new("секция ожидает один аргумент", span));
+                    return Err(LowerError::new("section expects one argument", span));
                 }
                 let right = self.lower_expr(rhs)?;
                 let Some(left) = args[0].reg else {
-                    return Err(LowerError::new("аргумент без регистра", span));
+                    return Err(LowerError::new("argument has no register", span));
                 };
                 let Some(right_reg) = right.reg else {
-                    return Err(LowerError::new("секция без регистра", span));
+                    return Err(LowerError::new("section has no register", span));
                 };
                 let (op, ty) = binary_type(*op, args[0].ty, right.ty, span)?;
                 let dst = self.alloc_reg(ty);
@@ -6098,7 +6100,7 @@ impl<'a> FunctionLowerer<'a> {
                     };
                     if let Some(op) = op {
                         let (Some(lhs), Some(rhs)) = (args[0].reg, args[1].reg) else {
-                            return Err(LowerError::new("аргумент без регистра", span));
+                            return Err(LowerError::new("argument has no register", span));
                         };
                         let (op, ty) = binary_type(op, args[0].ty, args[1].ty, span)?;
                         let dst = self.alloc_reg(ty);
@@ -6108,7 +6110,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 if args.len() != 1 {
                     return Err(LowerError::new(
-                        format!("\\{}: неподдерживаемая арность", name.name),
+                        format!("\\{}: unsupported arity", name.name),
                         span,
                     ));
                 }
@@ -6116,11 +6118,11 @@ impl<'a> FunctionLowerer<'a> {
             }
             Expr::Ident(ident) => {
                 let signature = self.signatures.get(&ident.name).cloned().ok_or_else(|| {
-                    LowerError::new(format!("неизвестная функция `{}`", ident.name), span)
+                    LowerError::new(format!("unknown function `{}`", ident.name), span)
                 })?;
                 self.lower_user_call_values(&ident.name, &signature, args.to_vec(), span)
             }
-            _ => Err(LowerError::new("неподдерживаемая лямбда", span)),
+            _ => Err(LowerError::new("unsupported lambda", span)),
         }
     }
 
@@ -6156,13 +6158,13 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         if args.len() != 1 {
-            return Err(LowerError::new("map ожидает лямбду", span));
+            return Err(LowerError::new("map expects a lambda", span));
         }
         let Some(elem) = self.list_elem_type(previous.ty) else {
-            return Err(LowerError::new("map ожидает список", span));
+            return Err(LowerError::new("map expects a list", span));
         };
         let Some(list) = previous.reg else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         let borrowed = self.borrowed_regs.contains(&list);
         let arg_reg = self.alloc_reg(elem.ty());
@@ -6173,7 +6175,7 @@ impl<'a> FunctionLowerer<'a> {
         let insts: Vec<Inst> = self.function.body.drain(start..).collect();
         let mapped_ty = mapped.ty;
         let Some(mapped_reg) = mapped.reg else {
-            return Err(LowerError::new("map: лямбда вернула Unit", span));
+            return Err(LowerError::new("map: lambda returned Unit", span));
         };
         let out_elem = match mapped_ty {
             Type::Int => ElemType::Int,
@@ -6187,15 +6189,18 @@ impl<'a> FunctionLowerer<'a> {
             Type::List(inner) => ElemType::List(self.layouts.intern_list_elem(inner)),
             Type::NestedList(id) => ElemType::List(id),
             Type::Ref(_) => {
-                return Err(LowerError::new("map: ссылки в списке не поддержаны", span));
-            }
-            Type::Function(_) => {
                 return Err(LowerError::new(
-                    "map: function-типы в списке не поддержаны",
+                    "map: references in a list are not supported",
                     span,
                 ));
             }
-            Type::Unit => return Err(LowerError::new("map: лямбда вернула Unit", span)),
+            Type::Function(_) => {
+                return Err(LowerError::new(
+                    "map: function types in a list are not supported",
+                    span,
+                ));
+            }
+            Type::Unit => return Err(LowerError::new("map: lambda returned Unit", span)),
         };
         let out_ty = Type::List(out_elem);
         let dst = self.alloc_reg(out_ty);
@@ -6266,13 +6271,13 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         if args.len() != 1 {
-            return Err(LowerError::new("each ожидает лямбду", span));
+            return Err(LowerError::new("each expects a lambda", span));
         }
         let Some(elem) = self.list_elem_type(previous.ty) else {
-            return Err(LowerError::new("each ожидает список", span));
+            return Err(LowerError::new("each expects a list", span));
         };
         let Some(list) = previous.reg else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         let borrowed = self.borrowed_regs.contains(&list);
         let arg_reg = self.alloc_reg(elem.ty());
@@ -6331,13 +6336,13 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         if args.len() != 1 {
-            return Err(LowerError::new("where ожидает предикат", span));
+            return Err(LowerError::new("where expects a predicate", span));
         }
         let Some(elem) = self.list_elem_type(previous.ty) else {
-            return Err(LowerError::new("where ожидает список", span));
+            return Err(LowerError::new("where expects a list", span));
         };
         let Some(list) = previous.reg else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         let borrowed = self.borrowed_regs.contains(&list);
         let arg_reg = self.alloc_reg(elem.ty());
@@ -6347,10 +6352,10 @@ impl<'a> FunctionLowerer<'a> {
             self.lower_lambda_apply(&args[0], &[Value::scalar(elem.ty(), arg_reg)], span)?;
         let insts: Vec<Inst> = self.function.body.drain(start..).collect();
         if predicate.ty != Type::Bool {
-            return Err(LowerError::new("where: предикат должен вернуть Bool", span));
+            return Err(LowerError::new("where: predicate must return Bool", span));
         }
         let Some(predicate) = predicate.reg else {
-            return Err(LowerError::new("where: предикат без регистра", span));
+            return Err(LowerError::new("where: predicate has no register", span));
         };
         let out_ty = Type::List(elem);
         let dst = self.alloc_reg(out_ty);
@@ -6432,13 +6437,16 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         if args.len() != 2 {
-            return Err(LowerError::new("fold ожидает init и лямбду", span));
+            return Err(LowerError::new(
+                "fold expects an init value and a lambda",
+                span,
+            ));
         }
         let Some(elem) = self.list_elem_type(previous.ty) else {
-            return Err(LowerError::new("fold ожидает список", span));
+            return Err(LowerError::new("fold expects a list", span));
         };
         let Some(list) = previous.reg else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         let init = self.lower_expr(&args[0])?;
         let init_reg = self.aggregate_value_reg(init, Some(&args[0]), span)?;
@@ -6463,10 +6471,10 @@ impl<'a> FunctionLowerer<'a> {
         )?;
         let insts: Vec<Inst> = self.function.body.drain(start..).collect();
         if folded.ty != init.ty {
-            return Err(LowerError::new("fold: тип аккумулятора изменился", span));
+            return Err(LowerError::new("fold: accumulator type changed", span));
         }
         let Some(folded_reg) = folded.reg else {
-            return Err(LowerError::new("fold: лямбда вернула Unit", span));
+            return Err(LowerError::new("fold: lambda returned Unit", span));
         };
         let (len, index, one, head, body, end) = self.lower_list_loop_setup(list, elem);
         self.emit(Inst::Label(head));
@@ -6534,16 +6542,16 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         let Some(elem) = self.list_elem_type(previous.ty) else {
-            return Err(LowerError::new("take/drop ожидает список", span));
+            return Err(LowerError::new("take/drop expects a list", span));
         };
         let Some(list) = previous.reg else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         if count.ty != Type::Int {
-            return Err(LowerError::new("take/drop ожидает Int", span));
+            return Err(LowerError::new("take/drop expects Int", span));
         }
         let Some(count_reg) = count.reg else {
-            return Err(LowerError::new("счётчик без регистра", span));
+            return Err(LowerError::new("counter has no register", span));
         };
         let borrowed = self.borrowed_regs.contains(&list);
         let ty = Type::List(elem);
@@ -6579,15 +6587,15 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         let Some(elem) = self.list_elem_type(previous.ty) else {
-            return Err(LowerError::new("push ожидает список", span));
+            return Err(LowerError::new("push expects a list", span));
         };
         let Some(list) = previous.reg else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         let value_elem = self.elem_type(value.ty, span)?;
         if !self.elem_compatible(elem, value_elem) {
             return Err(LowerError::new(
-                format!("push ожидает {}", elem.name()),
+                format!("push expects {}", elem.name()),
                 span,
             ));
         }
@@ -6618,16 +6626,16 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         let Some(elem) = self.list_elem_type(previous.ty) else {
-            return Err(LowerError::new("join ожидает список", span));
+            return Err(LowerError::new("join expects a list", span));
         };
         if elem != ElemType::Str || separator.ty != Type::Str {
-            return Err(LowerError::new("join ожидает [Str] и Str", span));
+            return Err(LowerError::new("join expects [Str] and Str", span));
         }
         let Some(list) = previous.reg else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         let Some(separator) = separator.reg else {
-            return Err(LowerError::new("разделитель без регистра", span));
+            return Err(LowerError::new("separator has no register", span));
         };
         let borrowed = self.borrowed_regs.contains(&list);
         let dst = self.alloc_reg(Type::Str);
@@ -6654,7 +6662,7 @@ impl<'a> FunctionLowerer<'a> {
         let arity = |count: usize| {
             if args.len() != count {
                 Err(LowerError::new(
-                    format!("{name} ожидает {count} аргументов, получено {}", args.len()),
+                    format!("{name} expects {count} arguments, got {}", args.len()),
                     span,
                 ))
             } else {
@@ -6739,12 +6747,12 @@ impl<'a> FunctionLowerer<'a> {
                 let count = self.lower_expr(&args[1])?;
                 if count.ty != Type::Int {
                     return Err(LowerError::new(
-                        format!("{name} ожидает Int"),
+                        format!("{name} expects Int"),
                         args[1].span(),
                     ));
                 }
                 let Some(count) = count.reg else {
-                    return Err(LowerError::new("счётчик без регистра", args[1].span()));
+                    return Err(LowerError::new("counter has no register", args[1].span()));
                 };
                 let ty = Type::List(elem);
                 let dst = self.alloc_reg(ty);
@@ -6783,7 +6791,7 @@ impl<'a> FunctionLowerer<'a> {
                 let value_elem = self.elem_type(value.ty, args[1].span())?;
                 if !self.elem_compatible(elem, value_elem) {
                     return Err(LowerError::new(
-                        format!("push ожидает {}", elem.name()),
+                        format!("push expects {}", elem.name()),
                         args[1].span(),
                     ));
                 }
@@ -6810,10 +6818,10 @@ impl<'a> FunctionLowerer<'a> {
                 let start = self.lower_expr(&args[0])?;
                 let end = self.lower_expr(&args[1])?;
                 if start.ty != Type::Int || end.ty != Type::Int {
-                    return Err(LowerError::new("range ожидает Int и Int", span));
+                    return Err(LowerError::new("range expects Int and Int", span));
                 }
                 let (Some(start), Some(end)) = (start.reg, end.reg) else {
-                    return Err(LowerError::new("range без регистра", span));
+                    return Err(LowerError::new("range has no register", span));
                 };
                 let ty = Type::List(ElemType::Int);
                 let dst = self.alloc_reg(ty);
@@ -6831,7 +6839,7 @@ impl<'a> FunctionLowerer<'a> {
                     ElemType::Float => self.emit(Inst::ListSumFloat { dst, src: list }),
                     _ => {
                         return Err(LowerError::new(
-                            format!("sum не поддерживает {}", elem.name()),
+                            format!("sum does not support {}", elem.name()),
                             span,
                         ));
                     }
@@ -6843,10 +6851,10 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let value = self.lower_expr(&args[0])?;
                 if value.ty != Type::Int {
-                    return Err(LowerError::new(format!("{name} ожидает Int"), span));
+                    return Err(LowerError::new(format!("{name} expects Int"), span));
                 }
                 let Some(value) = value.reg else {
-                    return Err(LowerError::new("Int без регистра", span));
+                    return Err(LowerError::new("Int has no register", span));
                 };
                 let one = self.alloc_reg(Type::Int);
                 self.emit(Inst::ConstInt { dst: one, value: 1 });
@@ -6879,25 +6887,25 @@ impl<'a> FunctionLowerer<'a> {
                     Type::Int => return Ok(Some(value)),
                     Type::Float => {
                         let Some(src) = value.reg else {
-                            return Err(LowerError::new("Float без регистра", span));
+                            return Err(LowerError::new("Float has no register", span));
                         };
                         self.emit(Inst::FloatToInt { dst, src });
                     }
                     Type::Bool => {
                         let Some(src) = value.reg else {
-                            return Err(LowerError::new("Bool без регистра", span));
+                            return Err(LowerError::new("Bool has no register", span));
                         };
                         self.emit(Inst::BoolToInt { dst, src });
                     }
                     Type::Str => {
                         let Some(src) = value.reg else {
-                            return Err(LowerError::new("Str без регистра", span));
+                            return Err(LowerError::new("Str has no register", span));
                         };
                         self.emit(Inst::ParseInt { dst, src });
                     }
                     other => {
                         return Err(LowerError::new(
-                            format!("int не поддерживает {}", other.name()),
+                            format!("int does not support {}", other.name()),
                             span,
                         ));
                     }
@@ -6913,19 +6921,19 @@ impl<'a> FunctionLowerer<'a> {
                     Type::Float => return Ok(Some(value)),
                     Type::Int => {
                         let Some(src) = value.reg else {
-                            return Err(LowerError::new("Int без регистра", span));
+                            return Err(LowerError::new("Int has no register", span));
                         };
                         self.emit(Inst::IntToFloat { dst, src });
                     }
                     Type::Str => {
                         let Some(src) = value.reg else {
-                            return Err(LowerError::new("Str без регистра", span));
+                            return Err(LowerError::new("Str has no register", span));
                         };
                         self.emit(Inst::ParseFloat { dst, src });
                     }
                     other => {
                         return Err(LowerError::new(
-                            format!("float не поддерживает {}", other.name()),
+                            format!("float does not support {}", other.name()),
                             span,
                         ));
                     }
@@ -6948,10 +6956,10 @@ impl<'a> FunctionLowerer<'a> {
                 let left = self.lower_expr(&args[0])?;
                 let right = self.lower_expr(&args[1])?;
                 if left.ty != right.ty {
-                    return Err(LowerError::new("min/max ожидают одинаковые типы", span));
+                    return Err(LowerError::new("min/max expect identical types", span));
                 }
                 let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-                    return Err(LowerError::new("min/max без регистра", span));
+                    return Err(LowerError::new("min/max has no register", span));
                 };
                 let cond = self.alloc_reg(Type::Bool);
                 match left.ty {
@@ -6988,7 +6996,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     other => {
                         return Err(LowerError::new(
-                            format!("{name} не поддерживает {}", other.name()),
+                            format!("{name} does not support {}", other.name()),
                             span,
                         ));
                     }
@@ -7015,7 +7023,7 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let value = self.lower_expr(&args[0])?;
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("abs без регистра", span));
+                    return Err(LowerError::new("abs has no register", span));
                 };
                 let dst = self.alloc_reg(value.ty);
                 match value.ty {
@@ -7056,7 +7064,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     other => {
                         return Err(LowerError::new(
-                            format!("abs не поддерживает {}", other.name()),
+                            format!("abs does not support {}", other.name()),
                             span,
                         ));
                     }
@@ -7079,10 +7087,10 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let value = self.lower_ref_arg(&args[0])?;
                 if value.ty != Type::Str {
-                    return Err(LowerError::new("chars ожидает Str", span));
+                    return Err(LowerError::new("chars expects Str", span));
                 }
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("Str без регистра", span));
+                    return Err(LowerError::new("Str has no register", span));
                 };
                 let ty = Type::List(ElemType::Char);
                 let dst = self.alloc_reg(ty);
@@ -7093,14 +7101,14 @@ impl<'a> FunctionLowerer<'a> {
                 arity(2)?;
                 let (list, elem) = self.lower_list_arg(&args[0])?;
                 if elem != ElemType::Str {
-                    return Err(LowerError::new("join ожидает [Str]", span));
+                    return Err(LowerError::new("join expects [Str]", span));
                 }
                 let separator = self.lower_expr(&args[1])?;
                 if separator.ty != Type::Str {
-                    return Err(LowerError::new("join ожидает Str-разделитель", span));
+                    return Err(LowerError::new("join expects a Str separator", span));
                 }
                 let Some(separator) = separator.reg else {
-                    return Err(LowerError::new("разделитель без регистра", span));
+                    return Err(LowerError::new("separator has no register", span));
                 };
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::StrJoin {
@@ -7176,7 +7184,7 @@ impl<'a> FunctionLowerer<'a> {
             let copied = self.deep_copy_to_heap(Value::scalar(*ty, *reg), 0, Span::default())?;
             let Some(copied) = copied.reg else {
                 return Err(LowerError::new(
-                    "spawn capture без регистра",
+                    "spawn capture has no register",
                     Span::default(),
                 ));
             };
@@ -7248,7 +7256,7 @@ impl<'a> FunctionLowerer<'a> {
         let mut fields = Vec::new();
         for name in &vars {
             let term = solutions[0].get(name).ok_or_else(|| {
-                LowerError::new(format!("native solve: нет значения для `{name}`"), span)
+                LowerError::new(format!("native solve: no value for `{name}`"), span)
             })?;
             fields.push((name.clone(), self.logic_term_elem(term, span)?));
         }
@@ -7259,7 +7267,7 @@ impl<'a> FunctionLowerer<'a> {
             let mut values = Vec::new();
             for field in &layout.fields {
                 let term = solution.get(&field.name).ok_or_else(|| {
-                    LowerError::new(format!("native solve: нет поля `{}`", field.name), span)
+                    LowerError::new(format!("native solve: no field `{}`", field.name), span)
                 })?;
                 values.push(self.logic_term_reg(term, span)?);
             }
@@ -7290,7 +7298,7 @@ impl<'a> FunctionLowerer<'a> {
             LogicTerm::List { items, .. } => {
                 let Some(first) = items.first() else {
                     return Err(LowerError::new(
-                        "native solve: пустой список в решении не типизируется",
+                        "native solve: an empty list in a solution cannot be typed",
                         span,
                     ));
                 };
@@ -7306,7 +7314,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             other => Err(LowerError::new(
                 format!(
-                    "native solve: тип {} пока не поддерживается",
+                    "native solve: type {} is not yet supported",
                     logic_term_kind(other)
                 ),
                 span,
@@ -7342,7 +7350,7 @@ impl<'a> FunctionLowerer<'a> {
             LogicTerm::List { items, .. } => {
                 let Some(first) = items.first() else {
                     return Err(LowerError::new(
-                        "native solve: пустой список в решении не типизируется",
+                        "native solve: an empty list in a solution cannot be typed",
                         span,
                     ));
                 };
@@ -7370,7 +7378,7 @@ impl<'a> FunctionLowerer<'a> {
                         .find(|(name, _)| name.name == field.name)
                         .ok_or_else(|| {
                             LowerError::new(
-                                format!("native solve: нет поля `{}`", field.name),
+                                format!("native solve: no field `{}`", field.name),
                                 span,
                             )
                         })?;
@@ -7386,7 +7394,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             other => Err(LowerError::new(
                 format!(
-                    "native solve: значение {} пока не поддерживается",
+                    "native solve: value {} is not yet supported",
                     logic_term_kind(other)
                 ),
                 span,
@@ -8212,7 +8220,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             Type::Str | Type::Bytes => {
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("значение без регистра", span));
+                    return Err(LowerError::new("value has no register", span));
                 };
                 let dst = self.alloc_reg(value.ty);
                 if arena {
@@ -8225,7 +8233,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Ref(id) => {
                 let info = self.layouts.refs[id.0 as usize];
                 let Some(ptr) = value.reg else {
-                    return Err(LowerError::new("ссылка без регистра", span));
+                    return Err(LowerError::new("reference has no register", span));
                 };
                 let inner = self.alloc_reg(info.inner);
                 self.emit(Inst::LoadRef {
@@ -8236,7 +8244,7 @@ impl<'a> FunctionLowerer<'a> {
                 let copied =
                     self.deep_copy(Value::scalar(info.inner, inner), depth + 1, arena, span)?;
                 let Some(copied) = copied.reg else {
-                    return Err(LowerError::new("ссылка без значения", span));
+                    return Err(LowerError::new("reference has no value", span));
                 };
                 let size = self.const_int(8);
                 let box_ptr = self.alloc_value(size, arena);
@@ -8255,7 +8263,7 @@ impl<'a> FunctionLowerer<'a> {
                     _ => unreachable!(),
                 };
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("список без регистра", span));
+                    return Err(LowerError::new("list has no register", span));
                 };
                 let len = self.alloc_reg(Type::Int);
                 self.emit(Inst::ListLen { dst: len, src });
@@ -8316,7 +8324,7 @@ impl<'a> FunctionLowerer<'a> {
                 let copied =
                     self.deep_copy(Value::scalar(elem.ty(), item), depth + 1, arena, span)?;
                 let Some(copied) = copied.reg else {
-                    return Err(LowerError::new("элемент без значения", span));
+                    return Err(LowerError::new("element has no value", span));
                 };
                 let eight = self.const_int(8);
                 let scaled = self.alloc_reg(Type::Int);
@@ -8358,7 +8366,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             Type::Record(id) => {
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("запись без регистра", span));
+                    return Err(LowerError::new("record has no register", span));
                 };
                 let layout = self.layouts.records[id.0 as usize].clone();
                 let size = self.const_int((layout.fields.len() as i64 * 8).max(8));
@@ -8378,7 +8386,7 @@ impl<'a> FunctionLowerer<'a> {
                         span,
                     )?;
                     let Some(copied) = copied.reg else {
-                        return Err(LowerError::new("поле без значения", span));
+                        return Err(LowerError::new("field has no value", span));
                     };
                     self.emit(Inst::FieldStore {
                         base: dst,
@@ -8391,7 +8399,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             Type::Adt(id) => {
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("ADT без регистра", span));
+                    return Err(LowerError::new("ADT has no register", span));
                 };
                 let layout = self.layouts.adts[id.0 as usize].clone();
                 let size = self.const_int(8 + layout.max_fields as i64 * 8);
@@ -8437,7 +8445,7 @@ impl<'a> FunctionLowerer<'a> {
                             span,
                         )?;
                         let Some(copied) = copied.reg else {
-                            return Err(LowerError::new("поле варианта без значения", span));
+                            return Err(LowerError::new("variant field has no value", span));
                         };
                         self.emit(Inst::FieldStore {
                             base: dst,
@@ -8500,7 +8508,7 @@ impl<'a> FunctionLowerer<'a> {
             }
         }
         let Some(src) = value.reg else {
-            return Err(LowerError::new("значение без регистра", span));
+            return Err(LowerError::new("value has no register", span));
         };
         let dst = self.alloc_reg(Type::Str);
         match value.ty {
@@ -8558,7 +8566,7 @@ impl<'a> FunctionLowerer<'a> {
                         span,
                     )?;
                     let Some(field_str) = field_str.reg else {
-                        return Err(LowerError::new("поле без строки", span));
+                        return Err(LowerError::new("field has no string", span));
                     };
                     text = self.concat_str(text, field_str);
                 }
@@ -8604,7 +8612,7 @@ impl<'a> FunctionLowerer<'a> {
                 let item_str =
                     self.value_to_str(Value::scalar(elem.ty(), item), depth + 1, span)?;
                 let Some(item_str) = item_str.reg else {
-                    return Err(LowerError::new("элемент без строки", span));
+                    return Err(LowerError::new("element has no string", span));
                 };
                 let pushed = self.alloc_reg(out_ty);
                 self.emit(Inst::ListPush {
@@ -8735,7 +8743,7 @@ impl<'a> FunctionLowerer<'a> {
                             span,
                         )?;
                         let Some(field_str) = field_str.reg else {
-                            return Err(LowerError::new("поле варианта без строки", span));
+                            return Err(LowerError::new("variant field has no string", span));
                         };
                         text = self.concat_str(text, field_str);
                     }
@@ -8758,7 +8766,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             other => {
                 return Err(LowerError::new(
-                    format!("show не поддерживает {}", other.name()),
+                    format!("show does not support {}", other.name()),
                     span,
                 ));
             }
@@ -8771,14 +8779,14 @@ impl<'a> FunctionLowerer<'a> {
             Type::Unit => Ok(()),
             Type::Int | Type::Float | Type::Bool | Type::Str | Type::Char | Type::Bytes => {
                 let Some(reg) = value.reg else {
-                    return Err(LowerError::new("значение без регистра", span));
+                    return Err(LowerError::new("value has no register", span));
                 };
                 self.emit(Inst::PrintValue { reg, ty: value.ty });
                 Ok(())
             }
             Type::Record(id) => {
                 let Some(base) = value.reg else {
-                    return Err(LowerError::new("запись без регистра", span));
+                    return Err(LowerError::new("record has no register", span));
                 };
                 let layout = self.layouts.records[id.0 as usize].clone();
                 let tuple = !layout.fields.is_empty()
@@ -8821,7 +8829,7 @@ impl<'a> FunctionLowerer<'a> {
                     _ => unreachable!(),
                 };
                 let Some(list) = value.reg else {
-                    return Err(LowerError::new("список без регистра", span));
+                    return Err(LowerError::new("list has no register", span));
                 };
                 self.emit(Inst::PrintStr("[".into()));
                 let (len, index, one, head, body, end) = self.lower_list_loop_setup(list, elem);
@@ -8884,7 +8892,7 @@ impl<'a> FunctionLowerer<'a> {
             other => {
                 let text = self.value_to_str(value, 0, span)?;
                 let Some(reg) = text.reg else {
-                    return Err(LowerError::new("print без строки", span));
+                    return Err(LowerError::new("print has no string", span));
                 };
                 self.emit(Inst::PrintValue { reg, ty: Type::Str });
                 let _ = other;
@@ -8909,10 +8917,7 @@ impl<'a> FunctionLowerer<'a> {
                 self.restore_direct_args(args);
                 Ok(Value::unit())
             }
-            _ => Err(LowerError::new(
-                "print принимает не больше одного аргумента",
-                span,
-            )),
+            _ => Err(LowerError::new("print accepts at most one argument", span)),
         }
     }
 
@@ -8963,7 +8968,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     (ty, _) => {
                         return Err(LowerError::new(
-                            format!("println пока не умеет печатать {}", ty.name()),
+                            format!("println cannot print {} yet", ty.name()),
                             span,
                         ));
                     }
@@ -8973,7 +8978,7 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(Value::unit())
             }
             _ => Err(LowerError::new(
-                "println принимает не больше одного аргумента",
+                "println accepts at most one argument",
                 span,
             )),
         }
@@ -8989,10 +8994,10 @@ impl<'a> FunctionLowerer<'a> {
     ) -> Result<Value, LowerError> {
         let cond = self.lower_expr(cond)?;
         if cond.ty != Type::Bool {
-            return Err(LowerError::new("условие if должно быть Bool", span));
+            return Err(LowerError::new("if condition must be Bool", span));
         }
         let Some(cond) = cond.reg else {
-            return Err(LowerError::new("условие if без регистра", span));
+            return Err(LowerError::new("if condition has no register", span));
         };
         let then_label = self.fresh_label();
         let else_label = self.fresh_label();
@@ -9012,13 +9017,13 @@ impl<'a> FunctionLowerer<'a> {
             });
             self.transfer_if_owned(then_value, result, expected);
         } else if !block_diverges(then_block) {
-            return Err(LowerError::new("ветвь if без значения", span));
+            return Err(LowerError::new("if branch has no value", span));
         }
         self.emit(Inst::Jump(end_label));
         self.emit(Inst::Label(else_label));
         let Some(branch) = else_branch else {
             return Err(LowerError::new(
-                "if без else не может возвращать значение",
+                "an if without else cannot return a value",
                 span,
             ));
         };
@@ -9030,7 +9035,7 @@ impl<'a> FunctionLowerer<'a> {
             });
             self.transfer_if_owned(else_value, result, expected);
         } else if !expr_diverges(branch) {
-            return Err(LowerError::new("ветвь if без значения", branch.span()));
+            return Err(LowerError::new("if branch has no value", branch.span()));
         }
         self.emit(Inst::Jump(end_label));
         self.emit(Inst::Label(end_label));
@@ -9046,10 +9051,10 @@ impl<'a> FunctionLowerer<'a> {
     ) -> Result<Value, LowerError> {
         let cond = self.lower_expr(cond)?;
         if cond.ty != Type::Bool {
-            return Err(LowerError::new("условие if должно быть Bool", span));
+            return Err(LowerError::new("if condition must be Bool", span));
         }
         let Some(cond) = cond.reg else {
-            return Err(LowerError::new("условие if без регистра", span));
+            return Err(LowerError::new("if condition has no register", span));
         };
 
         let then_label = self.fresh_label();
@@ -9092,7 +9097,7 @@ impl<'a> FunctionLowerer<'a> {
                     && !(value.ty == Type::Unit && expr_diverges(branch))
                 {
                     return Err(LowerError::new(
-                        "ветви if имеют несовместимые типы",
+                        "if branches have incompatible types",
                         branch.span(),
                     ));
                 }
@@ -9107,7 +9112,7 @@ impl<'a> FunctionLowerer<'a> {
             None => {
                 if result.is_some() {
                     return Err(LowerError::new(
-                        "if без else не может возвращать значение",
+                        "an if without else cannot return a value",
                         span,
                     ));
                 }
@@ -9127,7 +9132,7 @@ impl<'a> FunctionLowerer<'a> {
             Ok(Value::unit())
         } else {
             let Some(reg) = result else {
-                return Err(LowerError::new("if без результата", span));
+                return Err(LowerError::new("if has no result", span));
             };
             Ok(Value::scalar(out_ty, reg))
         }
@@ -9147,10 +9152,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Record(id) => Ok(ElemType::Record(id)),
             Type::Ref(id) => Ok(ElemType::Ref(id)),
             other => Err(LowerError::new(
-                format!(
-                    "значение типа {} пока не поддерживается здесь",
-                    other.name()
-                ),
+                format!("a value of type {} is not yet supported here", other.name()),
                 span,
             )),
         }
@@ -9175,7 +9177,7 @@ impl<'a> FunctionLowerer<'a> {
                 match subst.get(&name.name) {
                     Some(existing) if *existing != actual => Err(LowerError::new(
                         format!(
-                            "type-параметр `{}` выведен как {} и {}",
+                            "type parameter `{}` was inferred as both {} and {}",
                             name.name,
                             existing.name(),
                             actual.name()
@@ -9278,7 +9280,7 @@ impl<'a> FunctionLowerer<'a> {
         if args.len() != info.fields.len() {
             return Err(LowerError::new(
                 format!(
-                    "конструктор ожидает {} аргументов, получено {}",
+                    "constructor expects {} arguments, got {}",
                     info.fields.len(),
                     args.len()
                 ),
@@ -9290,7 +9292,7 @@ impl<'a> FunctionLowerer<'a> {
             .generic_adts
             .get(&info.adt_name)
             .map(|decl| decl.params.iter().map(|param| param.name.clone()).collect())
-            .ok_or_else(|| LowerError::new("неизвестный generic ADT", span))?;
+            .ok_or_else(|| LowerError::new("unknown generic ADT", span))?;
         let mut subst = HashMap::new();
         let mut values = Vec::new();
         for (arg, field) in args.iter().zip(info.fields.iter()) {
@@ -9302,7 +9304,7 @@ impl<'a> FunctionLowerer<'a> {
         for param in &params {
             let Some(ty) = subst.get(param) else {
                 return Err(LowerError::new(
-                    format!("не удалось вывести type-аргумент `{param}`"),
+                    format!("could not infer type argument `{param}`"),
                     span,
                 ));
             };
@@ -9312,20 +9314,20 @@ impl<'a> FunctionLowerer<'a> {
             .layouts
             .instantiate_generic(&info.adt_name, resolved, span)?;
         let Type::Adt(adt) = ty else {
-            return Err(LowerError::new("generic ADT не является ADT", span));
+            return Err(LowerError::new("generic ADT is not an ADT", span));
         };
         let layout = self.layouts.adts[adt.0 as usize].clone();
         let variant = layout
             .variants
             .get(info.variant as usize)
-            .ok_or_else(|| LowerError::new("неизвестный вариант generic ADT", span))?
+            .ok_or_else(|| LowerError::new("unknown generic ADT variant", span))?
             .clone();
         let mut regs = Vec::new();
         for ((value, expected), arg) in values.iter().zip(variant.fields.iter()).zip(args.iter()) {
             if !self.types_compatible(expected.ty(), value.ty) {
                 return Err(LowerError::new(
                     format!(
-                        "аргумент конструктора ожидает {}, получено {}",
+                        "constructor argument expects {}, got {}",
                         expected.ty().name(),
                         value.ty.name()
                     ),
@@ -9334,7 +9336,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             let Some(reg) = value.reg else {
                 return Err(LowerError::new(
-                    "аргумент конструктора без регистра",
+                    "constructor argument has no register",
                     arg.span(),
                 ));
             };
@@ -9362,9 +9364,9 @@ impl<'a> FunctionLowerer<'a> {
         let variant_layout = layout
             .variants
             .get(variant as usize)
-            .ok_or_else(|| LowerError::new("неизвестный вариант builtin ADT", span))?;
+            .ok_or_else(|| LowerError::new("unknown builtin ADT variant", span))?;
         if values.len() != variant_layout.fields.len() {
-            return Err(LowerError::new("несовпадение полей builtin ADT", span));
+            return Err(LowerError::new("builtin ADT field mismatch", span));
         }
         let mut regs = Vec::new();
         for ((value, expected), arg) in values
@@ -9375,7 +9377,7 @@ impl<'a> FunctionLowerer<'a> {
             if !self.types_compatible(expected.ty(), value.ty) {
                 return Err(LowerError::new(
                     format!(
-                        "аргумент ожидает {}, получено {}",
+                        "argument expects {}, got {}",
                         expected.ty().name(),
                         value.ty.name()
                     ),
@@ -9401,7 +9403,7 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Reg, LowerError> {
         let Some(reg) = value.reg else {
-            return Err(LowerError::new("значение агрегата без регистра", span));
+            return Err(LowerError::new("aggregate value has no register", span));
         };
         let owned = self.owned_regs.contains_key(&reg);
         let borrowed = self.borrowed_regs.contains(&reg);
@@ -9410,7 +9412,7 @@ impl<'a> FunctionLowerer<'a> {
             if info.mutable {
                 if self.owned_refs.contains_key(&reg) {
                     return Err(LowerError::new(
-                        "временную `&mut`-ссылку нельзя сохранять в агрегате",
+                        "a temporary `&mut` reference cannot be stored in an aggregate",
                         span,
                     ));
                 }
@@ -9424,14 +9426,14 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 return copied
                     .reg
-                    .ok_or_else(|| LowerError::new("копия ссылки без регистра", span));
+                    .ok_or_else(|| LowerError::new("reference copy has no register", span));
             }
         }
         if borrowed && Self::owns_memory(value.ty) {
             let copied = self.deep_copy_to_heap(value, 0, span)?;
             return copied
                 .reg
-                .ok_or_else(|| LowerError::new("копия значения без регистра", span));
+                .ok_or_else(|| LowerError::new("value copy has no register", span));
         }
         if self.is_handle_type(value.ty) && owned {
             let cloned = self.clone_handle_value(value, false)?;
@@ -9442,7 +9444,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             return cloned
                 .reg
-                .ok_or_else(|| LowerError::new("клон handle без регистра", span));
+                .ok_or_else(|| LowerError::new("handle clone has no register", span));
         }
         Ok(reg)
     }
@@ -9456,7 +9458,7 @@ impl<'a> FunctionLowerer<'a> {
         if args.len() != info.fields.len() {
             return Err(LowerError::new(
                 format!(
-                    "конструктор ожидает {} аргументов, получено {}",
+                    "constructor expects {} arguments, got {}",
                     info.fields.len(),
                     args.len()
                 ),
@@ -9469,7 +9471,7 @@ impl<'a> FunctionLowerer<'a> {
             if !self.types_compatible(expected.ty(), value.ty) {
                 return Err(LowerError::new(
                     format!(
-                        "аргумент конструктора ожидает {}, получено {}",
+                        "constructor argument expects {}, got {}",
                         expected.ty().name(),
                         value.ty.name()
                     ),
@@ -9537,7 +9539,7 @@ impl<'a> FunctionLowerer<'a> {
                 self.emit(Inst::ConstInt { dst, value: 0 });
             }
             Type::Unit => {
-                return Err(LowerError::new("у () нет значения по умолчанию", span));
+                return Err(LowerError::new("() has no default value", span));
             }
         }
         Ok(dst)
@@ -9555,16 +9557,16 @@ impl<'a> FunctionLowerer<'a> {
         owns: bool,
     ) -> Result<(), LowerError> {
         let Type::Adt(adt) = source_ty else {
-            return Err(LowerError::new("конструкторный паттерн ожидает ADT", span));
+            return Err(LowerError::new("constructor pattern expects an ADT", span));
         };
         if adt != info.adt {
-            return Err(LowerError::new("конструктор из другого ADT", span));
-        }
-        if args.len() != info.fields.len() {
             return Err(LowerError::new(
-                "несовпадение числа полей конструктора",
+                "constructor belongs to a different ADT",
                 span,
             ));
+        }
+        if args.len() != info.fields.len() {
+            return Err(LowerError::new("constructor field count mismatch", span));
         }
         let tag = self.alloc_reg(Type::Int);
         self.emit(Inst::AdtTag {
@@ -9666,7 +9668,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     return Err(LowerError::new(
                         format!(
-                            "конструктор `{}` требует {} аргументов",
+                            "constructor `{}` requires {} arguments",
                             ident.name,
                             info.fields.len()
                         ),
@@ -9716,7 +9718,7 @@ impl<'a> FunctionLowerer<'a> {
                     }
                     _ => {
                         return Err(LowerError::new(
-                            "литеральный паттерн не совпадает с типом match",
+                            "literal pattern does not match the match type",
                             *span,
                         ));
                     }
@@ -9741,10 +9743,10 @@ impl<'a> FunctionLowerer<'a> {
             }
             Pattern::Constructor { path, args, span } => {
                 let Some(name) = path.last() else {
-                    return Err(LowerError::new("пустой конструктор в паттерне", *span));
+                    return Err(LowerError::new("empty constructor in pattern", *span));
                 };
                 let Type::Adt(adt) = source_ty else {
-                    return Err(LowerError::new("конструкторный паттерн ожидает ADT", *span));
+                    return Err(LowerError::new("constructor pattern expects an ADT", *span));
                 };
                 let layout = self.layouts.adts[adt.0 as usize].clone();
                 let variant = match (layout.name.as_str(), name.name.as_str()) {
@@ -9781,7 +9783,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let Some(info) = self.layouts.constructors.get(&name.name).cloned() else {
                     return Err(LowerError::new(
-                        format!("неизвестный конструктор `{}`", name.name),
+                        format!("unknown constructor `{}`", name.name),
                         *span,
                     ));
                 };
@@ -9789,7 +9791,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             Pattern::Record { fields, span } => {
                 let Type::Record(id) = source_ty else {
-                    return Err(LowerError::new("record-паттерн ожидает запись", *span));
+                    return Err(LowerError::new("record pattern expects a record", *span));
                 };
                 let layout = self.layouts.records[id.0 as usize].clone();
                 for (name, pattern) in fields {
@@ -9800,7 +9802,7 @@ impl<'a> FunctionLowerer<'a> {
                         .find(|(_, field)| field.name == name.name)
                     else {
                         return Err(LowerError::new(
-                            format!("в записи нет поля `{}`", name.name),
+                            format!("record has no field `{}`", name.name),
                             name.span,
                         ));
                     };
@@ -9823,7 +9825,7 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(())
             }
             Pattern::Or { span, .. } => Err(LowerError::new(
-                "or-паттерны в native пока не поддерживаются",
+                "or patterns are not yet supported in native",
                 *span,
             )),
             Pattern::List { items, rest, span } => {
@@ -9831,7 +9833,7 @@ impl<'a> FunctionLowerer<'a> {
                     Type::List(elem) => elem,
                     Type::NestedList(id) => self.layouts.list_elems[id as usize],
                     _ => {
-                        return Err(LowerError::new("list-паттерн ожидает список", *span));
+                        return Err(LowerError::new("list pattern expects a list", *span));
                     }
                 };
                 let len = self.alloc_reg(Type::Int);
@@ -9911,7 +9913,7 @@ impl<'a> FunctionLowerer<'a> {
                         }
                         other => {
                             return Err(LowerError::new(
-                                "rest-паттерн в native должен быть именем или `_`",
+                                "rest pattern in native must be a name or `_`",
                                 other.span(),
                             ));
                         }
@@ -9941,11 +9943,11 @@ impl<'a> FunctionLowerer<'a> {
             }
             Pattern::Tuple { items, span } => {
                 let Type::Record(id) = source_ty else {
-                    return Err(LowerError::new("tuple-паттерн ожидает кортеж", *span));
+                    return Err(LowerError::new("tuple pattern expects a tuple", *span));
                 };
                 let layout = self.layouts.records[id.0 as usize].clone();
                 if items.len() != layout.fields.len() {
-                    return Err(LowerError::new("несовпадение длины tuple-паттерна", *span));
+                    return Err(LowerError::new("tuple pattern length mismatch", *span));
                 }
                 for (index, item) in items.iter().enumerate() {
                     let name = index.to_string();
@@ -9955,7 +9957,7 @@ impl<'a> FunctionLowerer<'a> {
                         .enumerate()
                         .find(|(_, field)| field.name == name)
                     else {
-                        return Err(LowerError::new("tuple-поле потеряно", *span));
+                        return Err(LowerError::new("tuple field was lost", *span));
                     };
                     let field_reg = self.alloc_reg(field.ty.ty());
                     self.emit(Inst::FieldLoad {
@@ -9985,7 +9987,7 @@ impl<'a> FunctionLowerer<'a> {
                     Some(expected) if *expected == bindings => {}
                     Some(_) => {
                         return Err(LowerError::new(
-                            "or-паттерны в native требуют одинаковых привязок",
+                            "or patterns in native require identical bindings",
                             span,
                         ));
                     }
@@ -10054,7 +10056,7 @@ impl<'a> FunctionLowerer<'a> {
         let arms = expanded.as_slice();
         let value = self.lower_expr(scrutinee)?;
         let Some(source) = value.reg else {
-            return Err(LowerError::new("match по значению без регистра", span));
+            return Err(LowerError::new("match on a value has no register", span));
         };
         let source_ty = value.ty;
         let source_owned = self.owned_regs.contains_key(&source);
@@ -10089,10 +10091,10 @@ impl<'a> FunctionLowerer<'a> {
             if let Some(guard) = &arm.guard {
                 let guard = self.lower_expr(guard)?;
                 if guard.ty != Type::Bool {
-                    return Err(LowerError::new("guard должен быть Bool", arm.span));
+                    return Err(LowerError::new("guard must be Bool", arm.span));
                 }
                 let Some(guard) = guard.reg else {
-                    return Err(LowerError::new("guard без регистра", arm.span));
+                    return Err(LowerError::new("guard has no register", arm.span));
                 };
                 let ok = self.fresh_label();
                 self.emit(Inst::BrIf {
@@ -10116,7 +10118,7 @@ impl<'a> FunctionLowerer<'a> {
                     Some((ty, _)) => {
                         return Err(LowerError::new(
                             format!(
-                                "ветви match имеют разные типы: {} и {}",
+                                "match arms have different types: {} and {}",
                                 ty.name(),
                                 body.ty.name()
                             ),
@@ -10126,7 +10128,10 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let (_, dst) = result.expect("result allocated");
                 let Some(src) = body.reg else {
-                    return Err(LowerError::new("ветвь match без регистра", arm.body.span()));
+                    return Err(LowerError::new(
+                        "match arm has no register",
+                        arm.body.span(),
+                    ));
                 };
                 self.emit(Inst::Copy { dst, src });
             }
@@ -10176,7 +10181,7 @@ impl<'a> FunctionLowerer<'a> {
         let mut values = Vec::with_capacity(layout.fields.len());
         for field in &layout.fields {
             let Some((_, _, reg)) = lowered.iter().find(|(name, _, _)| name == &field.name) else {
-                return Err(LowerError::new("кортеж: потеряно поле", span));
+                return Err(LowerError::new("tuple: field was lost", span));
             };
             values.push(*reg);
         }
@@ -10212,7 +10217,7 @@ impl<'a> FunctionLowerer<'a> {
         for field in &layout.fields {
             let Some((_, _, reg)) = lowered.iter().find(|(name, _, _)| name == &field.name) else {
                 return Err(LowerError::new(
-                    format!("в записи нет поля `{}`", field.name),
+                    format!("record has no field `{}`", field.name),
                     span,
                 ));
             };
@@ -10257,13 +10262,13 @@ impl<'a> FunctionLowerer<'a> {
     fn deref_value(&mut self, value: Value, span: Span) -> Result<Value, LowerError> {
         let Type::Ref(id) = value.ty else {
             return Err(LowerError::new(
-                format!("`*` не применим к {}", value.ty.name()),
+                format!("`*` is not applicable to {}", value.ty.name()),
                 span,
             ));
         };
         let info = self.layouts.refs[id.0 as usize];
         let Some(ptr) = value.reg else {
-            return Err(LowerError::new("ссылка без регистра", span));
+            return Err(LowerError::new("reference has no register", span));
         };
         let dst = self.alloc_reg(info.inner);
         self.emit(Inst::LoadRef {
@@ -10340,10 +10345,10 @@ impl<'a> FunctionLowerer<'a> {
     ) -> Result<(Reg, Type), LowerError> {
         let index_value = self.lower_expr(index)?;
         if index_value.ty != Type::Int {
-            return Err(LowerError::new("индекс списка должен быть Int", span));
+            return Err(LowerError::new("list index must be Int", span));
         }
         let Some(index_reg) = index_value.reg else {
-            return Err(LowerError::new("индекс без регистра", span));
+            return Err(LowerError::new("index has no register", span));
         };
         let eight = self.alloc_reg(Type::Int);
         self.emit(Inst::ConstInt {
@@ -10377,14 +10382,14 @@ impl<'a> FunctionLowerer<'a> {
             Expr::Ident(ident) => {
                 let value = self.lookup(&ident.name, ident.span)?;
                 let Some(reg) = value.reg else {
-                    return Err(LowerError::new("переменная без значения", ident.span));
+                    return Err(LowerError::new("variable has no value", ident.span));
                 };
                 if self.boxed_regs.contains_key(&reg) {
                     return Ok((reg, value.ty, false, false));
                 }
                 if mutable {
                     return Err(LowerError::new(
-                        "`&mut` требует изменяемую локальную переменную",
+                        "`&mut` requires a mutable local variable",
                         span,
                     ));
                 }
@@ -10400,12 +10405,12 @@ impl<'a> FunctionLowerer<'a> {
                 let base = self.lower_auto_deref(base)?;
                 let Type::Record(id) = base.ty else {
                     return Err(LowerError::new(
-                        "адрес поля поддерживается только для записей",
+                        "field addresses are only supported for records",
                         span,
                     ));
                 };
                 let Some(base_reg) = base.reg else {
-                    return Err(LowerError::new("запись без регистра", span));
+                    return Err(LowerError::new("record has no register", span));
                 };
                 let layout = self.layouts.records[id.0 as usize].clone();
                 let Some((index, field_layout)) = layout
@@ -10415,7 +10420,7 @@ impl<'a> FunctionLowerer<'a> {
                     .find(|(_, item)| item.name == field.name)
                 else {
                     return Err(LowerError::new(
-                        format!("в записи нет поля `{}`", field.name),
+                        format!("record has no field `{}`", field.name),
                         field.span,
                     ));
                 };
@@ -10425,13 +10430,13 @@ impl<'a> FunctionLowerer<'a> {
             Expr::Index { base, index, .. } => {
                 let base_value = self.lower_auto_deref(base)?;
                 let Some(base_reg) = base_value.reg else {
-                    return Err(LowerError::new("база индекса без регистра", span));
+                    return Err(LowerError::new("index base has no register", span));
                 };
                 match base_value.ty {
                     Type::Record(id) => {
                         let Expr::Int { value, .. } = index.as_ref() else {
                             return Err(LowerError::new(
-                                "индекс кортежа должен быть литералом",
+                                "tuple index must be a literal",
                                 index.span(),
                             ));
                         };
@@ -10443,7 +10448,7 @@ impl<'a> FunctionLowerer<'a> {
                             .enumerate()
                             .find(|(_, field)| field.name == name)
                         else {
-                            return Err(LowerError::new("индекс кортежа вне диапазона", span));
+                            return Err(LowerError::new("tuple index out of range", span));
                         };
                         let ptr = self.ptr_offset(base_reg, (field_index as i64) * 8)?;
                         Ok((ptr, field.ty.ty(), false, false))
@@ -10459,7 +10464,7 @@ impl<'a> FunctionLowerer<'a> {
                     Type::Str => {
                         let value = self.lower_index(base, index, span)?;
                         let Some(reg) = value.reg else {
-                            return Err(LowerError::new("символ без регистра", span));
+                            return Err(LowerError::new("character has no register", span));
                         };
                         let box_reg = self.alloc_reg(Type::Int);
                         self.emit(Inst::BoxNew {
@@ -10472,7 +10477,7 @@ impl<'a> FunctionLowerer<'a> {
                     Type::Bytes => {
                         let value = self.lower_index(base, index, span)?;
                         let Some(reg) = value.reg else {
-                            return Err(LowerError::new("байт без регистра", span));
+                            return Err(LowerError::new("byte has no register", span));
                         };
                         let box_reg = self.alloc_reg(Type::Int);
                         self.emit(Inst::BoxNew {
@@ -10483,7 +10488,7 @@ impl<'a> FunctionLowerer<'a> {
                         Ok((box_reg, Type::Int, true, false))
                     }
                     other => Err(LowerError::new(
-                        format!("адрес индекса не поддержан для {}", other.name()),
+                        format!("index address is not supported for {}", other.name()),
                         span,
                     )),
                 }
@@ -10495,18 +10500,18 @@ impl<'a> FunctionLowerer<'a> {
             } => {
                 let value = self.lower_expr(expr)?;
                 let Type::Ref(id) = value.ty else {
-                    return Err(LowerError::new("`&*` ожидает ссылку", span));
+                    return Err(LowerError::new("`&*` expects a reference", span));
                 };
                 let info = self.layouts.refs[id.0 as usize];
                 let Some(ptr) = value.reg else {
-                    return Err(LowerError::new("ссылка без регистра", span));
+                    return Err(LowerError::new("reference has no register", span));
                 };
                 Ok((ptr, info.inner, false, false))
             }
             other => {
                 let value = self.lower_expr(other)?;
                 let Some(reg) = value.reg else {
-                    return Err(LowerError::new("значение без регистра", span));
+                    return Err(LowerError::new("value has no register", span));
                 };
                 let box_reg = self.alloc_reg(Type::Int);
                 self.emit(Inst::BoxNew {
@@ -10528,12 +10533,12 @@ impl<'a> FunctionLowerer<'a> {
         let base = self.lower_auto_deref_borrow(base)?;
         let Type::Record(id) = base.ty else {
             return Err(LowerError::new(
-                "нативный доступ к полю пока поддерживает только записи",
+                "native field access currently supports only records",
                 span,
             ));
         };
         let Some(base) = base.reg else {
-            return Err(LowerError::new("запись без регистра", span));
+            return Err(LowerError::new("record has no register", span));
         };
         let layout = self.layouts.records[id.0 as usize].clone();
         let Some((index, field_layout)) = layout
@@ -10543,7 +10548,7 @@ impl<'a> FunctionLowerer<'a> {
             .find(|(_, item)| item.name == field.name)
         else {
             return Err(LowerError::new(
-                format!("в записи нет поля `{}`", field.name),
+                format!("record has no field `{}`", field.name),
                 field.span,
             ));
         };
@@ -10569,7 +10574,7 @@ impl<'a> FunctionLowerer<'a> {
         if params.len() != signature.params.len() {
             return Err(LowerError::new(
                 format!(
-                    "лямбда ожидает {} аргументов, получено {}",
+                    "lambda expects {} arguments, got {}",
                     signature.params.len(),
                     params.len()
                 ),
@@ -10774,7 +10779,7 @@ impl<'a> FunctionLowerer<'a> {
                             let value = self.lower_expr_expected(arg, field.ty())?;
                             let Some(reg) = value.reg else {
                                 return Err(LowerError::new(
-                                    "аргумент конструктора без регистра",
+                                    "constructor argument has no register",
                                     arg.span(),
                                 ));
                             };
@@ -10817,17 +10822,20 @@ impl<'a> FunctionLowerer<'a> {
         }
         if let Expr::Tuple { items, span } = expr {
             let Type::Record(id) = expected else {
-                return Err(LowerError::new("кортеж требует record-layout", *span));
+                return Err(LowerError::new("tuple requires a record layout", *span));
             };
             let layout = self.layouts.records[id.0 as usize].clone();
             if items.len() != layout.fields.len() {
-                return Err(LowerError::new("несовпадение длины кортежа", *span));
+                return Err(LowerError::new("tuple length mismatch", *span));
             }
             let mut values = Vec::new();
             for (item, field) in items.iter().zip(layout.fields.iter()) {
                 let value = self.lower_expr_expected(item, field.ty.ty())?;
                 let Some(reg) = value.reg else {
-                    return Err(LowerError::new("элемент кортежа без регистра", item.span()));
+                    return Err(LowerError::new(
+                        "tuple element has no register",
+                        item.span(),
+                    ));
                 };
                 values.push(reg);
             }
@@ -10842,7 +10850,7 @@ impl<'a> FunctionLowerer<'a> {
         if let Expr::List { items, span } = expr {
             if items.is_empty() {
                 let Type::List(elem) = expected else {
-                    return Err(LowerError::new("пустой список требует тип [T]", *span));
+                    return Err(LowerError::new("empty list requires type [T]", *span));
                 };
                 let dst = self.alloc_reg(Type::List(elem));
                 self.emit(Inst::ListMake {
@@ -10858,11 +10866,7 @@ impl<'a> FunctionLowerer<'a> {
             && !(value.ty == Type::Unit && expr_diverges(expr))
         {
             return Err(LowerError::new(
-                format!(
-                    "ожидался тип {}, получено {}",
-                    expected.name(),
-                    value.ty.name()
-                ),
+                format!("expected type {}, got {}", expected.name(), value.ty.name()),
                 expr.span(),
             ));
         }
@@ -10872,7 +10876,7 @@ impl<'a> FunctionLowerer<'a> {
     fn lower_list(&mut self, items: &[Expr], span: Span) -> Result<Value, LowerError> {
         let Some(first) = items.first() else {
             return Err(LowerError::new(
-                "пустой список в native требует явной аннотации (M4b.2b)",
+                "an empty list in native requires an explicit annotation (M4b.2b)",
                 span,
             ));
         };
@@ -10891,7 +10895,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Ref(id) => ElemType::Ref(id),
             other => {
                 return Err(LowerError::new(
-                    format!("список из {} пока не поддерживается", other.name()),
+                    format!("a list of {} is not yet supported", other.name()),
                     span,
                 ));
             }
@@ -10912,7 +10916,7 @@ impl<'a> FunctionLowerer<'a> {
             if !matches {
                 return Err(LowerError::new(
                     format!(
-                        "элементы списка имеют разные типы: {} и {}",
+                        "list elements have different types: {} and {}",
                         elem.name(),
                         value.ty.name()
                     ),
@@ -10937,7 +10941,7 @@ impl<'a> FunctionLowerer<'a> {
             } = index
             else {
                 return Err(LowerError::new(
-                    "индекс кортежа должен быть литералом",
+                    "tuple index must be a literal",
                     index.span(),
                 ));
             };
@@ -10949,10 +10953,10 @@ impl<'a> FunctionLowerer<'a> {
                 .enumerate()
                 .find(|(_, field)| field.name == name)
             else {
-                return Err(LowerError::new("индекс кортежа вне диапазона", *index_span));
+                return Err(LowerError::new("tuple index out of range", *index_span));
             };
             let Some(base_reg) = base.reg else {
-                return Err(LowerError::new("кортеж без регистра", span));
+                return Err(LowerError::new("tuple has no register", span));
             };
             let dst = self.alloc_reg(field.ty.ty());
             self.emit(Inst::FieldLoad {
@@ -10966,17 +10970,14 @@ impl<'a> FunctionLowerer<'a> {
         if let Type::NestedList(id) = base.ty {
             let elem = self.layouts.list_elems[id as usize];
             let Some(list) = base.reg else {
-                return Err(LowerError::new("список без регистра", span));
+                return Err(LowerError::new("list has no register", span));
             };
             let index_value = self.lower_expr(index)?;
             if index_value.ty != Type::Int {
-                return Err(LowerError::new(
-                    "индекс списка должен быть Int",
-                    index.span(),
-                ));
+                return Err(LowerError::new("list index must be Int", index.span()));
             }
             let Some(index_reg) = index_value.reg else {
-                return Err(LowerError::new("индекс без регистра", index.span()));
+                return Err(LowerError::new("index has no register", index.span()));
             };
             let ty = elem.ty();
             let dst = self.alloc_reg(ty);
@@ -10990,17 +10991,14 @@ impl<'a> FunctionLowerer<'a> {
         }
         if base.ty == Type::Str {
             let Some(src) = base.reg else {
-                return Err(LowerError::new("Str без регистра", span));
+                return Err(LowerError::new("Str has no register", span));
             };
             let index_value = self.lower_expr(index)?;
             if index_value.ty != Type::Int {
-                return Err(LowerError::new(
-                    "индекс строки должен быть Int",
-                    index.span(),
-                ));
+                return Err(LowerError::new("string index must be Int", index.span()));
             }
             let Some(index_reg) = index_value.reg else {
-                return Err(LowerError::new("индекс без регистра", index.span()));
+                return Err(LowerError::new("index has no register", index.span()));
             };
             let chars_ty = Type::List(ElemType::Char);
             let chars = self.alloc_reg(chars_ty);
@@ -11016,17 +11014,14 @@ impl<'a> FunctionLowerer<'a> {
         }
         if base.ty == Type::Bytes {
             let Some(src) = base.reg else {
-                return Err(LowerError::new("Bytes без регистра", span));
+                return Err(LowerError::new("Bytes has no register", span));
             };
             let index_value = self.lower_expr(index)?;
             if index_value.ty != Type::Int {
-                return Err(LowerError::new(
-                    "индекс Bytes должен быть Int",
-                    index.span(),
-                ));
+                return Err(LowerError::new("Bytes index must be Int", index.span()));
             }
             let Some(index_reg) = index_value.reg else {
-                return Err(LowerError::new("индекс без регистра", index.span()));
+                return Err(LowerError::new("index has no register", index.span()));
             };
             let dst = self.alloc_reg(Type::Int);
             self.emit(Inst::BytesGet {
@@ -11038,22 +11033,19 @@ impl<'a> FunctionLowerer<'a> {
         }
         let Type::List(elem) = base.ty else {
             return Err(LowerError::new(
-                "нативная индексация пока поддерживает только списки",
+                "native indexing currently supports only lists",
                 span,
             ));
         };
         let Some(list) = base.reg else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         let index_value = self.lower_expr(index)?;
         if index_value.ty != Type::Int {
-            return Err(LowerError::new(
-                "индекс списка должен быть Int",
-                index.span(),
-            ));
+            return Err(LowerError::new("list index must be Int", index.span()));
         }
         let Some(index_reg) = index_value.reg else {
-            return Err(LowerError::new("индекс без регистра", index.span()));
+            return Err(LowerError::new("index has no register", index.span()));
         };
         let ty = elem.ty();
         let dst = self.alloc_reg(ty);
@@ -11076,12 +11068,12 @@ impl<'a> FunctionLowerer<'a> {
         let (Some(left_elem), Some(right_elem)) =
             (self.list_elem_type(left.ty), self.list_elem_type(right.ty))
         else {
-            return Err(LowerError::new("оба операнда должны быть списками", span));
+            return Err(LowerError::new("both operands must be lists", span));
         };
         if left_elem != right_elem {
             return Err(LowerError::new(
                 format!(
-                    "списки разных типов: [{}] и [{}]",
+                    "lists have different types: [{}] and [{}]",
                     left_elem.name(),
                     right_elem.name()
                 ),
@@ -11089,7 +11081,7 @@ impl<'a> FunctionLowerer<'a> {
             ));
         }
         let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         match op {
             AstBinOp::Add => {
@@ -11109,7 +11101,7 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(Value::scalar(Type::List(left_elem), dst))
             }
             _ => Err(LowerError::new(
-                "для списков в native поддерживается только `+`",
+                "only `+` is supported for lists in native",
                 span,
             )),
         }
@@ -11125,7 +11117,7 @@ impl<'a> FunctionLowerer<'a> {
         if left.ty != Type::Bytes || right.ty != Type::Bytes {
             return Err(LowerError::new(
                 format!(
-                    "байтовый оператор не применим к {} и {}",
+                    "byte operator is not applicable to {} and {}",
                     left.ty.name(),
                     right.ty.name()
                 ),
@@ -11133,7 +11125,7 @@ impl<'a> FunctionLowerer<'a> {
             ));
         }
         let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-            return Err(LowerError::new("Bytes без регистра", span));
+            return Err(LowerError::new("Bytes has no register", span));
         };
         match op {
             AstBinOp::Eq | AstBinOp::NotEq => {
@@ -11149,7 +11141,7 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(Value::scalar(Type::Bool, dst))
             }
             _ => Err(LowerError::new(
-                "для Bytes поддерживаются только `==` и `!=`",
+                "only `==` and `!=` are supported for Bytes",
                 span,
             )),
         }
@@ -11164,10 +11156,7 @@ impl<'a> FunctionLowerer<'a> {
         let expect = |args: &[Expr], count: usize| {
             if args.len() != count {
                 return Err(LowerError::new(
-                    format!(
-                        "`{name}` ожидает {count} аргументов, получено {}",
-                        args.len()
-                    ),
+                    format!("`{name}` expects {count} arguments, got {}", args.len()),
                     span,
                 ));
             }
@@ -11178,10 +11167,10 @@ impl<'a> FunctionLowerer<'a> {
                 expect(args, 1)?;
                 let value = self.lower_ref_arg(&args[0])?;
                 if value.ty != Type::Bytes {
-                    return Err(LowerError::new("bytes_len ожидает Bytes", args[0].span()));
+                    return Err(LowerError::new("bytes_len expects Bytes", args[0].span()));
                 }
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("Bytes без регистра", args[0].span()));
+                    return Err(LowerError::new("Bytes has no register", args[0].span()));
                 };
                 let dst = self.alloc_reg(Type::Int);
                 self.emit(Inst::BytesLen { dst, src });
@@ -11192,10 +11181,10 @@ impl<'a> FunctionLowerer<'a> {
                 let value = self.lower_ref_arg(&args[0])?;
                 let index = self.lower_expr(&args[1])?;
                 if value.ty != Type::Bytes || index.ty != Type::Int {
-                    return Err(LowerError::new("bytes_get ожидает Bytes и Int", span));
+                    return Err(LowerError::new("bytes_get expects Bytes and Int", span));
                 }
                 let (Some(src), Some(index)) = (value.reg, index.reg) else {
-                    return Err(LowerError::new("bytes_get без регистра", span));
+                    return Err(LowerError::new("bytes_get has no register", span));
                 };
                 let dst = self.alloc_reg(Type::Int);
                 self.emit(Inst::BytesGet { dst, src, index });
@@ -11218,12 +11207,12 @@ impl<'a> FunctionLowerer<'a> {
                 let end = self.lower_expr(&args[2])?;
                 if value.ty != Type::Bytes || start.ty != Type::Int || end.ty != Type::Int {
                     return Err(LowerError::new(
-                        "bytes_slice ожидает Bytes, Int и Int",
+                        "bytes_slice expects Bytes, Int and Int",
                         span,
                     ));
                 }
                 let (Some(src), Some(start), Some(end)) = (value.reg, start.reg, end.reg) else {
-                    return Err(LowerError::new("bytes_slice без регистра", span));
+                    return Err(LowerError::new("bytes_slice has no register", span));
                 };
                 let dst = self.alloc_reg(Type::Bytes);
                 self.emit(Inst::BytesSlice {
@@ -11239,10 +11228,10 @@ impl<'a> FunctionLowerer<'a> {
                 let left = self.lower_ref_arg(&args[0])?;
                 let right = self.lower_ref_arg(&args[1])?;
                 if left.ty != Type::Bytes || right.ty != Type::Bytes {
-                    return Err(LowerError::new("bytes_concat ожидает два Bytes", span));
+                    return Err(LowerError::new("bytes_concat expects two Bytes", span));
                 }
                 let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-                    return Err(LowerError::new("bytes_concat без регистра", span));
+                    return Err(LowerError::new("bytes_concat has no register", span));
                 };
                 let dst = self.alloc_reg(Type::Bytes);
                 self.emit(Inst::BytesConcat { dst, lhs, rhs });
@@ -11258,14 +11247,14 @@ impl<'a> FunctionLowerer<'a> {
                     || replacement.ty != Type::Bytes
                 {
                     return Err(LowerError::new(
-                        "bytes_patch ожидает Bytes, Int и Bytes",
+                        "bytes_patch expects Bytes, Int and Bytes",
                         span,
                     ));
                 }
                 let (Some(src), Some(offset), Some(replacement)) =
                     (value.reg, offset.reg, replacement.reg)
                 else {
-                    return Err(LowerError::new("bytes_patch без регистра", span));
+                    return Err(LowerError::new("bytes_patch has no register", span));
                 };
                 let dst = self.alloc_reg(Type::Bytes);
                 self.emit(Inst::BytesPatch {
@@ -11281,12 +11270,12 @@ impl<'a> FunctionLowerer<'a> {
                 let value = self.lower_ref_arg(&args[0])?;
                 if value.ty != Type::Bytes {
                     return Err(LowerError::new(
-                        "bytes_to_str ожидает Bytes",
+                        "bytes_to_str expects Bytes",
                         args[0].span(),
                     ));
                 }
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("Bytes без регистра", args[0].span()));
+                    return Err(LowerError::new("Bytes has no register", args[0].span()));
                 };
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::BytesToStr { dst, src });
@@ -11298,12 +11287,12 @@ impl<'a> FunctionLowerer<'a> {
                 self.restore_direct_args(args);
                 if path.ty != Type::Str {
                     return Err(LowerError::new(
-                        format!("{name} ожидает Str-путь"),
+                        format!("{name} expects a Str path"),
                         args[0].span(),
                     ));
                 }
                 let Some(path) = path.reg else {
-                    return Err(LowerError::new("путь без регистра", args[0].span()));
+                    return Err(LowerError::new("path has no register", args[0].span()));
                 };
                 let ty = if name == "read_file" {
                     Type::Str
@@ -11327,14 +11316,14 @@ impl<'a> FunctionLowerer<'a> {
                 if path.ty != Type::Str || content.ty != expected {
                     return Err(LowerError::new(
                         format!(
-                            "{name} ожидает Str-путь и {expected}",
+                            "{name} expects a Str path and {expected}",
                             expected = expected.name()
                         ),
                         span,
                     ));
                 }
                 let (Some(path), Some(content)) = (path.reg, content.reg) else {
-                    return Err(LowerError::new("write_file без регистра", span));
+                    return Err(LowerError::new("write_file has no register", span));
                 };
                 self.emit(Inst::WriteFile { path, content });
                 Ok(Some(Value::unit()))
@@ -11344,12 +11333,12 @@ impl<'a> FunctionLowerer<'a> {
                 let signal = self.lower_expr(&args[0])?;
                 if signal.ty != Type::Int {
                     return Err(LowerError::new(
-                        "os_raise ожидает Int-номер сигнала",
+                        "os_raise expects an Int signal number",
                         args[0].span(),
                     ));
                 }
                 let Some(signal) = signal.reg else {
-                    return Err(LowerError::new("сигнал без регистра", args[0].span()));
+                    return Err(LowerError::new("signal has no register", args[0].span()));
                 };
                 self.emit(Inst::Raise { signal });
                 Ok(Some(Value::unit()))
@@ -11358,10 +11347,10 @@ impl<'a> FunctionLowerer<'a> {
                 expect(args, 1)?;
                 let name = self.lower_expr(&args[0])?;
                 if name.ty != Type::Str {
-                    return Err(LowerError::new("os_env ожидает Str-имя", args[0].span()));
+                    return Err(LowerError::new("os_env expects a Str name", args[0].span()));
                 }
                 let Some(name) = name.reg else {
-                    return Err(LowerError::new("имя без регистра", args[0].span()));
+                    return Err(LowerError::new("name has no register", args[0].span()));
                 };
                 let dst = self.alloc_reg(Type::Str);
                 self.emit(Inst::EnvGet { dst, name });
@@ -11372,12 +11361,12 @@ impl<'a> FunctionLowerer<'a> {
                 let path = self.lower_expr(&args[0])?;
                 if path.ty != Type::Str {
                     return Err(LowerError::new(
-                        "file_exists ожидает Str-путь",
+                        "file_exists expects a Str path",
                         args[0].span(),
                     ));
                 }
                 let Some(path) = path.reg else {
-                    return Err(LowerError::new("путь без регистра", args[0].span()));
+                    return Err(LowerError::new("path has no register", args[0].span()));
                 };
                 let dst = self.alloc_reg(Type::Bool);
                 self.emit(Inst::FileExists { dst, path });
@@ -11388,10 +11377,10 @@ impl<'a> FunctionLowerer<'a> {
                 let value = self.lower_expr(&args[0])?;
                 self.restore_direct_args(args);
                 if value.ty != Type::Str {
-                    return Err(LowerError::new("str_bytes ожидает Str", args[0].span()));
+                    return Err(LowerError::new("str_bytes expects Str", args[0].span()));
                 }
                 let Some(src) = value.reg else {
-                    return Err(LowerError::new("Str без регистра", args[0].span()));
+                    return Err(LowerError::new("Str has no register", args[0].span()));
                 };
                 let dst = self.alloc_reg(Type::Bytes);
                 self.emit(Inst::StrBytes { dst, src });
@@ -11411,7 +11400,7 @@ impl<'a> FunctionLowerer<'a> {
         if left.ty != Type::Str || right.ty != Type::Str {
             return Err(LowerError::new(
                 format!(
-                    "строковый оператор не применим к {} и {}",
+                    "string operator is not applicable to {} and {}",
                     left.ty.name(),
                     right.ty.name()
                 ),
@@ -11419,7 +11408,7 @@ impl<'a> FunctionLowerer<'a> {
             ));
         }
         let (Some(lhs), Some(rhs)) = (left.reg, right.reg) else {
-            return Err(LowerError::new("Str без регистра", span));
+            return Err(LowerError::new("Str has no register", span));
         };
         match op {
             AstBinOp::Add => {
@@ -11444,7 +11433,7 @@ impl<'a> FunctionLowerer<'a> {
                 Ok(Value::scalar(Type::Bool, dst))
             }
             _ => Err(LowerError::new(
-                "для Str поддерживаются только `+`, `==` и `!=`",
+                "only `+`, `==` and `!=` are supported for Str",
                 span,
             )),
         }
@@ -11477,10 +11466,10 @@ impl<'a> FunctionLowerer<'a> {
     ) -> Result<Value, LowerError> {
         let left = self.lower_expr(lhs)?;
         if left.ty != Type::Bool {
-            return Err(LowerError::new("логический оператор ожидает Bool", span));
+            return Err(LowerError::new("logical operator expects Bool", span));
         }
         let Some(left) = left.reg else {
-            return Err(LowerError::new("Bool без регистра", span));
+            return Err(LowerError::new("Bool has no register", span));
         };
 
         let dst = self.alloc_reg(Type::Bool);
@@ -11508,13 +11497,10 @@ impl<'a> FunctionLowerer<'a> {
         self.emit(Inst::Label(rhs_label));
         let right = self.lower_expr(rhs)?;
         if right.ty != Type::Bool {
-            return Err(LowerError::new(
-                "логический оператор ожидает Bool",
-                rhs.span(),
-            ));
+            return Err(LowerError::new("logical operator expects Bool", rhs.span()));
         }
         let Some(right) = right.reg else {
-            return Err(LowerError::new("Bool без регистра", rhs.span()));
+            return Err(LowerError::new("Bool has no register", rhs.span()));
         };
         self.emit(Inst::Copy { dst, src: right });
         self.emit(Inst::Jump(end_label));
@@ -11537,13 +11523,13 @@ impl<'a> FunctionLowerer<'a> {
             Type::NestedList(id) => self.layouts.list_elems[id as usize],
             other => {
                 return Err(LowerError::new(
-                    format!("нативный `for` не поддерживает {}", other.name()),
+                    format!("native `for` does not support {}", other.name()),
                     span,
                 ));
             }
         };
         let Some(list) = iterable.reg else {
-            return Err(LowerError::new("список без регистра", span));
+            return Err(LowerError::new("list has no register", span));
         };
         let len = self.alloc_reg(Type::Int);
         self.emit(Inst::ListLen {
@@ -11619,10 +11605,10 @@ impl<'a> FunctionLowerer<'a> {
         self.emit(Inst::Label(head));
         let condition = self.lower_expr(cond)?;
         if condition.ty != Type::Bool {
-            return Err(LowerError::new("условие while должно быть Bool", span));
+            return Err(LowerError::new("while condition must be Bool", span));
         }
         let Some(condition) = condition.reg else {
-            return Err(LowerError::new("условие while без регистра", span));
+            return Err(LowerError::new("while condition has no register", span));
         };
         self.emit(Inst::BrIf {
             cond: condition,
@@ -11671,7 +11657,11 @@ fn binary_type(
     };
     if left != expected || right != expected {
         return Err(LowerError::new(
-            format!("оператор не применим к {} и {}", left.name(), right.name()),
+            format!(
+                "operator is not applicable to {} and {}",
+                left.name(),
+                right.name()
+            ),
             span,
         ));
     }
@@ -11681,7 +11671,11 @@ fn binary_type(
     ) && left != Type::Int
     {
         return Err(LowerError::new(
-            format!("оператор не применим к {} и {}", left.name(), right.name()),
+            format!(
+                "operator is not applicable to {} and {}",
+                left.name(),
+                right.name()
+            ),
             span,
         ));
     }
@@ -11700,15 +11694,15 @@ mod tests {
 
     #[test]
     fn lowers_native_hello() {
-        let module = lower_src("fn main() {\n  println(\"hello, native pl\")\n}");
+        let module = lower_src("fn main() {\n  println(\"hello, native skein\")\n}");
         assert_eq!(module.functions.len(), 1);
         let main = &module.functions[0];
         assert_eq!(main.name, "main");
         assert_eq!(main.ret, Type::Unit);
         assert!(
-            main.body
-                .iter()
-                .any(|inst| matches!(inst, Inst::PrintStr(text) if text == "hello, native pl\n"))
+            main.body.iter().any(
+                |inst| matches!(inst, Inst::PrintStr(text) if text == "hello, native skein\n")
+            )
         );
     }
 

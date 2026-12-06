@@ -1,4 +1,4 @@
-# Row-полиморфные открытые записи.
+# Row-polymorphic open records.
 fn name_of[R](person: %{name: Str, ..R}) -> Str {
   person.name
 }

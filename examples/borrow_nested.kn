@@ -1,4 +1,4 @@
-# Вложенный borrow splitting по полям и индексам.
+# Nested borrow splitting across fields and indices.
 fn main() {
   let mut user = %{profile: %{name: "Ada", age: 1}}
   let name = &mut user.profile.name

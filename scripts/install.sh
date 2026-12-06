@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install pl into PREFIX (default: ~/.local).
+# Install Skein into PREFIX (default: ~/.local).
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -43,7 +43,7 @@ mkdir -p "$BINDIR" "$DOCDIR" "$MANDIR"
 install -m 755 "$BIN" "$BINDIR/skn"
 ln -sf skn "$BINDIR/skein"
 ln -sf skn "$BINDIR/pl"
-install -m 644 README.md changelog.md LICENSE-MIT LICENSE-APACHE "$DOCDIR/"
+install -m 644 README.md changelog.md CONTRIBUTING.md LICENSE-MIT LICENSE-APACHE "$DOCDIR/"
 install -m 644 docs/*.md "$DOCDIR/"
 install -m 644 docs/skn.1 "$MANDIR/skn.1"
 ln -sf skn.1 "$MANDIR/skein.1"

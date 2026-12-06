@@ -1,4 +1,4 @@
-# M5: таблизированный ancestor (SLG-подобный fixpoint).
+# M5: tabled ancestor (SLG-style fixpoint).
 rel parent(Str, Str)
 
 fact parent("Alice", "Bob")

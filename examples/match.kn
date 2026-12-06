@@ -1,4 +1,4 @@
-# match с литералами, guard и wildcard.
+# match with literals, guards and wildcards.
 fn classify(n: Int) -> Str {
   match n {
     0 => "zero"

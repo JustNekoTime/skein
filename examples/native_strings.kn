@@ -1,4 +1,4 @@
-# Нативные Str-значения и списки.
+# Native Str values and lists.
 fn main() -> Int {
   println("hello" + ", " + "world")
 

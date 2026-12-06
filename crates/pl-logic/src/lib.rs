@@ -1,7 +1,7 @@
-//! M5: минимальный Prolog-движок над AST-термами.
+//! M5: a minimal Prolog engine over AST terms.
 //!
-//! Реализует DFS с унификацией/occurs check, cut, negation-as-failure,
-//! арифметический `is` и наивную табилизацию (answer tables + fixpoint).
+//! Implements DFS with unification/occurs check, cut, negation-as-failure,
+//! arithmetic `is`, and naive tabling (answer tables + fixpoint).
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +13,7 @@ pub struct Relation {
     pub arity: usize,
     pub clauses: Vec<Clause>,
     pub tabled: bool,
-    /// Индекс клауз по ground-значению первого аргумента.
+    /// Index of clauses by the ground value of the first argument.
     pub first_index: HashMap<String, Vec<usize>>,
 }
 
@@ -105,7 +105,7 @@ fn add_relation(decl: &RelDecl, relations: &mut HashMap<String, Relation>) -> Re
         });
     if entry.arity != arity {
         return Err(format!(
-            "отношение `{}` объявлено с арностью {arity}, ранее было {}",
+            "relation `{}` declared with arity {arity}, but it was previously {}",
             decl.name.name, entry.arity
         ));
     }
@@ -145,14 +145,11 @@ fn collect_facts(items: &[Item], relations: &mut HashMap<String, Relation>) -> R
         match item {
             Item::Fact(fact) => {
                 let Some(relation) = relations.get_mut(&fact.name.name) else {
-                    return Err(format!(
-                        "факт для неизвестного отношения `{}`",
-                        fact.name.name
-                    ));
+                    return Err(format!("fact for unknown relation `{}`", fact.name.name));
                 };
                 if relation.arity != fact.args.len() {
                     return Err(format!(
-                        "факт `{}` ожидает {} аргументов, получено {}",
+                        "fact `{}` expects {} arguments, got {}",
                         fact.name.name,
                         relation.arity,
                         fact.args.len()
@@ -176,13 +173,13 @@ fn collect_tables(items: &[Item], relations: &mut HashMap<String, Relation>) -> 
             Item::Table(table) => {
                 let Some(relation) = relations.get_mut(&table.name.name) else {
                     return Err(format!(
-                        "table для неизвестного отношения `{}`",
+                        "table declaration for unknown relation `{}`",
                         table.name.name
                     ));
                 };
                 if relation.arity != table.arity {
                     return Err(format!(
-                        "table `{}` ожидает арность {}, отношение имеет {}",
+                        "table `{}` expects arity {}, but the relation has {}",
                         table.name.name, table.arity, relation.arity
                     ));
                 }
@@ -418,9 +415,9 @@ struct SlgRelation {
     waiters: Vec<SlgWaiter>,
 }
 
-/// Top-down SLG для позитивных страт: таблизация по отношению,
-/// приостановка продолжений на рекурсивных подцелях и возобновление
-/// при каждом новом ответе. Cut/not сюда не попадают (fallback ниже).
+/// Top-down SLG for positive strata: per-relation tabling,
+/// suspension of continuations on recursive subgoals, and resumption
+/// on every new answer. Cut/not do not go through here (fallback below).
 struct SlgEngine<'a> {
     relations: &'a HashMap<String, Relation>,
     tables: &'a mut HashMap<String, Vec<Vec<LogicTerm>>>,
@@ -452,7 +449,7 @@ impl<'a> SlgEngine<'a> {
         while let Some(mut frame) = self.frames.pop() {
             self.steps += 1;
             if self.steps > 5_000_000 {
-                return Err("слишком большой логический поиск (лимит шагов)".into());
+                return Err("logic search exceeded the step limit".into());
             }
             if frame.tasks.is_empty() {
                 continue;
@@ -496,7 +493,7 @@ impl<'a> SlgEngine<'a> {
         let relation = self
             .relations
             .get(name)
-            .ok_or_else(|| format!("неизвестное отношение `{name}`"))?
+            .ok_or_else(|| format!("unknown relation `{name}`"))?
             .clone();
         let args: Vec<LogicTerm> = (0..relation.arity)
             .map(|index| LogicTerm::Var {
@@ -550,7 +547,7 @@ impl<'a> SlgEngine<'a> {
         depth: usize,
     ) -> Result<(), String> {
         if depth > 512 {
-            return Err("слишком глубокая логическая резолюция".into());
+            return Err("logic resolution too deep".into());
         }
         match goal {
             LogicGoal::True { .. } => {
@@ -572,19 +569,20 @@ impl<'a> SlgEngine<'a> {
             }
             LogicGoal::Is { target, expr, span } => {
                 let value = eval_arith(&expr, &subst)
-                    .map_err(|error| format!("{error} (строка {})", span.start))?;
+                    .map_err(|error| format!("{error} (line {})", span.start))?;
                 let mut subst = subst;
                 if unify(&target, &value, &mut subst) {
                     self.push_frame(rest, subst, depth);
                 }
             }
             LogicGoal::Atom { name, args, span } => {
-                let relation = self.relations.get(&name).ok_or_else(|| {
-                    format!("неизвестное отношение `{name}` (строка {})", span.start)
-                })?;
+                let relation = self
+                    .relations
+                    .get(&name)
+                    .ok_or_else(|| format!("unknown relation `{name}` (line {})", span.start))?;
                 if relation.arity != args.len() {
                     return Err(format!(
-                        "отношение `{name}` ожидает {} аргументов, получено {} (строка {})",
+                        "relation `{name}` expects {} arguments, got {} (line {})",
                         relation.arity,
                         args.len(),
                         span.start
@@ -597,7 +595,7 @@ impl<'a> SlgEngine<'a> {
                 }
             }
             LogicGoal::Cut { .. } | LogicGoal::Not { .. } => {
-                return Err("SLG-движок не поддерживает cut/not".into());
+                return Err("SLG engine does not support cut/not".into());
             }
         }
         Ok(())
@@ -763,10 +761,10 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// Полу-наивный fixpoint для одного stratum: сначала базовые ответы,
-    /// затем дельта-итерации. Каждая tabled-цель в теле может быть
-    /// выбрана как «дельта»-вхождение; это SLG-подобная инкрементальная
-    /// достройка вместо повторного полного перебора.
+    /// Semi-naive fixpoint for a single stratum: base answers first,
+    /// then delta iterations. Each tabled goal in the body can be
+    /// selected as a "delta" occurrence; this is an SLG-like incremental
+    /// build-up instead of re-running the full search.
     fn compute_group(&mut self, names: &[String]) -> Result<(), String> {
         if self.stratum_is_slg_eligible(names) {
             let mut engine = SlgEngine::new(self.relations, &mut self.tables);
@@ -885,9 +883,9 @@ impl<'a> Solver<'a> {
         added
     }
 
-    /// Стратификация таблиц: отрицательная зависимость R -> S требует
-    /// stratum(R) > stratum(S). Так `not` видит уже достроенную таблицу,
-    /// а не частичный fixpoint (SLG-подобная отложенная негация).
+    /// Table stratification: a negative dependency R -> S requires
+    /// stratum(R) > stratum(S). This way `not` sees a fully built table
+    /// rather than a partial fixpoint (SLG-like delayed negation).
     fn table_strata(&self, tabled: &[String]) -> Result<HashMap<String, usize>, String> {
         let mut deps: HashMap<String, Vec<(String, bool)>> = HashMap::new();
         for name in tabled {
@@ -930,7 +928,7 @@ impl<'a> Solver<'a> {
                 return Ok(result);
             }
         }
-        Err("негативный цикл в таблицах: программа не стратифицирована".into())
+        Err("negative cycle in tables: program is not stratified".into())
     }
 
     fn prove(
@@ -943,11 +941,11 @@ impl<'a> Solver<'a> {
         delta: Option<&DeltaContext>,
     ) -> Result<(), String> {
         if depth > 512 {
-            return Err("слишком глубокая логическая резолюция".into());
+            return Err("logic resolution too deep".into());
         }
         self.steps += 1;
         if self.steps > 5_000_000 {
-            return Err("слишком большой логический поиск (лимит шагов)".into());
+            return Err("logic search exceeded the step limit".into());
         }
         match goal {
             LogicGoal::True { .. } => {
@@ -997,7 +995,7 @@ impl<'a> Solver<'a> {
             }
             LogicGoal::Is { target, expr, span } => {
                 let value = eval_arith(expr, base)
-                    .map_err(|error| format!("{error} (строка {})", span.start))?;
+                    .map_err(|error| format!("{error} (line {})", span.start))?;
                 let mut subst = base.clone();
                 if unify(target, &value, &mut subst) {
                     results.push(subst);
@@ -1057,14 +1055,11 @@ impl<'a> Solver<'a> {
         delta: Option<&DeltaContext>,
     ) -> Result<(), String> {
         let Some(relation) = self.relations.get(name) else {
-            return Err(format!(
-                "неизвестное отношение `{name}` (строка {})",
-                span.start
-            ));
+            return Err(format!("unknown relation `{name}` (line {})", span.start));
         };
         if relation.arity != args.len() {
             return Err(format!(
-                "отношение `{name}` ожидает {} аргументов, получено {} (строка {})",
+                "relation `{name}` expects {} arguments, got {} (line {})",
                 relation.arity,
                 args.len(),
                 span.start
@@ -1392,11 +1387,11 @@ fn eval_arith(expr: &Expr, subst: &Subst) -> Result<LogicTerm, String> {
                 subst,
             );
             if !is_ground(&term) {
-                return Err(format!("`is`: переменная `{}` не связана", ident.name));
+                return Err(format!("`is`: variable `{}` is not bound", ident.name));
             }
             match term {
                 LogicTerm::Int { .. } | LogicTerm::Float { .. } => Ok(term),
-                other => Err(format!("`is`: ожидалось число, получено {other:?}")),
+                other => Err(format!("`is`: expected a number, got {other:?}")),
             }
         }
         Expr::Unary {
@@ -1414,7 +1409,7 @@ fn eval_arith(expr: &Expr, subst: &Subst) -> Result<LogicTerm, String> {
                     value: -value,
                     span,
                 }),
-                _ => Err("`is`: нельзя применить `-`".into()),
+                _ => Err("`is`: cannot apply `-`".into()),
             }
         }
         Expr::Binary { op, lhs, rhs, span } => {
@@ -1431,7 +1426,7 @@ fn eval_arith(expr: &Expr, subst: &Subst) -> Result<LogicTerm, String> {
                     (*a, *b as f64)
                 }
                 (LogicTerm::Float { value: a, .. }, LogicTerm::Float { value: b, .. }) => (*a, *b),
-                _ => return Err("`is`: арифметика требует числа".into()),
+                _ => return Err("`is`: arithmetic requires numbers".into()),
             };
             let float =
                 matches!(left, LogicTerm::Float { .. }) || matches!(right, LogicTerm::Float { .. });
@@ -1441,17 +1436,17 @@ fn eval_arith(expr: &Expr, subst: &Subst) -> Result<LogicTerm, String> {
                 pl_ast::BinOp::Mul => a * b,
                 pl_ast::BinOp::Div => {
                     if b == 0.0 {
-                        return Err("`is`: деление на ноль".into());
+                        return Err("`is`: division by zero".into());
                     }
                     a / b
                 }
                 pl_ast::BinOp::Mod => {
                     if b == 0.0 {
-                        return Err("`is`: деление на ноль".into());
+                        return Err("`is`: division by zero".into());
                     }
                     a % b
                 }
-                _ => return Err("`is`: неподдерживаемая операция".into()),
+                _ => return Err("`is`: unsupported operation".into()),
             };
             if float {
                 Ok(LogicTerm::Float { value, span: *span })
@@ -1462,7 +1457,10 @@ fn eval_arith(expr: &Expr, subst: &Subst) -> Result<LogicTerm, String> {
                 })
             }
         }
-        other => Err(format!("`is`: выражение {:?} не поддержано", other.span())),
+        other => Err(format!(
+            "`is`: expression {:?} is not supported",
+            other.span()
+        )),
     }
 }
 
@@ -1524,8 +1522,8 @@ fn rename_goal(goal: &LogicGoal, suffix: &str) -> LogicGoal {
 }
 
 fn rename_expr(expr: &Expr, suffix: &str) -> Box<Expr> {
-    // Арифметика `is` использует лишь литералы и переменные; заменяем
-    // идентификаторы на имена с суффиксом, не трогая структуру.
+    // Arithmetic `is` uses only literals and variables; we replace
+    // identifiers with suffixed names without touching the structure.
     let cloned = match expr {
         Expr::Ident(ident) => Expr::Ident(pl_ast::Ident::new(
             format!("{}{suffix}", ident.name),

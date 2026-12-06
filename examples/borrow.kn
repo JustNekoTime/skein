@@ -1,4 +1,4 @@
-# Заимствование и разыменование.
+# Borrowing and dereferencing.
 fn add_one(x: &Int) -> Int {
   *x + 1
 }

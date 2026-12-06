@@ -1,8 +1,8 @@
-//! M1: tree-walking интерпретатор ядра PL.
+//! M1: tree-walking interpreter for the Skein core.
 //!
-//! Поддерживает литералы, пайплайны, функции, `let`/`:=`, `if`, `match`,
-//! списки, записи, лямбды, секции, интерполяцию строк и базовый stdlib.
-//! Типы, линейность, логика, async и кодогенерация — следующие milestone'ы.
+//! Supports literals, pipelines, functions, `let`/`:=`, `if`, `match`,
+//! lists, records, lambdas, sections, string interpolation, and the basic stdlib.
+//! Types, linearity, logic, async, and code generation are the next milestones.
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -60,7 +60,7 @@ impl RuntimeError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            code: "PL0200",
+            code: "SKN0200",
             early_return: None,
             exit_code: None,
             trace: Vec::new(),
@@ -70,8 +70,8 @@ impl RuntimeError {
 
     fn early_return(value: Value) -> Self {
         Self {
-            message: "ранний возврат из функции".into(),
-            code: "PL0200",
+            message: "early return from function".into(),
+            code: "SKN0200",
             early_return: Some(Box::new(value)),
             exit_code: None,
             trace: Vec::new(),
@@ -82,7 +82,7 @@ impl RuntimeError {
     fn exit(code: i32) -> Self {
         Self {
             message: format!("exit({code})"),
-            code: "PL0200",
+            code: "SKN0200",
             early_return: None,
             exit_code: Some(code),
             trace: Vec::new(),
@@ -111,7 +111,7 @@ impl fmt::Display for RuntimeError {
 
 impl std::error::Error for RuntimeError {}
 
-/// Удобная точка входа: выполнить программу и вернуть накопленный stdout.
+/// Convenient entry point: run a program and return the accumulated stdout.
 pub fn run(program: &Program, args: &[String]) -> Result<String, RuntimeError> {
     let mut interpreter = Interpreter::new();
     match interpreter.run_program(program, args) {
@@ -158,7 +158,7 @@ impl Reactor {
         cancel: Option<&CancelHandle>,
     ) -> Result<(), RuntimeError> {
         if cancel.is_some_and(CancelHandle::is_cancelled) {
-            return Err(RuntimeError::new("задача отменена"));
+            return Err(RuntimeError::new("task cancelled"));
         }
         let mut target = libc::epoll_event { events, u64: 1 };
         if unsafe { libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_ADD, fd, &mut target) } < 0 {
@@ -187,13 +187,13 @@ impl Reactor {
         }
         let result = loop {
             if cancel.is_some_and(CancelHandle::is_cancelled) {
-                break Err(RuntimeError::new("задача отменена"));
+                break Err(RuntimeError::new("task cancelled"));
             }
             let mut ready = libc::epoll_event { events: 0, u64: 0 };
             let count = unsafe { libc::epoll_wait(self.epoll, &mut ready, 1, 50) };
             if count > 0 {
                 if ready.u64 == 2 || cancel.is_some_and(CancelHandle::is_cancelled) {
-                    break Err(RuntimeError::new("задача отменена"));
+                    break Err(RuntimeError::new("task cancelled"));
                 }
                 break Ok(());
             }
@@ -310,7 +310,7 @@ impl Interpreter {
         for (name, builtin) in BUILTINS {
             global.define(*name, Value::Builtin(*builtin));
         }
-        // Result/Option доступны без явных объявлений типов.
+        // Result/Option are available without explicit type declarations.
         global.define("None", Value::Variant("None".into(), Vec::new()));
         global.define("Some", constructor("Some", 1));
         global.define("Ok", constructor("Ok", 1));
@@ -344,11 +344,11 @@ impl Interpreter {
         let main = self
             .global
             .get("main")
-            .ok_or_else(|| RuntimeError::new("не найдена функция `main`"))?;
+            .ok_or_else(|| RuntimeError::new("function `main` not found"))?;
 
         let main_fn = match &main {
             Value::Function(function) => function.clone(),
-            _ => return Err(RuntimeError::new("`main` должна быть функцией")),
+            _ => return Err(RuntimeError::new("`main` must be a function")),
         };
 
         let call_args = match main_fn.params.len() {
@@ -358,7 +358,7 @@ impl Interpreter {
             )],
             count => {
                 return Err(RuntimeError::new(format!(
-                    "`main` ожидает 0 или 1 аргумент, объявлено {count}"
+                    "`main` expects 0 or 1 argument but declares {count}"
                 )));
             }
         };
@@ -366,10 +366,10 @@ impl Interpreter {
         let result = self.call_value(main, call_args)?;
         if let Value::Variant(name, args) = &result {
             if name == "Err" && args.len() == 1 {
-                return Err(RuntimeError::new(format!("main вернул Err: {}", args[0])));
+                return Err(RuntimeError::new(format!("main returned Err: {}", args[0])));
             }
             if name == "None" {
-                return Err(RuntimeError::new("main вернул None"));
+                return Err(RuntimeError::new("main returned None"));
             }
         }
         Ok(())
@@ -399,7 +399,7 @@ impl Interpreter {
     }
 
     // ------------------------------------------------------------------
-    // Выражения
+    // Expressions
     // ------------------------------------------------------------------
 
     fn eval_expr(&mut self, expr: &Expr, env: &Env) -> Eval {
@@ -417,7 +417,7 @@ impl Interpreter {
             Expr::Ident(ident) => env
                 .get(&ident.name)
                 .map(Flow::Value)
-                .ok_or_else(|| RuntimeError::new(format!("неизвестное имя `{}`", ident.name))),
+                .ok_or_else(|| RuntimeError::new(format!("unknown name `{}`", ident.name))),
             Expr::Path { segments, .. } => {
                 let full = segments
                     .iter()
@@ -430,7 +430,7 @@ impl Interpreter {
                 let last = segments.last().unwrap();
                 env.get(&last.name)
                     .map(Flow::Value)
-                    .ok_or_else(|| RuntimeError::new(format!("неизвестный путь `{full}`")))
+                    .ok_or_else(|| RuntimeError::new(format!("unknown path `{full}`")))
             }
             Expr::List { items, .. } => {
                 let mut values = Vec::with_capacity(items.len());
@@ -477,10 +477,10 @@ impl Interpreter {
                         .find(|(name, _)| name == &field.name)
                         .map(|(_, value)| Flow::Value(value))
                         .ok_or_else(|| {
-                            RuntimeError::new(format!("в записи нет поля `{}`", field.name))
+                            RuntimeError::new(format!("record has no field `{}`", field.name))
                         }),
                     other => Err(RuntimeError::new(format!(
-                        "нельзя взять поле `{}` у значения {other}",
+                        "cannot take field `{}` from value {other}",
                         field.name
                     ))),
                 }
@@ -533,7 +533,7 @@ impl Interpreter {
                         None => Ok(Flow::Value(Value::Unit)),
                     },
                     other => Err(RuntimeError::new(format!(
-                        "условие `if` должно быть Bool, получено {other}"
+                        "`if` condition must be Bool, got {other}"
                     ))),
                 }
             }
@@ -560,7 +560,7 @@ impl Interpreter {
             Expr::Quote { name, .. } => env
                 .get(&name.name)
                 .map(Flow::Value)
-                .ok_or_else(|| RuntimeError::new(format!("неизвестное слово `{}`", name.name))),
+                .ok_or_else(|| RuntimeError::new(format!("unknown word `{}`", name.name))),
             Expr::Solve { goal, .. } => {
                 let vars = logic::query_variable_names(goal);
                 let solutions = self.logic.solve(goal).map_err(RuntimeError::new)?;
@@ -569,7 +569,7 @@ impl Interpreter {
                     let mut fields = Vec::with_capacity(vars.len());
                     for name in &vars {
                         let term = solution.get(name).ok_or_else(|| {
-                            RuntimeError::new(format!("в решении нет переменной `?{name}`"))
+                            RuntimeError::new(format!("solution has no variable `?{name}`"))
                         })?;
                         fields.push((name.clone(), logic_term_to_value(term)?));
                     }
@@ -588,9 +588,11 @@ impl Interpreter {
     fn eval_value(&mut self, expr: &Expr, env: &Env) -> Result<Value, RuntimeError> {
         match self.eval_expr(expr, env)? {
             Flow::Value(value) => Ok(value),
-            Flow::Return(_) => Err(RuntimeError::new("`return` допустим только в теле функции")),
-            Flow::Break => Err(RuntimeError::new("`break` вне цикла")),
-            Flow::Continue => Err(RuntimeError::new("`continue` вне цикла")),
+            Flow::Return(_) => Err(RuntimeError::new(
+                "`return` is only allowed inside a function body",
+            )),
+            Flow::Break => Err(RuntimeError::new("`break` outside a loop")),
+            Flow::Continue => Err(RuntimeError::new("`continue` outside a loop")),
         }
     }
 
@@ -601,7 +603,7 @@ impl Interpreter {
         rhs: &Expr,
         env: &Env,
     ) -> Result<Value, RuntimeError> {
-        // Короткое замыкание для `and`/`or`.
+        // Short-circuiting for `and`/`or`.
         if matches!(op, BinOp::And) {
             let left = self.eval_value(lhs, env)?;
             return match left {
@@ -609,11 +611,11 @@ impl Interpreter {
                 Value::Bool(true) => match self.eval_value(rhs, env)? {
                     Value::Bool(value) => Ok(Value::Bool(value)),
                     other => Err(RuntimeError::new(format!(
-                        "`and` ожидает Bool, получено {other}"
+                        "`and` expects Bool, got {other}"
                     ))),
                 },
                 other => Err(RuntimeError::new(format!(
-                    "`and` ожидает Bool, получено {other}"
+                    "`and` expects Bool, got {other}"
                 ))),
             };
         }
@@ -623,13 +625,9 @@ impl Interpreter {
                 Value::Bool(true) => Ok(Value::Bool(true)),
                 Value::Bool(false) => match self.eval_value(rhs, env)? {
                     Value::Bool(value) => Ok(Value::Bool(value)),
-                    other => Err(RuntimeError::new(format!(
-                        "`or` ожидает Bool, получено {other}"
-                    ))),
+                    other => Err(RuntimeError::new(format!("`or` expects Bool, got {other}"))),
                 },
-                other => Err(RuntimeError::new(format!(
-                    "`or` ожидает Bool, получено {other}"
-                ))),
+                other => Err(RuntimeError::new(format!("`or` expects Bool, got {other}"))),
             };
         }
 
@@ -643,7 +641,7 @@ impl Interpreter {
             (UnOp::Neg, Value::Int(value)) => value
                 .checked_neg()
                 .map(Value::Int)
-                .ok_or_else(|| RuntimeError::new("переполнение при отрицании")),
+                .ok_or_else(|| RuntimeError::new("overflow during negation")),
             (UnOp::Neg, Value::Float(value)) => Ok(Value::Float(-value)),
             (UnOp::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
             (UnOp::Deref, Value::Ref { cell, path, .. }) => {
@@ -651,7 +649,7 @@ impl Interpreter {
                 read_path(&borrowed, &path).map_err(RuntimeError::new)
             }
             (op, value) => Err(RuntimeError::new(format!(
-                "оператор `{}` не применим к {value}",
+                "operator `{}` is not applicable to {value}",
                 op.as_str()
             ))),
         }
@@ -660,7 +658,7 @@ impl Interpreter {
     fn eval_pipeline(&mut self, stages: &[Expr], env: &Env) -> Result<Value, RuntimeError> {
         let first = stages
             .first()
-            .ok_or_else(|| RuntimeError::new("пустой пайплайн"))?;
+            .ok_or_else(|| RuntimeError::new("empty pipeline"))?;
         let mut stack = vec![self.eval_value(first, env)?];
 
         for stage in &stages[1..] {
@@ -668,18 +666,18 @@ impl Interpreter {
                 Expr::Call { callee, args, .. } => {
                     let callee = self.eval_value(callee, env)?;
                     let Some(arity) = self.value_arity(&callee) else {
-                        return Err(RuntimeError::new("ступень пайплайна должна быть функцией"));
+                        return Err(RuntimeError::new("pipeline stage must be a function"));
                     };
                     if args.len() > arity {
                         return Err(RuntimeError::new(format!(
-                            "ступень получает {} явных аргументов, а функция принимает {arity}",
+                            "stage receives {} explicit arguments, but the function accepts {arity}",
                             args.len()
                         )));
                     }
                     let from_stack = arity - args.len();
                     if stack.len() < from_stack {
                         return Err(RuntimeError::new(format!(
-                            "недостаточно значений на стеке для ступени: нужно {arity}, доступно {}",
+                            "not enough values on the stack for the stage: need {arity}, have {}",
                             stack.len()
                         )));
                     }
@@ -699,7 +697,7 @@ impl Interpreter {
                     };
                     if stack.len() < arity {
                         return Err(RuntimeError::new(format!(
-                            "недостаточно значений на стеке для ступени: нужно {arity}, доступно {}",
+                            "not enough values on the stack for the stage: need {arity}, have {}",
                             stack.len()
                         )));
                     }
@@ -713,13 +711,13 @@ impl Interpreter {
 
         if stack.len() != 1 {
             return Err(RuntimeError::new(format!(
-                "пайплайн оставляет {} значений на стеке; нужен ровно один результат",
+                "pipeline leaves {} values on the stack; exactly one result is required",
                 stack.len()
             )));
         }
         stack
             .pop()
-            .ok_or_else(|| RuntimeError::new("пустой пайплайн"))
+            .ok_or_else(|| RuntimeError::new("empty pipeline"))
     }
 
     fn value_arity(&self, value: &Value) -> Option<usize> {
@@ -737,13 +735,11 @@ impl Interpreter {
         let index = match index {
             Value::Int(index) => index,
             other => {
-                return Err(RuntimeError::new(format!(
-                    "индекс должен быть Int, получено {other}"
-                )));
+                return Err(RuntimeError::new(format!("index must be Int, got {other}")));
             }
         };
         if index < 0 {
-            return Err(RuntimeError::new("отрицательный индекс"));
+            return Err(RuntimeError::new("negative index"));
         }
         let index = index as usize;
 
@@ -751,30 +747,30 @@ impl Interpreter {
             Value::List(items) => items
                 .into_iter()
                 .nth(index)
-                .ok_or_else(|| RuntimeError::new("индекс за границей списка")),
+                .ok_or_else(|| RuntimeError::new("index out of bounds for list")),
             Value::Tuple(items) => items
                 .into_iter()
                 .nth(index)
-                .ok_or_else(|| RuntimeError::new("индекс за границей кортежа")),
+                .ok_or_else(|| RuntimeError::new("index out of bounds for tuple")),
             Value::Bytes(bytes) => bytes
                 .get(index)
                 .map(|byte| Value::Int(*byte as i64))
-                .ok_or_else(|| RuntimeError::new("индекс за границей Bytes")),
+                .ok_or_else(|| RuntimeError::new("index out of bounds for Bytes")),
             Value::Str(text) => {
                 if index >= text.len() {
-                    return Err(RuntimeError::new("индекс за границей строки"));
+                    return Err(RuntimeError::new("index out of bounds for string"));
                 }
                 if !text.is_char_boundary(index) {
-                    return Err(RuntimeError::new("индекс строки не лежит на границе UTF-8"));
+                    return Err(RuntimeError::new("string index is not on a UTF-8 boundary"));
                 }
                 text[index..]
                     .chars()
                     .next()
                     .map(Value::Char)
-                    .ok_or_else(|| RuntimeError::new("пустой срез строки"))
+                    .ok_or_else(|| RuntimeError::new("empty string slice"))
             }
             other => Err(RuntimeError::new(format!(
-                "индексация не применима к {other}"
+                "indexing is not applicable to {other}"
             ))),
         }
     }
@@ -796,7 +792,7 @@ impl Interpreter {
                         Value::Bool(false) => continue,
                         other => {
                             return Err(RuntimeError::new(format!(
-                                "guard в `match` должен быть Bool, получено {other}"
+                                "`match` guard must be Bool, got {other}"
                             )));
                         }
                     }
@@ -807,7 +803,7 @@ impl Interpreter {
         }
 
         Err(RuntimeError::new(format!(
-            "`match`: нет ветки для значения {value}"
+            "`match`: no arm for value {value}"
         )))
     }
 
@@ -817,14 +813,14 @@ impl Interpreter {
             Value::Variant(name, mut args) if name == "Ok" || name == "Some" => {
                 if args.len() != 1 {
                     return Err(RuntimeError::new(format!(
-                        "`?`: {name} должен содержать одно значение"
+                        "`?`: {name} must contain exactly one value"
                     )));
                 }
                 Ok(Flow::Value(args.remove(0)))
             }
             Value::Variant(name, args) if name == "Err" => {
                 if args.len() != 1 {
-                    return Err(RuntimeError::new("`?`: Err должен содержать одну ошибку"));
+                    return Err(RuntimeError::new("`?`: Err must contain exactly one error"));
                 }
                 Err(RuntimeError::early_return(Value::Variant(name, args)))
             }
@@ -832,7 +828,7 @@ impl Interpreter {
                 Err(RuntimeError::early_return(Value::Variant(name, args)))
             }
             other => Err(RuntimeError::new(format!(
-                "`?` применим только к Result или Option, получено {other}"
+                "`?` is only applicable to Result or Option, got {other}"
             ))),
         }
     }
@@ -847,8 +843,8 @@ impl Interpreter {
         match pattern {
             Pattern::Wildcard { .. } => Ok(true),
             Pattern::Ident(ident) => {
-                // Nullary-конструкторы пишутся как `None`/`Red`, а не `None()`.
-                // Соглашение: имена конструкторов начинаются с заглавной буквы.
+                // Nullary constructors are written as `None`/`Red`, not `None()`.
+                // Convention: constructor names start with an uppercase letter.
                 let uppercase = ident
                     .name
                     .chars()
@@ -866,7 +862,7 @@ impl Interpreter {
                     }
                     if let Some(Value::Constructor(constructor)) = env.get(&ident.name) {
                         return Err(RuntimeError::new(format!(
-                            "конструктор `{}` требует {} аргументов",
+                            "constructor `{}` requires {} arguments",
                             ident.name, constructor.arity
                         )));
                     }
@@ -973,7 +969,7 @@ impl Interpreter {
     }
 
     // ------------------------------------------------------------------
-    // Блоки и инструкции
+    // Blocks and statements
     // ------------------------------------------------------------------
 
     fn eval_block(&mut self, block: &Block, env: &Env) -> Eval {
@@ -1027,7 +1023,7 @@ impl Interpreter {
                         Value::Bool(false) => break,
                         other => {
                             return Err(RuntimeError::new(format!(
-                                "условие `while` должно быть Bool, получено {other}"
+                                "`while` condition must be Bool, got {other}"
                             )));
                         }
                     }
@@ -1058,7 +1054,7 @@ impl Interpreter {
                         .collect(),
                     other => {
                         return Err(RuntimeError::new(format!(
-                            "`for` ожидает список, строку или Bytes, получено {other}"
+                            "`for` expects a list, string, or Bytes, got {other}"
                         )));
                     }
                 };
@@ -1119,7 +1115,7 @@ impl Interpreter {
                     Ok(())
                 } else {
                     Err(RuntimeError::new(format!(
-                        "неизвестная переменная `{}`",
+                        "unknown variable `{}`",
                         ident.name
                     )))
                 }
@@ -1140,29 +1136,29 @@ impl Interpreter {
                         write_path(&mut borrowed, &path, value).map_err(RuntimeError::new)
                     }
                     Value::Ref { mutable: false, .. } => {
-                        Err(RuntimeError::new("нельзя писать через разделяемую ссылку"))
+                        Err(RuntimeError::new("cannot write through a shared reference"))
                     }
                     other => Err(RuntimeError::new(format!(
-                        "нельзя разыменовать {other} для присваивания"
+                        "cannot dereference {other} for assignment"
                     ))),
                 }
             }
             other => Err(RuntimeError::new(format!(
-                "присваивание в {} пока не поддерживается",
+                "assignment to {} is not supported yet",
                 expr_kind(other)
             ))),
         }
     }
 
     // ------------------------------------------------------------------
-    // Вызовы
+    // Calls
     // ------------------------------------------------------------------
 
     fn eval_spawn(&mut self, block: &Block, env: &Env) -> Result<Value, RuntimeError> {
         let program = self
             .program
             .clone()
-            .ok_or_else(|| RuntimeError::new("программа не загружена для spawn"))?;
+            .ok_or_else(|| RuntimeError::new("program is not loaded for spawn"))?;
         let captures = env.sendable_captures();
         let block = block.clone();
         let executor = self.executor.clone();
@@ -1197,14 +1193,14 @@ impl Interpreter {
     fn await_task(&mut self, value: Value) -> Result<Value, RuntimeError> {
         let Value::Task(task) = value else {
             return Err(RuntimeError::new(format!(
-                "await ожидает Task, получено {value}"
+                "await expects Task, got {value}"
             )));
         };
         let handle = task
             .handle
             .borrow_mut()
             .take()
-            .ok_or_else(|| RuntimeError::new("Task уже ожидался (await)"))?;
+            .ok_or_else(|| RuntimeError::new("Task was already awaited"))?;
         let outcome = handle.join().map_err(RuntimeError::new)?;
         self.output.push_str(&outcome.output);
         outcome.value.into_value()
@@ -1218,7 +1214,7 @@ impl Interpreter {
         let program = self
             .program
             .clone()
-            .ok_or_else(|| RuntimeError::new("программа не загружена для async fn"))?;
+            .ok_or_else(|| RuntimeError::new("program is not loaded for async fn"))?;
         let captures = function.env.sendable_captures();
         let params = function.params.clone();
         let body = function.body.clone();
@@ -1271,7 +1267,7 @@ impl Interpreter {
             .as_ref()
             .is_some_and(|cancel| cancel.is_cancelled())
         {
-            Err(RuntimeError::new("задача отменена"))
+            Err(RuntimeError::new("task cancelled"))
         } else {
             Ok(())
         }
@@ -1293,7 +1289,7 @@ impl Interpreter {
                 Ok(value) => return Ok(value),
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(RuntimeError::new("blocking pool закрыт"));
+                    return Err(RuntimeError::new("blocking pool is closed"));
                 }
             }
         }
@@ -1307,7 +1303,7 @@ impl Interpreter {
             Value::Constructor(constructor) => {
                 if args.len() != constructor.arity {
                     return Err(RuntimeError::new(format!(
-                        "конструктор `{}` ожидает {} аргументов, получено {}",
+                        "constructor `{}` expects {} arguments, got {}",
                         constructor.name,
                         constructor.arity,
                         args.len()
@@ -1318,7 +1314,7 @@ impl Interpreter {
             Value::TraitDispatch(dispatch) => {
                 let Some(receiver) = args.first() else {
                     return Err(RuntimeError::new(
-                        "метод типажа должен получать хотя бы один аргумент",
+                        "trait method must receive at least one argument",
                     ));
                 };
                 let type_key = runtime_type_key(receiver, &self.variant_to_adt);
@@ -1346,14 +1342,14 @@ impl Interpreter {
                     })
                     .ok_or_else(|| {
                         RuntimeError::new(format!(
-                            "нет реализации `{}` для `{type_key}`",
+                            "no implementation of `{}` for `{type_key}`",
                             dispatch.trait_name
                         ))
                     })?;
                 self.call_user(function, args)
             }
             other => Err(RuntimeError::new(format!(
-                "значение {other} не является функцией"
+                "value {other} is not a function"
             ))),
         }
     }
@@ -1365,7 +1361,7 @@ impl Interpreter {
     ) -> Result<Value, RuntimeError> {
         if args.len() != function.params.len() {
             return Err(RuntimeError::new(format!(
-                "функция `{}` ожидает {} аргументов, получено {}",
+                "function `{}` expects {} arguments, got {}",
                 function.name,
                 function.params.len(),
                 args.len()
@@ -1375,7 +1371,7 @@ impl Interpreter {
             return self.call_async_function(&function, args);
         }
         if self.call_depth >= MAX_CALL_DEPTH {
-            return Err(RuntimeError::new("переполнение стека вызовов"));
+            return Err(RuntimeError::new("call stack overflow"));
         }
 
         self.call_depth += 1;
@@ -1414,8 +1410,8 @@ impl Interpreter {
 
         match flow {
             Flow::Value(value) | Flow::Return(value) => Ok(value),
-            Flow::Break => Err(RuntimeError::new("`break` вне цикла")),
-            Flow::Continue => Err(RuntimeError::new("`continue` вне цикла")),
+            Flow::Break => Err(RuntimeError::new("`break` outside a loop")),
+            Flow::Continue => Err(RuntimeError::new("`continue` outside a loop")),
         }
     }
 
@@ -1426,7 +1422,7 @@ impl Interpreter {
     ) -> Result<Value, RuntimeError> {
         if args.len() != 1 {
             return Err(RuntimeError::new(format!(
-                "секция ожидает 1 аргумент, получено {}",
+                "section expects 1 argument, got {}",
                 args.len()
             )));
         }
@@ -1435,7 +1431,7 @@ impl Interpreter {
         match (section.left.clone(), section.right.clone()) {
             (Some(left), None) => self.eval_binary_value(section.op, left, arg),
             (None, Some(right)) => self.eval_binary_value(section.op, arg, right),
-            _ => Err(RuntimeError::new("некорректная секция")),
+            _ => Err(RuntimeError::new("invalid section")),
         }
     }
 
@@ -1472,34 +1468,34 @@ impl Interpreter {
                 let chan = args.remove(0);
                 let value = args.remove(0);
                 let Value::Chan(chan) = chan else {
-                    return Err(RuntimeError::new("`send` ожидает Chan"));
+                    return Err(RuntimeError::new("`send` expects Chan"));
                 };
                 let value = SendValue::from_value(&value)?;
                 chan.sender
                     .send(value)
-                    .map_err(|_| RuntimeError::new("канал закрыт"))?;
+                    .map_err(|_| RuntimeError::new("channel is closed"))?;
                 Ok(Value::Unit)
             }
             Builtin::Recv => {
                 expect_arity(name, &args, 1)?;
                 let chan = args.remove(0);
                 let Value::Chan(chan) = chan else {
-                    return Err(RuntimeError::new("`recv` ожидает Chan"));
+                    return Err(RuntimeError::new("`recv` expects Chan"));
                 };
                 let receiver = chan
                     .receiver
                     .lock()
-                    .map_err(|_| RuntimeError::new("канал заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("channel is locked"))?;
                 let value = receiver
                     .recv()
-                    .map_err(|_| RuntimeError::new("канал закрыт"))?;
+                    .map_err(|_| RuntimeError::new("channel is closed"))?;
                 value.into_value()
             }
             Builtin::Cancel => {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let Value::Task(task) = value else {
-                    return Err(RuntimeError::new("`cancel` ожидает Task"));
+                    return Err(RuntimeError::new("`cancel` expects Task"));
                 };
                 task.cancel.cancel();
                 let handle = task.handle.borrow_mut().take();
@@ -1518,11 +1514,11 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let Value::Mutex(mutex) = value else {
-                    return Err(RuntimeError::new("`mutex_get` ожидает Mutex"));
+                    return Err(RuntimeError::new("`mutex_get` expects Mutex"));
                 };
                 let guard = mutex
                     .lock()
-                    .map_err(|_| RuntimeError::new("mutex заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("mutex is locked"))?;
                 guard.clone().into_value()
             }
             Builtin::MutexSet => {
@@ -1530,12 +1526,12 @@ impl Interpreter {
                 let mutex = args.remove(0);
                 let value = args.remove(0);
                 let Value::Mutex(mutex) = mutex else {
-                    return Err(RuntimeError::new("`mutex_set` ожидает Mutex"));
+                    return Err(RuntimeError::new("`mutex_set` expects Mutex"));
                 };
                 let value = SendValue::from_value(&value)?;
                 let mut guard = mutex
                     .lock()
-                    .map_err(|_| RuntimeError::new("mutex заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("mutex is locked"))?;
                 *guard = value;
                 Ok(Value::Unit)
             }
@@ -1544,11 +1540,11 @@ impl Interpreter {
                 let mutex = args.remove(0);
                 let function = args.remove(0);
                 let Value::Mutex(mutex) = mutex else {
-                    return Err(RuntimeError::new("`mutex_update` ожидает Mutex"));
+                    return Err(RuntimeError::new("`mutex_update` expects Mutex"));
                 };
                 let mut guard = mutex
                     .lock()
-                    .map_err(|_| RuntimeError::new("mutex заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("mutex is locked"))?;
                 let current = guard.clone().into_value()?;
                 let updated = self.call_value(function, vec![current])?;
                 *guard = SendValue::from_value(&updated)?;
@@ -1564,11 +1560,11 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let Value::RwLock(lock) = value else {
-                    return Err(RuntimeError::new("`rw_read` ожидает RwLock"));
+                    return Err(RuntimeError::new("`rw_read` expects RwLock"));
                 };
                 let guard = lock
                     .read()
-                    .map_err(|_| RuntimeError::new("rwlock заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("rwlock is locked"))?;
                 guard.clone().into_value()
             }
             Builtin::RwWrite => {
@@ -1576,12 +1572,12 @@ impl Interpreter {
                 let lock = args.remove(0);
                 let value = args.remove(0);
                 let Value::RwLock(lock) = lock else {
-                    return Err(RuntimeError::new("`rw_write` ожидает RwLock"));
+                    return Err(RuntimeError::new("`rw_write` expects RwLock"));
                 };
                 let value = SendValue::from_value(&value)?;
                 let mut guard = lock
                     .write()
-                    .map_err(|_| RuntimeError::new("rwlock заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("rwlock is locked"))?;
                 *guard = value;
                 Ok(Value::Unit)
             }
@@ -1595,7 +1591,7 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let Value::Shared(shared) = value else {
-                    return Err(RuntimeError::new("`shared_get` ожидает Shared"));
+                    return Err(RuntimeError::new("`shared_get` expects Shared"));
                 };
                 shared.as_ref().clone().into_value()
             }
@@ -1603,7 +1599,7 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let addr = args.remove(0);
                 let Value::Str(addr) = addr else {
-                    return Err(RuntimeError::new("`tcp_listen` ожидает Str"));
+                    return Err(RuntimeError::new("`tcp_listen` expects Str"));
                 };
                 let listener = TcpListener::bind(&addr)
                     .map_err(|error| RuntimeError::new(format!("tcp_listen: {error}")))?;
@@ -1613,7 +1609,7 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let listener = args.remove(0);
                 let Value::TcpListener(listener) = listener else {
-                    return Err(RuntimeError::new("`tcp_accept` ожидает TcpListener"));
+                    return Err(RuntimeError::new("`tcp_accept` expects TcpListener"));
                 };
                 if !fd_is_nonblocking(listener.as_raw_fd()) {
                     self.wait_fd(listener.as_raw_fd(), libc::EPOLLIN as u32)?;
@@ -1627,12 +1623,12 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let stream = args.remove(0);
                 let Value::TcpStream(stream) = stream else {
-                    return Err(RuntimeError::new("`tcp_read` ожидает TcpStream"));
+                    return Err(RuntimeError::new("`tcp_read` expects TcpStream"));
                 };
                 let mut buffer = [0u8; 4096];
                 let mut guard = stream
                     .lock()
-                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("tcp stream is locked"))?;
                 if !fd_is_nonblocking(guard.as_raw_fd()) {
                     self.wait_fd(guard.as_raw_fd(), libc::EPOLLIN as u32)?;
                 }
@@ -1647,11 +1643,11 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let stream = args.remove(0);
                 let Value::TcpStream(stream) = stream else {
-                    return Err(RuntimeError::new("`tcp_read_line` ожидает TcpStream"));
+                    return Err(RuntimeError::new("`tcp_read_line` expects TcpStream"));
                 };
                 let mut guard = stream
                     .lock()
-                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("tcp stream is locked"))?;
                 let mut line = Vec::new();
                 let mut byte = [0u8; 1];
                 loop {
@@ -1676,14 +1672,14 @@ impl Interpreter {
                 let stream = args.remove(0);
                 let data = args.remove(0);
                 let Value::Str(data) = data else {
-                    return Err(RuntimeError::new("`tcp_write` ожидает Str"));
+                    return Err(RuntimeError::new("`tcp_write` expects Str"));
                 };
                 let Value::TcpStream(stream) = stream else {
-                    return Err(RuntimeError::new("`tcp_write` ожидает TcpStream"));
+                    return Err(RuntimeError::new("`tcp_write` expects TcpStream"));
                 };
                 let mut guard = stream
                     .lock()
-                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("tcp stream is locked"))?;
                 if !fd_is_nonblocking(guard.as_raw_fd()) {
                     self.wait_fd(guard.as_raw_fd(), libc::EPOLLOUT as u32)?;
                 }
@@ -1699,7 +1695,7 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let listener = args.remove(0);
                 let Value::TcpListener(listener) = listener else {
-                    return Err(RuntimeError::new("`tcp_local_addr` ожидает TcpListener"));
+                    return Err(RuntimeError::new("`tcp_local_addr` expects TcpListener"));
                 };
                 let addr = listener
                     .local_addr()
@@ -1714,12 +1710,12 @@ impl Interpreter {
                     Value::TcpStream(stream) => {
                         let guard = stream
                             .lock()
-                            .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                            .map_err(|_| RuntimeError::new("tcp stream is locked"))?;
                         let _ = guard.shutdown(std::net::Shutdown::Both);
                         Ok(Value::Unit)
                     }
                     other => Err(RuntimeError::new(format!(
-                        "`tcp_close` ожидает TcpListener или TcpStream, получено {other}"
+                        "`tcp_close` expects TcpListener or TcpStream, got {other}"
                     ))),
                 }
             }
@@ -1729,11 +1725,11 @@ impl Interpreter {
                 let flag = args.remove(0);
                 let Value::TcpListener(listener) = listener else {
                     return Err(RuntimeError::new(
-                        "`tcp_listener_nonblocking` ожидает TcpListener",
+                        "`tcp_listener_nonblocking` expects TcpListener",
                     ));
                 };
                 let Value::Bool(flag) = flag else {
-                    return Err(RuntimeError::new("`tcp_listener_nonblocking` ожидает Bool"));
+                    return Err(RuntimeError::new("`tcp_listener_nonblocking` expects Bool"));
                 };
                 listener.set_nonblocking(flag).map_err(|error| {
                     RuntimeError::new(format!("tcp_listener_nonblocking: {error}"))
@@ -1746,15 +1742,15 @@ impl Interpreter {
                 let flag = args.remove(0);
                 let Value::TcpStream(stream) = stream else {
                     return Err(RuntimeError::new(
-                        "`tcp_stream_nonblocking` ожидает TcpStream",
+                        "`tcp_stream_nonblocking` expects TcpStream",
                     ));
                 };
                 let Value::Bool(flag) = flag else {
-                    return Err(RuntimeError::new("`tcp_stream_nonblocking` ожидает Bool"));
+                    return Err(RuntimeError::new("`tcp_stream_nonblocking` expects Bool"));
                 };
                 let guard = stream
                     .lock()
-                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("tcp stream is locked"))?;
                 guard.set_nonblocking(flag).map_err(|error| {
                     RuntimeError::new(format!("tcp_stream_nonblocking: {error}"))
                 })?;
@@ -1764,7 +1760,7 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let listener = args.remove(0);
                 let Value::TcpListener(listener) = listener else {
-                    return Err(RuntimeError::new("`tcp_accept_opt` ожидает TcpListener"));
+                    return Err(RuntimeError::new("`tcp_accept_opt` expects TcpListener"));
                 };
                 match listener.accept() {
                     Ok((stream, _)) => Ok(Value::Variant(
@@ -1781,12 +1777,12 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let stream = args.remove(0);
                 let Value::TcpStream(stream) = stream else {
-                    return Err(RuntimeError::new("`tcp_read_opt` ожидает TcpStream"));
+                    return Err(RuntimeError::new("`tcp_read_opt` expects TcpStream"));
                 };
                 let mut buffer = [0u8; 4096];
                 let mut guard = stream
                     .lock()
-                    .map_err(|_| RuntimeError::new("tcp stream заблокирован"))?;
+                    .map_err(|_| RuntimeError::new("tcp stream is locked"))?;
                 match guard.read(&mut buffer) {
                     Ok(read) => Ok(Value::Variant(
                         "Some".into(),
@@ -1808,7 +1804,7 @@ impl Interpreter {
             Builtin::OsRaise => {
                 expect_arity(name, &args, 1)?;
                 let Value::Int(signal) = args.remove(0) else {
-                    return Err(RuntimeError::new("`os_raise` ожидает Int"));
+                    return Err(RuntimeError::new("`os_raise` expects Int"));
                 };
                 unsafe {
                     libc::raise(signal as i32);
@@ -1876,11 +1872,11 @@ impl Interpreter {
                 let index = expect_int(&args.remove(0), name)?;
                 with_bytes(&data, name, |bytes| {
                     let index = usize::try_from(index)
-                        .map_err(|_| RuntimeError::new("`bytes_get`: индекс за границей"))?;
+                        .map_err(|_| RuntimeError::new("`bytes_get`: index out of bounds"))?;
                     let value = bytes
                         .get(index)
                         .copied()
-                        .ok_or_else(|| RuntimeError::new("`bytes_get`: индекс за границей"))?;
+                        .ok_or_else(|| RuntimeError::new("`bytes_get`: index out of bounds"))?;
                     Ok(Value::Int(i64::from(value)))
                 })
             }
@@ -1895,7 +1891,9 @@ impl Interpreter {
                     let end = usize::try_from(end)
                         .map_err(|_| RuntimeError::new("`bytes_slice`: end < 0"))?;
                     if start > end || end > bytes.len() {
-                        return Err(RuntimeError::new("`bytes_slice`: границы вне Bytes"));
+                        return Err(RuntimeError::new(
+                            "`bytes_slice`: bounds out of range for Bytes",
+                        ));
                     }
                     Ok(Value::Bytes(bytes[start..end].to_vec()))
                 })
@@ -1925,7 +1923,11 @@ impl Interpreter {
                         let end = offset
                             .checked_add(replacement.len())
                             .filter(|end| *end <= data.len())
-                            .ok_or_else(|| RuntimeError::new("`bytes_patch`: замена вне Bytes"))?;
+                            .ok_or_else(|| {
+                                RuntimeError::new(
+                                    "`bytes_patch`: replacement out of bounds for Bytes",
+                                )
+                            })?;
                         let mut out = data.to_vec();
                         out[offset..end].copy_from_slice(replacement);
                         Ok(Value::Bytes(out))
@@ -1938,7 +1940,7 @@ impl Interpreter {
                 with_bytes(&data, name, |bytes| {
                     String::from_utf8(bytes.to_vec())
                         .map(Value::Str)
-                        .map_err(|_| RuntimeError::new("`bytes_to_str`: невалидный UTF-8"))
+                        .map_err(|_| RuntimeError::new("`bytes_to_str`: invalid UTF-8"))
                 })
             }
             Builtin::StrBytes => {
@@ -1958,7 +1960,7 @@ impl Interpreter {
                         .checked_add(width)
                         .filter(|end| *end <= bytes.len())
                         .ok_or_else(|| {
-                            RuntimeError::new(format!("`{name}`: offset за границей"))
+                            RuntimeError::new(format!("`{name}`: offset out of bounds"))
                         })?;
                     let mut raw = [0u8; 8];
                     raw[..width].copy_from_slice(&bytes[offset..end]);
@@ -1978,7 +1980,7 @@ impl Interpreter {
                         .checked_add(width)
                         .filter(|end| *end <= bytes.len())
                         .ok_or_else(|| {
-                            RuntimeError::new(format!("`{name}`: offset за границей"))
+                            RuntimeError::new(format!("`{name}`: offset out of bounds"))
                         })?;
                     let mut out = bytes.to_vec();
                     let raw = (value as u64).to_le_bytes();
@@ -2073,7 +2075,7 @@ impl Interpreter {
                     || !text.is_char_boundary(start)
                     || !text.is_char_boundary(end)
                 {
-                    return Err(RuntimeError::new("`slice`: границы вне UTF-8"));
+                    return Err(RuntimeError::new("`slice`: bounds outside UTF-8"));
                 }
                 Ok(Value::Str(text[start..end].to_string()))
             }
@@ -2084,12 +2086,12 @@ impl Interpreter {
                     text.trim()
                         .parse::<i64>()
                         .map(Value::Int)
-                        .map_err(|_| RuntimeError::new(format!("`{name}`: не число `{text}`")))
+                        .map_err(|_| RuntimeError::new(format!("`{name}`: not a number `{text}`")))
                 } else {
                     text.trim()
                         .parse::<f64>()
                         .map(Value::Float)
-                        .map_err(|_| RuntimeError::new(format!("`{name}`: не число `{text}`")))
+                        .map_err(|_| RuntimeError::new(format!("`{name}`: not a number `{text}`")))
                 }
             }
             Builtin::FmtHex => {
@@ -2112,7 +2114,7 @@ impl Interpreter {
                     Value::Int(value) => value as f64,
                     other => {
                         return Err(RuntimeError::new(format!(
-                            "`fmt_fixed` ожидает Float, получено {other}"
+                            "`fmt_fixed` expects Float, got {other}"
                         )));
                     }
                 };
@@ -2125,7 +2127,7 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let Value::Int(ms) = value else {
-                    return Err(RuntimeError::new("`sleep` ожидает Int (мс)"));
+                    return Err(RuntimeError::new("`sleep` expects Int (ms)"));
                 };
                 let mut remaining = ms.max(0) as u64;
                 while remaining > 0 {
@@ -2160,7 +2162,9 @@ impl Interpreter {
                     Value::Str(text) => text.len(),
                     Value::Bytes(bytes) => bytes.len(),
                     other => {
-                        return Err(RuntimeError::new(format!("`len` не применим к {other}")));
+                        return Err(RuntimeError::new(format!(
+                            "`len` is not applicable to {other}"
+                        )));
                     }
                 };
                 Ok(Value::Int(len as i64))
@@ -2188,7 +2192,7 @@ impl Interpreter {
                         Value::Bool(false) => {}
                         other => {
                             return Err(RuntimeError::new(format!(
-                                "предикат `where` должен возвращать Bool, получено {other}"
+                                "`where` predicate must return Bool, got {other}"
                             )));
                         }
                     }
@@ -2222,7 +2226,7 @@ impl Interpreter {
                             } else {
                                 int_sum = int_sum
                                     .checked_add(value)
-                                    .ok_or_else(|| RuntimeError::new("переполнение при `sum`"))?;
+                                    .ok_or_else(|| RuntimeError::new("overflow in `sum`"))?;
                             }
                         }
                         Value::Float(value) => {
@@ -2234,7 +2238,7 @@ impl Interpreter {
                         }
                         other => {
                             return Err(RuntimeError::new(format!(
-                                "`sum` ожидает числа, получено {other}"
+                                "`sum` expects numbers, got {other}"
                             )));
                         }
                     }
@@ -2251,7 +2255,7 @@ impl Interpreter {
                 let value = args.remove(0);
                 let Value::Int(value) = value else {
                     return Err(RuntimeError::new(format!(
-                        "`{name}` ожидает Int, получено {value}"
+                        "`{name}` expects Int, got {value}"
                     )));
                 };
                 let odd = value % 2 != 0;
@@ -2274,7 +2278,7 @@ impl Interpreter {
                 let start = args.remove(0);
                 let end = args.remove(0);
                 let (Value::Int(start), Value::Int(end)) = (start, end) else {
-                    return Err(RuntimeError::new("`range` ожидает два Int"));
+                    return Err(RuntimeError::new("`range` expects two Ints"));
                 };
                 if end <= start {
                     return Ok(Value::List(Vec::new()));
@@ -2297,11 +2301,13 @@ impl Interpreter {
                     Value::Int(value) => Ok(Value::Int(value)),
                     Value::Float(value) => Ok(Value::Int(value as i64)),
                     Value::Bool(value) => Ok(Value::Int(i64::from(value))),
-                    Value::Str(text) => text.trim().parse::<i64>().map(Value::Int).map_err(|_| {
-                        RuntimeError::new(format!("не удалось разобрать Int: `{text}`"))
-                    }),
+                    Value::Str(text) => {
+                        text.trim().parse::<i64>().map(Value::Int).map_err(|_| {
+                            RuntimeError::new(format!("failed to parse Int: `{text}`"))
+                        })
+                    }
                     other => Err(RuntimeError::new(format!(
-                        "`int` ожидает число, Bool или Str, получено {other}"
+                        "`int` expects a number, Bool, or Str, got {other}"
                     ))),
                 }
             }
@@ -2314,11 +2320,11 @@ impl Interpreter {
                     Value::Bool(value) => Ok(Value::Float(if value { 1.0 } else { 0.0 })),
                     Value::Str(text) => {
                         text.trim().parse::<f64>().map(Value::Float).map_err(|_| {
-                            RuntimeError::new(format!("не удалось разобрать Float: `{text}`"))
+                            RuntimeError::new(format!("failed to parse Float: `{text}`"))
                         })
                     }
                     other => Err(RuntimeError::new(format!(
-                        "`float` ожидает число, Bool или Str, получено {other}"
+                        "`float` expects a number, Bool, or Str, got {other}"
                     ))),
                 }
             }
@@ -2331,7 +2337,7 @@ impl Interpreter {
                 } else {
                     items.into_iter().last()
                 };
-                value.ok_or_else(|| RuntimeError::new(format!("`{name}` от пустого списка")))
+                value.ok_or_else(|| RuntimeError::new(format!("`{name}` called on an empty list")))
             }
             Builtin::Reverse => {
                 expect_arity(name, &args, 1)?;
@@ -2346,7 +2352,7 @@ impl Interpreter {
                 let count = args.remove(0);
                 let Value::Int(count) = count else {
                     return Err(RuntimeError::new(format!(
-                        "`{name}` ожидает Int, получено {count}"
+                        "`{name}` expects Int, got {count}"
                     )));
                 };
                 let items = as_list(list, name)?;
@@ -2363,7 +2369,7 @@ impl Interpreter {
                 let list = args.remove(0);
                 let separator = args.remove(0);
                 let Value::Str(separator) = separator else {
-                    return Err(RuntimeError::new("`join` ожидает разделитель Str"));
+                    return Err(RuntimeError::new("`join` expects a Str separator"));
                 };
                 let items = as_list(list, name)?;
                 let mut parts = Vec::with_capacity(items.len());
@@ -2372,7 +2378,7 @@ impl Interpreter {
                         Value::Str(text) => parts.push(text),
                         other => {
                             return Err(RuntimeError::new(format!(
-                                "`join` ожидает список Str, получено {other}"
+                                "`join` expects a list of Str, got {other}"
                             )));
                         }
                     }
@@ -2388,10 +2394,10 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let Value::Str(path) = value else {
-                    return Err(RuntimeError::new("`open` ожидает путь Str"));
+                    return Err(RuntimeError::new("`open` expects a Str path"));
                 };
                 let content = fs::read_to_string(&path).map_err(|error| {
-                    RuntimeError::new(format!("не удалось открыть `{path}`: {error}"))
+                    RuntimeError::new(format!("failed to open `{path}`: {error}"))
                 })?;
                 Ok(Value::File {
                     path,
@@ -2404,7 +2410,7 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let Value::Str(path) = value else {
-                    return Err(RuntimeError::new("`create` ожидает путь Str"));
+                    return Err(RuntimeError::new("`create` expects a Str path"));
                 };
                 Ok(Value::File {
                     path,
@@ -2424,14 +2430,14 @@ impl Interpreter {
                             Value::File { content, .. } => content.clone(),
                             other => {
                                 return Err(RuntimeError::new(format!(
-                                    "`read` ожидает File, получено {other}"
+                                    "`read` expects File, got {other}"
                                 )));
                             }
                         }
                     }
                     other => {
                         return Err(RuntimeError::new(format!(
-                            "`read` ожидает File, получено {other}"
+                            "`read` expects File, got {other}"
                         )));
                     }
                 };
@@ -2442,7 +2448,7 @@ impl Interpreter {
                 let file = args.remove(0);
                 let data = args.remove(0);
                 let Value::Str(data) = data else {
-                    return Err(RuntimeError::new("`write` ожидает Str"));
+                    return Err(RuntimeError::new("`write` expects Str"));
                 };
                 let Value::Ref {
                     cell,
@@ -2450,7 +2456,7 @@ impl Interpreter {
                     ..
                 } = file
                 else {
-                    return Err(RuntimeError::new("`write` ожидает `&mut File`"));
+                    return Err(RuntimeError::new("`write` expects `&mut File`"));
                 };
                 let mut borrowed = cell.borrow_mut();
                 match &mut *borrowed {
@@ -2462,12 +2468,12 @@ impl Interpreter {
                     } => {
                         let start = *cursor;
                         if start > content.len() || !content.is_char_boundary(start) {
-                            return Err(RuntimeError::new("некорректная позиция записи"));
+                            return Err(RuntimeError::new("invalid write position"));
                         }
                         let end = (start + data.len()).min(content.len());
                         if !content.is_char_boundary(end) {
                             return Err(RuntimeError::new(
-                                "запись попадает в середину UTF-8 символа",
+                                "write lands in the middle of a UTF-8 character",
                             ));
                         }
                         content.replace_range(start..end, &data);
@@ -2476,7 +2482,7 @@ impl Interpreter {
                         Ok(Value::Unit)
                     }
                     other => Err(RuntimeError::new(format!(
-                        "`write` ожидает File, получено {other}"
+                        "`write` expects File, got {other}"
                     ))),
                 }
             }
@@ -2489,7 +2495,7 @@ impl Interpreter {
                     ..
                 } = file
                 else {
-                    return Err(RuntimeError::new("`read_line` ожидает `&mut File`"));
+                    return Err(RuntimeError::new("`read_line` expects `&mut File`"));
                 };
                 let mut borrowed = cell.borrow_mut();
                 match &mut *borrowed {
@@ -2512,7 +2518,7 @@ impl Interpreter {
                         }
                     }
                     other => Err(RuntimeError::new(format!(
-                        "`read_line` ожидает File, получено {other}"
+                        "`read_line` expects File, got {other}"
                     ))),
                 }
             }
@@ -2521,10 +2527,10 @@ impl Interpreter {
                 let file = args.remove(0);
                 let count = args.remove(0);
                 let Value::Int(count) = count else {
-                    return Err(RuntimeError::new("`read_bytes` ожидает Int"));
+                    return Err(RuntimeError::new("`read_bytes` expects Int"));
                 };
                 if count < 0 {
-                    return Err(RuntimeError::new("`read_bytes`: отрицательное число"));
+                    return Err(RuntimeError::new("`read_bytes`: negative count"));
                 }
                 let Value::Ref {
                     cell,
@@ -2532,7 +2538,7 @@ impl Interpreter {
                     ..
                 } = file
                 else {
-                    return Err(RuntimeError::new("`read_bytes` ожидает `&mut File`"));
+                    return Err(RuntimeError::new("`read_bytes` expects `&mut File`"));
                 };
                 let mut borrowed = cell.borrow_mut();
                 match &mut *borrowed {
@@ -2543,14 +2549,14 @@ impl Interpreter {
                         let end = (start + count as usize).min(content.len());
                         if !content.is_char_boundary(start) || !content.is_char_boundary(end) {
                             return Err(RuntimeError::new(
-                                "`read_bytes` попал в середину UTF-8 символа",
+                                "`read_bytes` landed in the middle of a UTF-8 character",
                             ));
                         }
                         *cursor = end;
                         Ok(Value::Str(content[start..end].to_string()))
                     }
                     other => Err(RuntimeError::new(format!(
-                        "`read_bytes` ожидает File, получено {other}"
+                        "`read_bytes` expects File, got {other}"
                     ))),
                 }
             }
@@ -2559,10 +2565,10 @@ impl Interpreter {
                 let file = args.remove(0);
                 let position = args.remove(0);
                 let Value::Int(position) = position else {
-                    return Err(RuntimeError::new("`seek` ожидает Int"));
+                    return Err(RuntimeError::new("`seek` expects Int"));
                 };
                 if position < 0 {
-                    return Err(RuntimeError::new("`seek`: отрицательная позиция"));
+                    return Err(RuntimeError::new("`seek`: negative position"));
                 }
                 let Value::Ref {
                     cell,
@@ -2570,7 +2576,7 @@ impl Interpreter {
                     ..
                 } = file
                 else {
-                    return Err(RuntimeError::new("`seek` ожидает `&mut File`"));
+                    return Err(RuntimeError::new("`seek` expects `&mut File`"));
                 };
                 let mut borrowed = cell.borrow_mut();
                 match &mut *borrowed {
@@ -2579,16 +2585,18 @@ impl Interpreter {
                     } => {
                         let position = position as usize;
                         if position > content.len() {
-                            return Err(RuntimeError::new("`seek` за концом файла"));
+                            return Err(RuntimeError::new("`seek` past the end of the file"));
                         }
                         if !content.is_char_boundary(position) {
-                            return Err(RuntimeError::new("`seek` попал в середину UTF-8 символа"));
+                            return Err(RuntimeError::new(
+                                "`seek` landed in the middle of a UTF-8 character",
+                            ));
                         }
                         *cursor = position;
                         Ok(Value::Unit)
                     }
                     other => Err(RuntimeError::new(format!(
-                        "`seek` ожидает File, получено {other}"
+                        "`seek` expects File, got {other}"
                     ))),
                 }
             }
@@ -2601,7 +2609,7 @@ impl Interpreter {
                     ..
                 } = file
                 else {
-                    return Err(RuntimeError::new("`truncate` ожидает `&mut File`"));
+                    return Err(RuntimeError::new("`truncate` expects `&mut File`"));
                 };
                 let mut borrowed = cell.borrow_mut();
                 match &mut *borrowed {
@@ -2617,7 +2625,7 @@ impl Interpreter {
                         Ok(Value::Unit)
                     }
                     other => Err(RuntimeError::new(format!(
-                        "`truncate` ожидает File, получено {other}"
+                        "`truncate` expects File, got {other}"
                     ))),
                 }
             }
@@ -2626,7 +2634,7 @@ impl Interpreter {
                 let file = args.remove(0);
                 let data = args.remove(0);
                 let Value::Str(data) = data else {
-                    return Err(RuntimeError::new("`append` ожидает Str"));
+                    return Err(RuntimeError::new("`append` expects Str"));
                 };
                 let Value::Ref {
                     cell,
@@ -2634,7 +2642,7 @@ impl Interpreter {
                     ..
                 } = file
                 else {
-                    return Err(RuntimeError::new("`append` ожидает `&mut File`"));
+                    return Err(RuntimeError::new("`append` expects `&mut File`"));
                 };
                 let mut borrowed = cell.borrow_mut();
                 match &mut *borrowed {
@@ -2650,7 +2658,7 @@ impl Interpreter {
                         Ok(Value::Unit)
                     }
                     other => Err(RuntimeError::new(format!(
-                        "`append` ожидает File, получено {other}"
+                        "`append` expects File, got {other}"
                     ))),
                 }
             }
@@ -2662,7 +2670,7 @@ impl Interpreter {
                     Value::Ref { cell, .. } => cell.borrow().clone(),
                     other => {
                         return Err(RuntimeError::new(format!(
-                            "`close` ожидает File, получено {other}"
+                            "`close` expects File, got {other}"
                         )));
                     }
                 };
@@ -2675,19 +2683,19 @@ impl Interpreter {
                     } => {
                         if dirty {
                             fs::write(&path, content).map_err(|error| {
-                                RuntimeError::new(format!("не удалось записать `{path}`: {error}"))
+                                RuntimeError::new(format!("failed to write `{path}`: {error}"))
                             })?;
                         }
                         Ok(Value::Unit)
                     }
-                    _ => Err(RuntimeError::new("`close` ожидает File")),
+                    _ => Err(RuntimeError::new("`close` expects File")),
                 }
             }
             Builtin::Exit => {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let Value::Int(code) = value else {
-                    return Err(RuntimeError::new("`exit` ожидает Int"));
+                    return Err(RuntimeError::new("`exit` expects Int"));
                 };
                 Err(RuntimeError::exit(code.clamp(0, 255) as i32))
             }
@@ -2695,7 +2703,7 @@ impl Interpreter {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
                 let Value::Str(message) = value else {
-                    return Err(RuntimeError::new("`panic` ожидает Str"));
+                    return Err(RuntimeError::new("`panic` expects Str"));
                 };
                 Err(RuntimeError::new(format!("panic: {message}")))
             }
@@ -2706,7 +2714,7 @@ impl Interpreter {
                     Value::Bool(true) => Ok(Value::Unit),
                     Value::Bool(false) => Err(RuntimeError::new("assertion failed")),
                     other => Err(RuntimeError::new(format!(
-                        "`assert` ожидает Bool, получено {other}"
+                        "`assert` expects Bool, got {other}"
                     ))),
                 }
             }
@@ -2733,7 +2741,7 @@ impl Interpreter {
                 let left = args.remove(0);
                 let right = args.remove(0);
                 let ordering = compare_values(&left, &right)
-                    .ok_or_else(|| RuntimeError::new("`compare`: несравнимые значения"))?;
+                    .ok_or_else(|| RuntimeError::new("`compare`: values are not comparable"))?;
                 let value = match ordering {
                     Ordering::Less => -1,
                     Ordering::Equal => 0,
@@ -2758,8 +2766,9 @@ impl Interpreter {
                 expect_arity(name, &args, 2)?;
                 let right = args.remove(0);
                 let left = args.remove(0);
-                let ordering = compare_values(&left, &right)
-                    .ok_or_else(|| RuntimeError::new(format!("`{name}`: несравнимые значения")))?;
+                let ordering = compare_values(&left, &right).ok_or_else(|| {
+                    RuntimeError::new(format!("`{name}`: values are not comparable"))
+                })?;
                 let take_left = if builtin == Builtin::Min {
                     ordering != Ordering::Greater
                 } else {
@@ -2774,10 +2783,10 @@ impl Interpreter {
                     Value::Int(value) => value
                         .checked_abs()
                         .map(Value::Int)
-                        .ok_or_else(|| RuntimeError::new("переполнение в `abs`")),
+                        .ok_or_else(|| RuntimeError::new("overflow in `abs`")),
                     Value::Float(value) => Ok(Value::Float(value.abs())),
                     other => Err(RuntimeError::new(format!(
-                        "`abs` ожидает число, получено {other}"
+                        "`abs` expects a number, got {other}"
                     ))),
                 }
             }
@@ -2790,7 +2799,7 @@ impl Interpreter {
     }
 
     // ------------------------------------------------------------------
-    // Операторы
+    // Operators
     // ------------------------------------------------------------------
 
     fn eval_binary_value(
@@ -2804,7 +2813,7 @@ impl Interpreter {
                 (Value::Int(a), Value::Int(b)) => a
                     .checked_add(b)
                     .map(Value::Int)
-                    .ok_or_else(|| RuntimeError::new("переполнение при `+`")),
+                    .ok_or_else(|| RuntimeError::new("overflow in `+`")),
                 (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a + b)),
                 (Value::Int(a), Value::Float(b)) => Ok(Value::Float(a as f64 + b)),
                 (Value::Float(a), Value::Int(b)) => Ok(Value::Float(a + b as f64)),
@@ -2823,11 +2832,11 @@ impl Interpreter {
             BinOp::Div => match (left, right) {
                 (Value::Int(a), Value::Int(b)) => {
                     if b == 0 {
-                        Err(RuntimeError::new("деление на ноль"))
+                        Err(RuntimeError::new("division by zero"))
                     } else {
                         a.checked_div(b)
                             .map(Value::Int)
-                            .ok_or_else(|| RuntimeError::new("переполнение при `/`"))
+                            .ok_or_else(|| RuntimeError::new("overflow in `/`"))
                     }
                 }
                 (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a / b)),
@@ -2838,11 +2847,11 @@ impl Interpreter {
             BinOp::Mod => match (left, right) {
                 (Value::Int(a), Value::Int(b)) => {
                     if b == 0 {
-                        Err(RuntimeError::new("остаток от деления на ноль"))
+                        Err(RuntimeError::new("modulo by zero"))
                     } else {
                         a.checked_rem(b)
                             .map(Value::Int)
-                            .ok_or_else(|| RuntimeError::new("переполнение при `%`"))
+                            .ok_or_else(|| RuntimeError::new("overflow in `%`"))
                     }
                 }
                 (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a % b)),
@@ -2865,7 +2874,7 @@ impl Interpreter {
                 Ok(Value::Bool(value))
             }
             BinOp::And | BinOp::Or => {
-                Err(RuntimeError::new(format!("`{}` ожидает Bool", op.as_str())))
+                Err(RuntimeError::new(format!("`{}` expects Bool", op.as_str())))
             }
             BinOp::BitAnd => match (left, right) {
                 (Value::Int(a), Value::Int(b)) => Ok(Value::Int(a & b)),
@@ -2878,22 +2887,22 @@ impl Interpreter {
             BinOp::Shl => match (left, right) {
                 (Value::Int(a), Value::Int(b)) => {
                     if !(0..64).contains(&b) {
-                        return Err(RuntimeError::new("сдвиг вне диапазона 0..64"));
+                        return Err(RuntimeError::new("shift outside the range 0..64"));
                     }
                     a.checked_shl(b as u32)
                         .map(Value::Int)
-                        .ok_or_else(|| RuntimeError::new("переполнение при `<<`"))
+                        .ok_or_else(|| RuntimeError::new("overflow in `<<`"))
                 }
                 (a, b) => Err(binary_type_error(op, &a, &b)),
             },
             BinOp::Shr => match (left, right) {
                 (Value::Int(a), Value::Int(b)) => {
                     if !(0..64).contains(&b) {
-                        return Err(RuntimeError::new("сдвиг вне диапазона 0..64"));
+                        return Err(RuntimeError::new("shift outside the range 0..64"));
                     }
                     a.checked_shr(b as u32)
                         .map(Value::Int)
-                        .ok_or_else(|| RuntimeError::new("переполнение при `>>`"))
+                        .ok_or_else(|| RuntimeError::new("overflow in `>>`"))
                 }
                 (a, b) => Err(binary_type_error(op, &a, &b)),
             },
@@ -2901,7 +2910,7 @@ impl Interpreter {
     }
 
     // ------------------------------------------------------------------
-    // Интерполяция строк
+    // String interpolation
     // ------------------------------------------------------------------
 
     fn interpolate(&self, text: &str, env: &Env) -> Result<String, RuntimeError> {
@@ -2925,7 +2934,7 @@ impl Interpreter {
                         inner.push(ch);
                     }
                     if !closed {
-                        return Err(RuntimeError::new("незавершённая интерполяция в строке"));
+                        return Err(RuntimeError::new("unterminated interpolation in string"));
                     }
                     out.push_str(&self.interpolate_one(&inner, env)?);
                 }
@@ -2948,20 +2957,20 @@ impl Interpreter {
 
         if !is_identifier(name) {
             return Err(RuntimeError::new(format!(
-                "в интерполяции ожидалось имя переменной, получено `{name}`"
+                "expected a variable name in interpolation, got `{name}`"
             )));
         }
 
-        let value = env.get(name).ok_or_else(|| {
-            RuntimeError::new(format!("неизвестная переменная `{name}` в строке"))
-        })?;
+        let value = env
+            .get(name)
+            .ok_or_else(|| RuntimeError::new(format!("unknown variable `{name}` in string")))?;
 
         Ok(format_with_spec(&value, spec))
     }
 }
 
 // ----------------------------------------------------------------------
-// Окружение
+// Environment
 // ----------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -3044,7 +3053,7 @@ impl Env {
 }
 
 // ----------------------------------------------------------------------
-// Значения
+// Values
 // ----------------------------------------------------------------------
 
 #[derive(Clone, PartialEq)]
@@ -3189,7 +3198,7 @@ impl SendValue {
             Value::TcpStream(stream) => SendValue::TcpStream(stream.clone()),
             other => {
                 return Err(RuntimeError::new(format!(
-                    "значение {} нельзя передать в задачу (не Send)",
+                    "value {} cannot be sent to a task (not Send)",
                     other.type_name()
                 )));
             }
@@ -3425,7 +3434,7 @@ struct SectionValue {
 }
 
 // ----------------------------------------------------------------------
-// Встроенные функции
+// Built-in functions
 // ----------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3877,7 +3886,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
 ];
 
 // ----------------------------------------------------------------------
-// Вспомогательное
+// Helpers
 // ----------------------------------------------------------------------
 
 enum Flow {
@@ -3892,7 +3901,7 @@ type Eval = Result<Flow, RuntimeError>;
 fn logic_term_to_value(term: &LogicTerm) -> Result<Value, RuntimeError> {
     match term {
         LogicTerm::Var { name, .. } => Err(RuntimeError::new(format!(
-            "логическая переменная `{name}` осталась несвязанной"
+            "logic variable `{name}` remained unbound"
         ))),
         LogicTerm::Atom { name, .. } => Ok(Value::Str(name.clone())),
         LogicTerm::Int { value, .. } => Ok(Value::Int(*value)),
@@ -3921,11 +3930,11 @@ fn expect_str(value: &Value, name: &str) -> Result<String, RuntimeError> {
         Value::Ref { cell, .. } => match &*cell.borrow() {
             Value::Str(text) => Ok(text.clone()),
             other => Err(RuntimeError::new(format!(
-                "`{name}` ожидает Str, получено {other}"
+                "`{name}` expects Str, got {other}"
             ))),
         },
         other => Err(RuntimeError::new(format!(
-            "`{name}` ожидает Str, получено {other}"
+            "`{name}` expects Str, got {other}"
         ))),
     }
 }
@@ -3936,11 +3945,11 @@ fn expect_int(value: &Value, name: &str) -> Result<i64, RuntimeError> {
         Value::Ref { cell, .. } => match &*cell.borrow() {
             Value::Int(value) => Ok(*value),
             other => Err(RuntimeError::new(format!(
-                "`{name}` ожидает Int, получено {other}"
+                "`{name}` expects Int, got {other}"
             ))),
         },
         other => Err(RuntimeError::new(format!(
-            "`{name}` ожидает Int, получено {other}"
+            "`{name}` expects Int, got {other}"
         ))),
     }
 }
@@ -3957,12 +3966,12 @@ fn with_bytes<T>(
             match &*borrowed {
                 Value::Bytes(bytes) => f(bytes),
                 other => Err(RuntimeError::new(format!(
-                    "`{name}` ожидает Bytes, получено {other}"
+                    "`{name}` expects Bytes, got {other}"
                 ))),
             }
         }
         other => Err(RuntimeError::new(format!(
-            "`{name}` ожидает Bytes, получено {other}"
+            "`{name}` expects Bytes, got {other}"
         ))),
     }
 }
@@ -3973,9 +3982,7 @@ fn elf_section_info(
     context: &str,
 ) -> Result<(usize, usize, u64), RuntimeError> {
     if data.len() < 64 || &data[..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 {
-        return Err(RuntimeError::new(format!(
-            "{context}: невалидный ELF64 файл"
-        )));
+        return Err(RuntimeError::new(format!("{context}: invalid ELF64 file")));
     }
     let shoff = read_u64_raw(data, 0x28)? as usize;
     let shentsize = read_u16_raw(data, 0x3a)? as usize;
@@ -3983,16 +3990,16 @@ fn elf_section_info(
     let shstrndx = read_u16_raw(data, 0x3e)? as usize;
     if shentsize < 64 || shnum == 0 || shstrndx >= shnum {
         return Err(RuntimeError::new(format!(
-            "{context}: некорректная таблица секций"
+            "{context}: invalid section table"
         )));
     }
     let table_size = shnum
         .checked_mul(shentsize)
-        .ok_or_else(|| RuntimeError::new(format!("{context}: размер таблицы секций")))?;
+        .ok_or_else(|| RuntimeError::new(format!("{context}: section table size overflow")))?;
     shoff
         .checked_add(table_size)
         .filter(|end| *end <= data.len())
-        .ok_or_else(|| RuntimeError::new(format!("{context}: таблица секций вне файла")))?;
+        .ok_or_else(|| RuntimeError::new(format!("{context}: section table outside the file")))?;
     let shstr = shoff
         .checked_add(
             shstrndx
@@ -4005,7 +4012,7 @@ fn elf_section_info(
     let shstr_end = shstr_offset
         .checked_add(shstr_size)
         .filter(|end| *end <= data.len())
-        .ok_or_else(|| RuntimeError::new(format!("{context}: shstrtab вне файла")))?;
+        .ok_or_else(|| RuntimeError::new(format!("{context}: shstrtab outside the file")))?;
     for index in 0..shnum {
         let header = shoff + index * shentsize;
         let name_offset = read_u32_raw(data, header)? as usize;
@@ -4027,23 +4034,23 @@ fn elf_section_info(
                 .checked_add(size)
                 .filter(|end| *end <= data.len())
                 .ok_or_else(|| {
-                    RuntimeError::new(format!("{context}: секция `{name}` вне файла"))
+                    RuntimeError::new(format!("{context}: section `{name}` outside the file"))
                 })?;
             return Ok((offset, size, addr));
         }
     }
     Err(RuntimeError::new(format!(
-        "{context}: секция `{name}` не найдена"
+        "{context}: section `{name}` not found"
     )))
 }
 
 fn read_u16_raw(data: &[u8], offset: usize) -> Result<u16, RuntimeError> {
     let end = offset
         .checked_add(2)
-        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?;
+        .ok_or_else(|| RuntimeError::new("ELF: read out of bounds"))?;
     let bytes: [u8; 2] = data
         .get(offset..end)
-        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?
+        .ok_or_else(|| RuntimeError::new("ELF: read out of bounds"))?
         .try_into()
         .expect("slice length");
     Ok(u16::from_le_bytes(bytes))
@@ -4052,10 +4059,10 @@ fn read_u16_raw(data: &[u8], offset: usize) -> Result<u16, RuntimeError> {
 fn read_u32_raw(data: &[u8], offset: usize) -> Result<u32, RuntimeError> {
     let end = offset
         .checked_add(4)
-        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?;
+        .ok_or_else(|| RuntimeError::new("ELF: read out of bounds"))?;
     let bytes: [u8; 4] = data
         .get(offset..end)
-        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?
+        .ok_or_else(|| RuntimeError::new("ELF: read out of bounds"))?
         .try_into()
         .expect("slice length");
     Ok(u32::from_le_bytes(bytes))
@@ -4064,10 +4071,10 @@ fn read_u32_raw(data: &[u8], offset: usize) -> Result<u32, RuntimeError> {
 fn read_u64_raw(data: &[u8], offset: usize) -> Result<u64, RuntimeError> {
     let end = offset
         .checked_add(8)
-        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?;
+        .ok_or_else(|| RuntimeError::new("ELF: read out of bounds"))?;
     let bytes: [u8; 8] = data
         .get(offset..end)
-        .ok_or_else(|| RuntimeError::new("ELF: чтение за границей"))?
+        .ok_or_else(|| RuntimeError::new("ELF: read out of bounds"))?
         .try_into()
         .expect("slice length");
     Ok(u64::from_le_bytes(bytes))
@@ -4076,8 +4083,8 @@ fn read_u64_raw(data: &[u8], offset: usize) -> Result<u64, RuntimeError> {
 fn flow_value(flow: Flow) -> Result<Value, RuntimeError> {
     match flow {
         Flow::Value(value) | Flow::Return(value) => Ok(value),
-        Flow::Break => Err(RuntimeError::new("`break` вне цикла")),
-        Flow::Continue => Err(RuntimeError::new("`continue` вне цикла")),
+        Flow::Break => Err(RuntimeError::new("`break` outside a loop")),
+        Flow::Continue => Err(RuntimeError::new("`continue` outside a loop")),
     }
 }
 
@@ -4277,28 +4284,28 @@ fn read_path(value: &Value, path: &[RefPath]) -> Result<Value, String> {
             RefPath::Field(field) => match &current {
                 Value::Record(fields) => {
                     let Some((_, next)) = fields.iter().find(|(name, _)| name == field) else {
-                        return Err(format!("в записи нет поля `{field}`"));
+                        return Err(format!("record has no field `{field}`"));
                     };
                     current = next.clone();
                 }
-                other => return Err(format!("нельзя взять поле `{field}` у {other}")),
+                other => return Err(format!("cannot take field `{field}` from {other}")),
             },
             RefPath::Index(index) => match &current {
                 Value::List(items) | Value::Tuple(items) => {
                     let Some(next) = items.get(*index) else {
-                        return Err("индекс за границей".into());
+                        return Err("index out of bounds".into());
                     };
                     current = next.clone();
                 }
                 Value::Str(text) => {
                     if *index >= text.len() || !text.is_char_boundary(*index) {
-                        return Err("индекс строки вне границы UTF-8".into());
+                        return Err("string index outside a UTF-8 boundary".into());
                     }
-                    let ch = text[*index..].chars().next().ok_or("пустая строка")?;
+                    let ch = text[*index..].chars().next().ok_or("empty string")?;
                     current = Value::Char(ch);
                 }
                 other => {
-                    return Err(format!("нельзя взять индекс `{index}` у {other}"));
+                    return Err(format!("cannot take index `{index}` from {other}"));
                 }
             },
         }
@@ -4315,20 +4322,20 @@ fn write_path(value: &mut Value, path: &[RefPath], new_value: Value) -> Result<(
         RefPath::Field(field) => match value {
             Value::Record(fields) => {
                 let Some((_, next)) = fields.iter_mut().find(|(name, _)| name == field) else {
-                    return Err(format!("в записи нет поля `{field}`"));
+                    return Err(format!("record has no field `{field}`"));
                 };
                 write_path(next, &path[1..], new_value)
             }
-            other => Err(format!("нельзя записать поле `{field}` в {other}")),
+            other => Err(format!("cannot write field `{field}` to {other}")),
         },
         RefPath::Index(index) => match value {
             Value::List(items) | Value::Tuple(items) => {
                 let Some(next) = items.get_mut(*index) else {
-                    return Err("индекс за границей".into());
+                    return Err("index out of bounds".into());
                 };
                 write_path(next, &path[1..], new_value)
             }
-            other => Err(format!("нельзя записать индекс `{index}` в {other}")),
+            other => Err(format!("cannot write index `{index}` to {other}")),
         },
     }
 }
@@ -4438,7 +4445,7 @@ fn expect_arity(name: &str, args: &[Value], expected: usize) -> Result<(), Runti
         Ok(())
     } else {
         Err(RuntimeError::new(format!(
-            "`{name}` ожидает {expected} аргументов, получено {}",
+            "`{name}` expects {expected} arguments, got {}",
             args.len()
         )))
     }
@@ -4448,7 +4455,7 @@ fn as_list(value: Value, name: &str) -> Result<Vec<Value>, RuntimeError> {
     match value {
         Value::List(items) => Ok(items),
         other => Err(RuntimeError::new(format!(
-            "`{name}` ожидает список, получено {other}"
+            "`{name}` expects a list, got {other}"
         ))),
     }
 }
@@ -4463,7 +4470,7 @@ fn numeric_binop(
     match (left, right) {
         (Value::Int(a), Value::Int(b)) => int_op(a, b)
             .map(Value::Int)
-            .ok_or_else(|| RuntimeError::new(format!("переполнение при `{}`", op.as_str()))),
+            .ok_or_else(|| RuntimeError::new(format!("overflow in `{}`", op.as_str()))),
         (Value::Float(a), Value::Float(b)) => Ok(Value::Float(float_op(a, b))),
         (Value::Int(a), Value::Float(b)) => Ok(Value::Float(float_op(a as f64, b))),
         (Value::Float(a), Value::Int(b)) => Ok(Value::Float(float_op(a, b as f64))),
@@ -4473,7 +4480,7 @@ fn numeric_binop(
 
 fn binary_type_error(op: BinOp, left: &Value, right: &Value) -> RuntimeError {
     RuntimeError::new(format!(
-        "оператор `{}` не применим к {} и {}",
+        "operator `{}` is not applicable to {} and {}",
         op.as_str(),
         left,
         right
@@ -4619,10 +4626,10 @@ fn format_with_spec(value: &Value, spec: &str) -> String {
 
 fn expr_kind(expr: &Expr) -> &'static str {
     match expr {
-        Expr::Ident(_) => "имя",
-        Expr::Field { .. } => "поле",
-        Expr::Index { .. } => "индекс",
-        _ => "выражение",
+        Expr::Ident(_) => "name",
+        Expr::Field { .. } => "field",
+        Expr::Index { .. } => "index",
+        _ => "expression",
     }
 }
 
@@ -4643,8 +4650,8 @@ mod tests {
 
     #[test]
     fn runs_hello() {
-        let output = run_src("fn main() {\n  println(\"hello, pl\")\n}").unwrap();
-        assert_eq!(output, "hello, pl\n");
+        let output = run_src("fn main() {\n  println(\"hello, skein\")\n}").unwrap();
+        assert_eq!(output, "hello, skein\n");
     }
 
     #[test]
@@ -4858,7 +4865,7 @@ mod tests {
             )
             .unwrap_err();
         assert!(started.elapsed() < Duration::from_millis(500));
-        assert!(error.message.contains("отменена"), "{error:?}");
+        assert!(error.message.contains("cancelled"), "{error:?}");
         setter.join().expect("setter");
     }
 
@@ -4895,7 +4902,7 @@ mod tests {
             "cancel took {:?}",
             started.elapsed()
         );
-        // Разблокировать поток blocking pool: открыть FIFO на запись и закрыть.
+        // Unblock the blocking pool thread: open the FIFO for writing and close it.
         let _ = std::fs::OpenOptions::new().write(true).open(&path);
         std::thread::sleep(Duration::from_millis(20));
         let _ = std::fs::remove_file(&path);
@@ -5037,15 +5044,15 @@ mod tests {
   let offset = elf_section_offset(&data, ".text")
   let size = elf_section_size(&data, ".text")
   assert(size > 2)
-  let patched = bytes_patch(&data, offset, b"PL")
+  let patched = bytes_patch(&data, offset, b"SK")
   write_file_bytes("{output_path}", patched)
   let check = read_file_bytes("{output_path}")
-  assert(eq(bytes_slice(&check, offset, offset + 2), b"PL"))
+  assert(eq(bytes_slice(&check, offset, offset + 2), b"SK"))
   println(bytes_get(&check, offset))
 }}"#
         );
         let output = run_src(&source).unwrap();
-        assert_eq!(output, "80\n");
+        assert_eq!(output, "83\n");
         let _ = std::fs::remove_file(output_path);
     }
 
@@ -5309,7 +5316,7 @@ table q/1
 fn main() { solve p(?x) | each (sol -> println(sol.x)) }"#,
         )
         .unwrap_err();
-        assert!(error.message.contains("не стратифицирована"), "{error:?}");
+        assert!(error.message.contains("not stratified"), "{error:?}");
     }
 
     #[test]

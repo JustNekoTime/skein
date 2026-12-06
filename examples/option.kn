@@ -1,4 +1,4 @@
-# Option, for и ранний возврат из функции.
+# Option, for and early return from a function.
 type Option[T] = None | Some(T)
 
 fn find(xs: [Int], target: Int) -> Option[Int] {

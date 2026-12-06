@@ -1,4 +1,4 @@
-# M6a: spawn/await, async fn и таймер.
+# M6a: spawn/await, async fn and a timer.
 fn square(x: Int) -> Int { x * x }
 
 async fn twice(x: Int) -> Int {

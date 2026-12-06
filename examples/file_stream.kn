@@ -1,4 +1,4 @@
-# Streaming-чтение: read_line, seek, read_bytes.
+# Streaming reads: read_line, seek, read_bytes.
 fn main() {
   let file = create("/tmp/pl_m3f_stream.txt")
   write(&mut file, "one\ntwo\nthree")

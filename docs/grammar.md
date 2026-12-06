@@ -1,32 +1,33 @@
-# PL grammar
+# Skein grammar
 
-Эта грамматика описывает текущий парсер (`crates/pl-parser`). Она
-расширяет эскиз из `docs/design.md` §4.9 и является ориентиром, а не
-формальной спецификацией: при расхождении источником истины остаются
-парсер и golden-тесты.
+This grammar describes the current parser (`crates/pl-parser`). It expands
+the sketch in `docs/design.md` §4.9 and is a guide, not a formal
+specification: when they disagree, the parser and the golden tests are the
+source of truth.
 
 - Golden AST: `crates/pl-parser/tests/golden/grammar.kn`,
   `crates/pl-parser/tests/golden/grammar.ast`.
-- Golden-тест также разбирает все `examples/*.kn`.
+- The golden test also parses every `examples/*.kn`.
 
-## Лексика
+## Lexical structure
 
-- Комментарии: `# ...` до конца строки.
-- Идентификаторы: ASCII/Unicode буквы, цифры, `_`; не начинаются с цифры.
-- Int: десятичный, с `_`; Float: `1.5`, `1e3`; Bool: `true`/`false`.
-- Str: `"..."` с escape-последовательностями и интерполяцией `{name}`,
-  `{name:spec}`; `{{`/`}}` — литеральные скобки.
+- Comments: `# ...` to the end of the line.
+- Identifiers: ASCII/Unicode letters, digits, `_`; they cannot start with a
+  digit.
+- Int: decimal, with `_` separators; Float: `1.5`, `1e3`; Bool:
+  `true`/`false`.
+- Str: `"..."` with escape sequences and `{name}` / `{name:spec}`
+  interpolation; `{{`/`}}` are literal braces.
 - Char: `'a'`, `'\n'`, `'\u{1F600}'`.
-- Bytes: `b"..."` с escape-последовательностями.
-- Attributes: `@send`, `@sync` (лексер поддерживает; семантика — в
-  type checker).
-- Ключевые слова: `fn`, `async`, `spawn`, `await`, `let`, `mut`,
-  `if`, `else`, `while`, `for`, `in`, `match`, `return`, `break`,
-  `continue`, `type`, `linear`, `trait`, `impl`, `mod`, `use`, `pub`,
-  `rel`, `fact`, `table`, `solve`, `query`, `not`, `is`, `and`, `or`,
-  `cut`, `true`, `false`.
+- Bytes: `b"..."` with escape sequences.
+- Attributes: `@send`, `@sync` (the lexer supports them; semantics are
+  handled by the type checker).
+- Keywords: `fn`, `async`, `spawn`, `await`, `let`, `mut`, `if`, `else`,
+  `while`, `for`, `in`, `match`, `return`, `break`, `continue`, `type`,
+  `linear`, `trait`, `impl`, `mod`, `use`, `pub`, `rel`, `fact`, `table`,
+  `solve`, `query`, `not`, `is`, `and`, `or`, `cut`, `true`, `false`.
 
-## Программа
+## Program
 
 ```ebnf
 program     = item*
@@ -52,7 +53,7 @@ trait_method= "fn" ident "(" params? ")" ("->" type)?
 impl_decl   = "impl" ident "[" type_args "]" "{" fn_decl* "}"
 ```
 
-`type_decl` принимает сумму вариантов, запись или алиас:
+`type_decl` accepts a sum of variants, a record, or an alias:
 
 ```ebnf
 type        = ident ("[" type_args "]")?
@@ -66,9 +67,9 @@ lifetime    = "'" ident
 type_args   = type ("," type)*
 ```
 
-## Операторы
+## Operators
 
-Приоритет от низкого к высокому:
+Precedence from low to high:
 
 ```text
 |            pipeline
@@ -86,10 +87,10 @@ unary: - not await * & &mut spawn
 postfix: ? .field (args) [index]
 ```
 
-Пайплайн `xs | map f | where p` — левоассоциативная цепочка ступеней.
-Секции `\name`, `\expr`, `expr \` и `\expr` используются в пайплайнах.
+The pipeline `xs | map f | where p` is a left-associative chain of stages.
+Sections `\name`, `\expr`, `expr \`, and `\expr` are used in pipelines.
 
-## Выражения
+## Expressions
 
 ```ebnf
 expr        = pipeline
@@ -114,12 +115,12 @@ match_arms  = match_arm (","? match_arm)*
 match_arm   = pattern ("if" expr)? "=>" expr
 ```
 
-Литералы: Int, Float, Bool, Str, Char, Bytes, `()`.
-`expr?` — оператор распространения `Option`/`Result`.
-`await expr` допускается только для `Task[T]`.
-`spawn { ... }` создаёт задачу; `async fn` возвращает `Task[T]`.
+Literals: Int, Float, Bool, Str, Char, Bytes, `()`.
+`expr?` is the `Option`/`Result` propagation operator.
+`await expr` is allowed only for `Task[T]`.
+`spawn { ... }` creates a task; `async fn` returns `Task[T]`.
 
-## Паттерны
+## Patterns
 
 ```ebnf
 pattern     = "_" | ident | literal
@@ -131,10 +132,10 @@ list_pattern = (pattern ("," pattern)*)? ("," ".." pattern?)?
 record_pattern = (ident (":" pattern)? ("," ident (":" pattern)?)*)?
 ```
 
-`..rest` в списках связывает остаток; `%{ name }` — сокращённая запись
-поля. Литеральные паттерны: Int/Float/Bool/Str/Char.
+`..rest` in lists binds the remainder; `%{ name }` is shorthand for a field.
+Literal patterns: Int/Float/Bool/Str/Char.
 
-## Операторы и инструкции
+## Statements
 
 ```ebnf
 stmt        = let_stmt | assign_stmt | expr_stmt
@@ -152,11 +153,11 @@ break_stmt  = "break"
 continue_stmt = "continue"
 ```
 
-`let mut` разрешает `:=`; неизменяемая переменная с `:=` — ошибка типа.
-`for` итерирует `[T]`, `Str` (по Char) и `range`/`[T]`-совместимые
-значения.
+`let mut` enables `:=`; assigning to an immutable variable is a type error.
+`for` iterates over `[T]`, `Str` (by Char), and `range`/`[T]`-compatible
+values.
 
-## Логика
+## Logic
 
 ```ebnf
 rel_decl    = "rel" ident "(" rel_params? ")" ("{" clause* "}")?
@@ -174,17 +175,16 @@ term        = literal | ident | "?" ident | "[" terms? "]"
             | "%{" (ident ":" term)* "}"
 ```
 
-`rel` без тела объявляет отношение; `rel ... { ... }` добавляет клаузы.
-`fact` — клауза с пустым телом. `table rel/arity` включает
-таблицацию; `solve goal` и `query goal` — синонимы. `?var` в запросе
-попадает в типизированное решение; несвязанные query-переменные
-отфильтровываются.
+`rel` without a body declares a relation; `rel ... { ... }` adds clauses.
+`fact` is a clause with an empty body. `table rel/arity` enables tabling;
+`solve goal` and `query goal` are synonyms. `?var` in a query becomes a
+field of the typed solution; unbound query variables are filtered out.
 
-## Ограничения
+## Limitations
 
-- Грамматика не фиксирует все диагностики и контекстные ограничения
-  (линейность, заимствования, `Send`/`Sync`, видимость модулей).
-- Function-типы в параметрах и замыкания с захватом ссылок имеют
-  ограниченную поддержку в native backend.
-- Attributes `@send`/`@sync` лексируются, но их проверка реализована
-  не для всех форм объявлений.
+- The grammar does not capture every diagnostic and contextual restriction
+  (linearity, borrowing, `Send`/`Sync`, module visibility).
+- Function types in parameters and closures that capture references have
+  limited support in the native backend.
+- `@send`/`@sync` are lexed, but their checking is not implemented for
+  every declaration form.

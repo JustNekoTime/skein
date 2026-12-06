@@ -1,4 +1,4 @@
-# Нативный M4a: функции, рекурсия, if/while и печать Int.
+# Native M4a: functions, recursion, if/while and Int printing.
 fn factorial(n: Int) -> Int {
   if n <= 1 { 1 } else { n * factorial(n - 1) }
 }

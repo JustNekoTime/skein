@@ -11,23 +11,23 @@ fn main() -> ExitCode {
     match args.get(1).map(String::as_str) {
         Some("lex") => match args.get(2) {
             Some(path) => run_lex(path),
-            None => usage("lex требует путь к файлу"),
+            None => usage("lex requires a file path"),
         },
         Some("parse") => match args.get(2) {
             Some(path) => run_parse(path),
-            None => usage("parse требует путь к файлу"),
+            None => usage("parse requires a file path"),
         },
         Some("check") => match args.get(2) {
             Some(path) => run_check(path, &args[3..]),
-            None => usage("check требует путь к файлу"),
+            None => usage("check requires a file path"),
         },
         Some("run") => match args.get(2) {
             Some(path) => run_run(path, &args[3..]),
-            None => usage("run требует путь к файлу"),
+            None => usage("run requires a file path"),
         },
         Some("build") => match args.get(2) {
             Some(path) => run_build(path, &args[3..]),
-            None => usage("build требует путь к файлу"),
+            None => usage("build requires a file path"),
         },
         Some("--version") | Some("-V") | Some("version") => {
             let profile = if cfg!(debug_assertions) {
@@ -47,7 +47,7 @@ fn main() -> ExitCode {
             print_usage();
             ExitCode::SUCCESS
         }
-        Some(other) => usage(&format!("неизвестная команда `{other}`")),
+        Some(other) => usage(&format!("unknown command `{other}`")),
     }
 }
 
@@ -55,7 +55,7 @@ fn run_lex(path: &str) -> ExitCode {
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
         Err(error) => {
-            eprintln!("error: не удалось прочитать `{path}`: {error}");
+            eprintln!("error: failed to read `{path}`: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -81,7 +81,7 @@ fn run_parse(path: &str) -> ExitCode {
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
         Err(error) => {
-            eprintln!("error: не удалось прочитать `{path}`: {error}");
+            eprintln!("error: failed to read `{path}`: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -105,7 +105,7 @@ fn run_check(path: &str, args: &[String]) -> ExitCode {
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
         Err(error) => {
-            eprintln!("error: не удалось прочитать `{path}`: {error}");
+            eprintln!("error: failed to read `{path}`: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -134,7 +134,7 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
         Err(error) => {
-            eprintln!("error: не удалось прочитать `{path}`: {error}");
+            eprintln!("error: failed to read `{path}`: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -161,13 +161,13 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
             }
             "--threads" => {
                 let Some(value) = args.get(index + 1) else {
-                    eprintln!("error: после --threads нужно число");
+                    eprintln!("error: --threads requires a number");
                     return ExitCode::FAILURE;
                 };
                 threads = match value.parse::<usize>() {
                     Ok(threads) if threads > 0 => threads,
                     _ => {
-                        eprintln!("error: --threads ожидает положительное число");
+                        eprintln!("error: --threads expects a positive number");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -220,7 +220,7 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
         Err(error) => {
-            eprintln!("error: не удалось прочитать `{path}`: {error}");
+            eprintln!("error: failed to read `{path}`: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -238,7 +238,7 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
     let module = match pl_ir::lower(&program) {
         Ok(module) => module,
         Err(error) => {
-            print_diagnostic(path, &src, "PL0300", &error.message, error.span);
+            print_diagnostic(path, &src, "SKN0300", &error.message, error.span);
             return ExitCode::FAILURE;
         }
     };
@@ -280,21 +280,21 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
     ) {
         Ok(elf) => elf,
         Err(error) => {
-            eprintln!("error[PL0301]: нативная кодогенерация: {error}");
+            eprintln!("error[SKN0301]: native code generation: {error}");
             return ExitCode::FAILURE;
         }
     };
 
     let output = build.output;
     if let Err(error) = fs::write(&output, elf) {
-        eprintln!("error: не удалось записать `{output}`: {error}");
+        eprintln!("error: failed to write `{output}`: {error}");
         return ExitCode::FAILURE;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if let Err(error) = fs::set_permissions(&output, fs::Permissions::from_mode(0o755)) {
-            eprintln!("error: не удалось сделать `{output}` исполняемым: {error}");
+            eprintln!("error: failed to make `{output}` executable: {error}");
             return ExitCode::FAILURE;
         }
     }
@@ -322,7 +322,7 @@ fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
         match args[index].as_str() {
             "-o" | "--output" => {
                 let Some(value) = args.get(index + 1) else {
-                    return Err("после -o нужен путь".into());
+                    return Err("a path is required after -o".into());
                 };
                 output = Some(value.clone());
                 index += 2;
@@ -333,18 +333,18 @@ fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
             }
             "--target" => {
                 let Some(value) = args.get(index + 1) else {
-                    return Err("после --target нужен triple".into());
+                    return Err("a target triple is required after --target".into());
                 };
                 target = match value.as_str() {
                     "x86_64" | "x86_64-unknown-linux-gnu" => pl_codegen::Target::X86_64,
                     "aarch64" | "arm64" | "aarch64-unknown-linux-gnu" => {
                         pl_codegen::Target::Aarch64
                     }
-                    other => return Err(format!("неизвестный target `{other}`")),
+                    other => return Err(format!("unknown target `{other}`")),
                 };
                 index += 2;
             }
-            other => return Err(format!("неизвестный аргумент build: `{other}`")),
+            other => return Err(format!("unknown build argument: `{other}`")),
         }
     }
     Ok(BuildArgs {
@@ -363,17 +363,17 @@ fn usage(message: &str) -> ExitCode {
 
 fn print_usage() {
     eprintln!(
-        "Skein {} — язык и компилятор (skn)",
+        "Skein {} — language and compiler (skn)",
         env!("CARGO_PKG_VERSION")
     );
     eprintln!();
     eprintln!("usage:");
-    eprintln!("  skn lex <file.kn>                 показать токены");
-    eprintln!("  skn parse <file.kn>               показать AST");
-    eprintln!("  skn check <file.kn> [--effects]   проверить типы и стек-эффекты");
-    eprintln!("  skn run <file.kn> [--check] [--threads N] [args...]  выполнить в интерпретаторе");
+    eprintln!("  skn lex <file.kn>                 show tokens");
+    eprintln!("  skn parse <file.kn>               show the AST");
+    eprintln!("  skn check <file.kn> [--effects]   check types and stack effects");
+    eprintln!("  skn run <file.kn> [--check] [--threads N] [args...]  run in the interpreter");
     eprintln!("  skn build <file.kn> [-o path] [--release] [--target x86_64|aarch64]");
-    eprintln!("  skn --version                     показать версию");
+    eprintln!("  skn --version                     show the version");
 }
 
 struct LineInfo<'a> {
@@ -467,7 +467,7 @@ fn print_diagnostic(path: &str, src: &str, code: &str, message: &str, span: Span
 }
 
 fn print_runtime_error(path: &str, src: &str, message: &str, trace: &[pl_interp::TraceFrame]) {
-    eprintln!("runtime error[PL0200]: {message}");
+    eprintln!("runtime error[SKN0200]: {message}");
     if trace.is_empty() {
         return;
     }

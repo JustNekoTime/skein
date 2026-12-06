@@ -1,4 +1,4 @@
-# Пайплайн: нечётные числа, удвоенные, сумма.
+# Pipeline: odd numbers, doubled, summed.
 fn total(xs: [Int]) -> Int {
   xs
     | where \odd

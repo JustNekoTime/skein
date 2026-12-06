@@ -1,4 +1,4 @@
-# M6a: параллельные CPU-задачи.
+# M6a: parallel CPU tasks.
 fn burn(n: Int) -> Int {
   let i = 0
   let sum = 0

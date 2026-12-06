@@ -1,4 +1,4 @@
-# Динамический индекс в borrow splitting и ссылка на символ строки.
+# Dynamic indexing in borrow splitting and a reference to a string character.
 fn main() {
   let mut users = [%{name: "Ada"}, %{name: "Bob"}]
   let i = 1

@@ -1,4 +1,4 @@
-# Generic-функции и встроенные trait-границы.
+# Generic functions and built-in trait bounds.
 fn identity[T](x: T) -> T {
   x
 }

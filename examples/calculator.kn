@@ -1,5 +1,5 @@
-# M7: калькулятор-парсер выражений с +, -, *, / и скобками.
-# Запуск: skn run examples/calculator.kn "2 + 3 * (4 - 1)"
+# M7: expression parser/calculator with +, -, *, / and parentheses.
+# Run: skn run examples/calculator.kn "2 + 3 * (4 - 1)"
 type Token = Num(Int) | Plus | Minus | Star | Slash | LParen | RParen
 
 type Expr = Lit(Int) | Neg(Expr) | Add(Expr, Expr) | Sub(Expr, Expr) | Mul(Expr, Expr) | Div(Expr, Expr)

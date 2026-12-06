@@ -35,7 +35,7 @@ if command -v strip >/dev/null 2>&1; then
     strip "$STAGE/bin/skn" 2>/dev/null || true
 fi
 
-install -m 644 README.md changelog.md LICENSE-MIT LICENSE-APACHE "$STAGE/"
+install -m 644 README.md changelog.md CONTRIBUTING.md LICENSE-MIT LICENSE-APACHE "$STAGE/"
 install -m 644 docs/*.md "$STAGE/share/doc/skein/"
 install -m 644 docs/skn.1 "$STAGE/share/man/man1/skn.1"
 ln -sf skn.1 "$STAGE/share/man/man1/skein.1"
@@ -50,7 +50,7 @@ fi
 
 (
     cd "$STAGE"
-    find . -type f -print | LC_ALL=C sort | while IFS= read -r file; do
+    find . -type f ! -name SHA256SUMS -print | LC_ALL=C sort | while IFS= read -r file; do
         sha256sum "$file"
     done > SHA256SUMS
 )

@@ -1,4 +1,4 @@
-# Result и оператор `?`.
+# Result and the `?` operator.
 type Result[T, E] = Ok(T) | Err(E)
 
 fn parse(n: Int) -> Result[Int, Str] {

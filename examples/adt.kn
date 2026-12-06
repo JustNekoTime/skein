@@ -1,4 +1,4 @@
-# ADT-конструкторы и pattern matching.
+# ADT constructors and pattern matching.
 type Shape = Circle(Int) | Rect(Int, Int)
 
 fn area(shape: Shape) -> Int {

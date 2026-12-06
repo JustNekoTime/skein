@@ -1,4 +1,4 @@
-# Запись в текущую позицию, append и truncate.
+# Writing at the current position, append and truncate.
 fn main() {
   let file = create("/tmp/pl_m3_write_modes.txt")
   write(&mut file, "abc")

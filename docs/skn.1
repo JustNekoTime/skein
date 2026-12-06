@@ -8,8 +8,13 @@ skn \- Skein language compiler and interpreter
 .RI [ file ]
 .SH DESCRIPTION
 .B skn
-is the command-line entry point for Skein (formerly PL), an experimental statically typed
+is the command-line entry point for Skein, an experimental statically typed
 language with a tree-walking interpreter and a native x86-64/ARM64 backend.
+The aliases
+.B skein
+and
+.B pl
+are installed as well.
 .SH COMMANDS
 .TP
 .B lex \fIfile\fR
@@ -38,7 +43,7 @@ Optional GPG key id used by \fBscripts/package.sh\fR to sign release tarballs.
 .I $PREFIX/bin/skn
 Installed binary.
 .TP
-.I $PREFIX/share/doc/pl/
+.I $PREFIX/share/doc/skein/
 Installed documentation.
 .TP
 .I $PREFIX/share/man/man1/skn.1

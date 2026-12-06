@@ -1,4 +1,4 @@
-# Linear File API: открыть, прочитать, закрыть.
+# Linear File API: open, read, close.
 fn main() {
   let file = open("examples/hello.kn")
   let data = read(&file)
