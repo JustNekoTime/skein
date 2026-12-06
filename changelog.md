@@ -40,7 +40,8 @@
   Работает в интерпретаторе и native x86-64/ARM64; добавлен тест
   `runs_native_hexdump_example`. `scripts/verify.sh` теперь собирает
   release-бинарь и smoke-тестирует его на `base64.pl`/`hexdump.pl`
-  (x86-64 и ARM64). Дало: 312 тестов, clippy/fmt чисто, все примеры
+  (x86-64 и ARM64). `pl --version` печатает короткий git-коммит и
+  профиль (`debug`/`release`), чтобы устаревший бинарь был заметен. Дало: 312 тестов, clippy/fmt чисто, все примеры
   native x86-64/ARM64.
 - **2026-12-06 18:13–18:36 — base64-пример, `clone` и borrow-семантика builtins.**
   Добавлен `examples/base64.pl` (encoder/decoder с round-trip на interp и

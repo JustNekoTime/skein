@@ -25,6 +25,7 @@ done
 
 # Release binary smoke: the same code path users install/package.
 cargo build --release --locked -p pl-cli
+./target/release/pl --version
 ./target/release/pl check examples/base64.pl >/dev/null
 ./target/release/pl run examples/base64.pl "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
 ./target/release/pl run examples/hexdump.pl >/dev/null

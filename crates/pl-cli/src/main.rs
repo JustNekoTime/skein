@@ -30,7 +30,17 @@ fn main() -> ExitCode {
             None => usage("build требует путь к файлу"),
         },
         Some("--version") | Some("-V") | Some("version") => {
-            println!("pl {}", env!("CARGO_PKG_VERSION"));
+            let profile = if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            };
+            println!(
+                "pl {} ({}, {})",
+                env!("CARGO_PKG_VERSION"),
+                option_env!("PL_GIT_COMMIT").unwrap_or("unknown"),
+                profile
+            );
             ExitCode::SUCCESS
         }
         Some("help") | Some("--help") | Some("-h") | None => {
