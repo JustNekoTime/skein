@@ -5,6 +5,16 @@
 
 ## 2026-12-06
 
+### 14:42–14:51 — SLG answer restraint и suspension/resumption
+- `add_rows` немедленно удаляет строки, покрытые новой более общей
+  answer-строкой (incremental restraint).
+- Unit-тесты: restraint, вложенная list-subsumption; interp-тест
+  трёхзвенного цикла `a -> b -> c -> a` с base-фактами.
+- Таблицация: SCC-level suspension/resumption (частичные таблицы +
+  delta-возобновление); полный top-down per-call SLG не заявляется.
+- Дало: 291 тест, clippy/fmt чисто, примеры native x86-64/ARM64.
+- Следующее: diagnostics (multi-error и коды ошибок).
+
 ### 14:07–14:42 — allocator magazine/coalescing и общий epoll reactor
 - Process heap: per-task magazine (16 bins × 4) для блоков ≤256 B;
   address-ordered free-list с two-sided coalescing, top-rewind и

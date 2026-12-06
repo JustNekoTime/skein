@@ -526,13 +526,17 @@ impl<'a> Solver<'a> {
                 .collect();
             let row = canonicalize_terms(&row);
             let table = self.tables.get_mut(name).expect("table");
-            if !table
+            if table
                 .iter()
                 .any(|existing| existing == &row || row_subsumes(existing, &row))
             {
-                table.push(row);
-                changed = true;
+                continue;
             }
+            // Answer restraint: a new general answer immediately prunes
+            // more specific rows already in the table.
+            table.retain(|existing| !row_subsumes(&row, existing));
+            table.push(row);
+            changed = true;
         }
         changed
     }
@@ -1229,6 +1233,15 @@ mod tests {
         assert!(!row_subsumes(&[int(1)], &[var("X")]));
         assert!(row_subsumes(&[var("X"), var("X")], &[int(1), int(1)]));
         assert!(!row_subsumes(&[var("X"), var("X")], &[int(1), int(2)]));
+        let general_list = LogicTerm::List {
+            items: vec![var("X")],
+            span: default_span(),
+        };
+        let specific_list = LogicTerm::List {
+            items: vec![int(1)],
+            span: default_span(),
+        };
+        assert!(row_subsumes(&[general_list], &[specific_list]));
     }
 
     #[test]
@@ -1236,5 +1249,28 @@ mod tests {
         let rows = vec![vec![int(1)], vec![var("X")], vec![int(2)]];
         let compacted = compact_rows(rows);
         assert_eq!(compacted, vec![vec![var("X")]]);
+    }
+
+    #[test]
+    fn add_rows_restrains_specific_answers() {
+        let relations = HashMap::new();
+        let mut solver = Solver::new(&relations);
+        solver.tables.insert("q".into(), Vec::new());
+        let clause = Clause {
+            head: vec![var("X")],
+            body: LogicGoal::True {
+                span: default_span(),
+            },
+        };
+        let mut specific = Subst::default();
+        specific.bindings.insert("X".into(), int(1));
+        assert!(solver.add_rows("q", &clause, &[specific]));
+        let mut general = Subst::default();
+        general.bindings.insert("X".into(), var("Y"));
+        assert!(solver.add_rows("q", &clause, &[general]));
+        let table = &solver.tables["q"];
+        assert_eq!(table.len(), 1);
+        assert!(row_subsumes(&table[0], &[int(1)]));
+        assert!(!row_subsumes(&[int(1)], &table[0]));
     }
 }

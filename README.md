@@ -28,7 +28,7 @@ cargo build --release --locked -p pl-cli
 
 Подробности, версионирование, состав артефактов и release-чеклист:
 [docs/release.md](docs/release.md). Полная проверка: `./scripts/verify.sh`
-(289 тестов, clippy, все примеры native x86-64/ARM64).
+(291 тест, clippy, все примеры native x86-64/ARM64).
 
 M4a добавляет core IR (`pl-ir`), Cranelift-кодогенерацию (`pl-codegen`)
 и собственный минимальный ELF-линкер: `pl build` собирает статический
@@ -312,8 +312,9 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 ## Ограничения M5
 
-- Табилизация — наивный fixpoint по answer tables, не полная SLG с
-  приостановкой подцелей; для `ancestor` и грамматик этого достаточно.
+- Табилизация — fixpoint по answer tables с SCC-level
+  suspension/resumption и answer restraint; полный top-down per-call
+  SLG не заявляется. Для `ancestor` и грамматик этого достаточно.
 - `query goal` работает как алиас `solve goal`.
 - Trailing `?`-переменные типизируются как поля решения; unbound
   query-переменные отфильтровываются.

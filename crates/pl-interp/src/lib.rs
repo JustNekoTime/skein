@@ -5121,6 +5121,28 @@ fn main() { println(len(solve a(?x))) }"#,
     }
 
     #[test]
+    fn runs_logic_suspension_three_cycle() {
+        let output = run_src(
+            r#"rel base(Int)
+fact base(1)
+fact base(2)
+rel a(X: Int) { b(X) or base(X) }
+rel b(X: Int) { c(X) }
+rel c(X: Int) { a(X) }
+table a/1
+table b/1
+table c/1
+fn main() {
+  println(len(solve a(?x)))
+  println(len(solve b(?x)))
+  println(len(solve c(?x)))
+}"#,
+        )
+        .unwrap();
+        assert_eq!(output, "2\n2\n2\n");
+    }
+
+    #[test]
     fn runs_logic_non_ground_answers_query_and_modules() {
         let output = run_src(
             r#"mod lg {

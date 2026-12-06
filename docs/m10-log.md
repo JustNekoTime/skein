@@ -345,3 +345,17 @@ wait и 5 ms busy-poll при отмене.
 
 **Что дало:** 289 тестов, clippy/fmt чисто, все примеры native
 x86-64/ARM64. Следующее — true SLG restraint/suspension.
+
+## 2026-12-06 14:42–14:51 — SLG answer restraint и suspension/resumption
+
+**Что:** `add_rows` немедленно применяет answer restraint — новая более
+общая строка удаляет уже добавленные более специфичные. Добавлены
+unit-тесты restraint/вложенной subsumption и interp-тест трёхзвенного
+цикла `a -> b -> c -> a` с base-фактами. Зафиксировано, что таблизация
+использует SCC-level suspension/resumption: рекурсивные подцели видят
+частичные таблицы и возобновляются delta-итерациями.
+
+**Зачем:** закрыть restraint/suspension-часть SLG-подобной таблизации
+без недокументированных обещаний полного top-down SLG.
+
+**Что дало:** 291 тест, clippy/fmt чисто, примеры native x86-64/ARM64.

@@ -33,6 +33,17 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 14:42–14:51 — SLG answer restraint и suspension/resumption.**
+  `add_rows` теперь немедленно удаляет более специфичные answer-строки,
+  когда приходит более общая (incremental restraint), а не только при
+  финальной компакции. Добавлены unit-тесты на restraint и вложенную
+  subsumption, а также interp-тест на трёхзвенный цикл
+  `a -> b -> c -> a` с base-фактами: все три таблицы получают полный
+  набор ответов. Документировано: таблизация использует SCC-level
+  suspension/resumption (рекурсивные подцели видят частичные таблицы
+  и возобновляются delta-итерациями); полный top-down per-call SLG не
+  заявляется. Дало: 291 тест, clippy/fmt чисто, примеры native
+  x86-64/ARM64.
 - **2026-12-06 14:07–14:42 — allocator magazine/coalescing и общий epoll reactor.**
   Per-task magazine (16 size-class bins × 4 блока) для мелких
   выделений; process heap переведён на address-ordered free-list с

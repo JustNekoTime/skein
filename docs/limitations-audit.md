@@ -61,13 +61,15 @@
   в API stdlib.
 - **M5:** delta-таблицация со стратификацией негации, канонизацией и
   freshening негрунтовых answer-таблиц; suspension/resume и non-ground
-  `not` покрыты тестами. Answer subsumption пропускает новые строки,
-  покрытые более общей, и компактит таблицы после fixpoint.
+  `not` покрыты тестами. Answer subsumption немедленно применяет
+  restraint (новая общая строка удаляет специфичные) и компактит
+  таблицы после fixpoint. Таблицация использует SCC-level
+  suspension/resumption; полный top-down per-call SLG не заявляется.
 - **Диагностика:** один span/ошибка за запуск; multi-error не собирается.
 
 ## M10 — прогресс
 
-M10a–f.45 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.46 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;

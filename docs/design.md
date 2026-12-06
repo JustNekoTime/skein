@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.67 (черновик)
+**Версия:** 0.68 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -627,8 +627,9 @@ Borrow checker v1 завершён. Остались необязательна�
   occurs check, DFS, cut, `not` с ground-check, `is`, индексирование
   клауз по первому аргументу, typed solutions (`Solution`-записи),
   наивная табилизация answer tables + fixpoint (`ancestor`, грамматика).
-- Ограничение: таблизация не полная SLG с suspension; `query` sugar
-  и модульная видимость — полировка.
+- Ограничение: таблизация использует SCC-level suspension/restraint,
+  а не полный top-down per-call SLG; `query` sugar и модульная
+  видимость — полировка.
 
 ### 5.5 Ошибки
 
@@ -1088,7 +1089,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - 180 тестов; примеры `logic_ancestor.pl`, `logic_features.pl`,
   `logic_grammar.pl`.
 - Acceptance: `ancestor`, грамматика парсера и Datalog-разбор выполнены.
-- Полировка: полная SLG suspension, `query` sugar, modules.
+- Полировка: SCC-level SLG suspension/restraint, `query` sugar, modules.
 
 ### M6 — Async + multicore (готово в интерпретаторе)
 
@@ -1154,7 +1155,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.45 — 289.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.46 — 291.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1187,7 +1188,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 289 тестов после M10a–f.45 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd).
+- 291 тест после M10a–f.46 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd, SLG answer restraint/suspension).
 
 ---
 
@@ -1373,7 +1374,7 @@ fn main() {
 - [x] **M4-polish/DWARF:** line info для native (M10c).
 - [x] **M10f.9:** envp/auxv, TLS, сигналы.
 - [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
-- [x] **M5-polish:** негрунтовые answer tables, `query` sugar, modules; answer subsumption/restraint — ограничение.
+- [x] **M5-polish:** негрунтовые answer tables, `query` sugar, modules; answer subsumption/restraint и SCC-level suspension.
 - [x] **M6a:** spawn/await, async fn, пул воркеров, --threads N, sleep.
 - [x] **M6b:** Chan/Mutex/RwLock/Shared между задачами.
 - [x] **M6-polish:** work-stealing, TCP echo-сервер.
@@ -1432,6 +1433,7 @@ fn main() {
 - [x] **M10f.43:** borrowed mutable refs, borrowed list pipelines and logic answer subsumption.
 - [x] **M10f.44:** logic table compaction after fixpoint.
 - [x] **M10f.45:** per-task allocator magazine, sorted coalescing free-lists and shared epoll reactor with eventfd cancellation.
+- [x] **M10f.46:** incremental SLG answer restraint and SCC-level suspension/resumption coverage.
 - [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
 - [x] **Грамматика:** `docs/grammar.md`, golden AST и разбор всех `examples/*.pl`.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
