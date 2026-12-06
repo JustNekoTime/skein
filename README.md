@@ -67,7 +67,10 @@ and stdin bytes. M2e, M3, M4, M5, M6, M7, M8, and M9 are closed.
   cancellation on native builds.
 - **Useful byte-level standard library.** `Bytes`, endian helpers, ELF section
   access, text formatting, filesystem calls, base64, and hexdump examples.
-- **Verified on two architectures.** 313 tests, clean `clippy`, and all
+- **Projects with a native manifest.** `skn init` scaffolds a project,
+  `skein.skn` configures it, and `skn build`, `skn build run`, `skn check`, and
+  `skn clean` work from any subdirectory.
+- **Verified on two architectures.** 330 tests, clean `clippy`, and all
   examples run natively on x86-64 and ARM64 (the ARM64 build is also tested
   on Termux).
 
@@ -86,12 +89,41 @@ cargo build --release --locked -p pl-cli
 
 See [docs/release.md](docs/release.md) for versioning, artifact layout, and
 the release checklist. The full verification gate is `./scripts/verify.sh`
-(313 tests, clippy, and every example built natively for x86-64 and ARM64).
+(330 tests, clippy, and every example built natively for x86-64 and ARM64).
 
 Skein requires Rust 1.85+ and a Linux x86-64 or ARM64 host. On an ARM64 host,
 `skn build` targets ARM64 by default. On x86-64, pass `--target aarch64` to
 cross-compile an ARM64 ELF; the resulting binary can be copied to a phone or
 another ARM64 Linux system and run directly.
+
+## Projects
+
+```sh
+skn init hello
+cd hello
+skn build run
+```
+
+The generated project contains `skein.skn`, `src/main.kn`, and `.gitignore`.
+The manifest is a plain Skein record:
+
+```skein
+%{
+  name: "hello",
+  version: "0.1.0",
+  entry: "src/main.kn",
+  output: "out",
+}
+```
+
+`skn build` writes `out/bin/hello`. `skn build run` builds and executes it,
+`skn build check --effects` type-checks the entry, and `skn clean` removes
+generated files. `skn build --help` lists the steps and options. Project
+discovery walks up to the nearest `skein.skn`, so commands work from any
+subdirectory.
+
+See [docs/projects.md](docs/projects.md) for the manifest schema, discovery
+rules, cross-compilation, and the Zig-inspired design notes.
 
 ## CLI
 
@@ -299,6 +331,7 @@ already working. The remaining work is mostly around general limitations
 
 - Design: [docs/design.md](docs/design.md)
 - Grammar: [docs/grammar.md](docs/grammar.md)
+- Projects: [docs/projects.md](docs/projects.md)
 - Native ELF linker: [docs/linker.md](docs/linker.md)
 - Release and packaging: [docs/release.md](docs/release.md)
 - Limitations audit: [docs/limitations-audit.md](docs/limitations-audit.md)
@@ -439,7 +472,7 @@ cargo test
 - Diagnostics collect several independent errors per `skn check` (by
   declaration/function), print a span/suggestion, and use the stable codes
   `SKN0001`/`SKN0002`/`SKN0100`/`SKN0101`/`SKN0103`/`SKN0105`/`SKN0106`/
-  `SKN0107`/`SKN0200`/`SKN0300`/`SKN0301`; within a function, errors are
+  `SKN0107`/`SKN0200`/`SKN0300`/`SKN0301`/`SKN0400`; within a function, errors are
   collected at statement level.
 - Module visibility is enforced since M10d.
 - Native ELF/text/logic are lowered; async is fork-based and the blocking
@@ -508,10 +541,12 @@ crates/
   pl-types/    # M2-M8: HM, ADTs, traits, records, move/linear/borrow/NLL, stdlib
   pl-interp/   # M1-M8 tree-walking interpreter, async, logic, stdlib, tracing
   pl-ir/       # M4a: core IR and lowering from the AST
+  pl-project/  # `skein.skn` manifest, project discovery, build paths
   pl-codegen/  # Cranelift, x86-64/ARM64 syscalls/backtraces, DWARF, ELF linker
   pl-cli/      # CLI: lex / parse / check / run / build
 docs/
   design.md    # language design and architecture
+  projects.md  # project manifest, build steps, Zig-inspired design notes
   grammar.md   # current grammar
   linker.md    # native ELF linker
   release.md   # 0.1 release checklist
@@ -642,6 +677,8 @@ crates/pl-parser/tests/
 - [x] M10f.20: blocking pool and blocking fs cancellation.
 - [x] M10f.21: SLG-style suspension/resume tests.
 - [x] M10f complete.
+- [x] Project system: `skn init`, `skein.skn`, project build steps, and
+  `docs/projects.md`.
 
 ## License
 

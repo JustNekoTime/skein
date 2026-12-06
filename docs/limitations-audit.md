@@ -67,7 +67,7 @@ in the README/design documents:
   `cut`/`not` remain on the SCC-level bottom-up fallback. Answer subsumption
   applies restraint immediately and compacts tables after the fixpoint.
 - **Diagnostics:** stable codes
-  `SKN0001/SKN0002/SKN0100/SKN0101/SKN0103/SKN0105/SKN0106/SKN0107/SKN0200/SKN0300/SKN0301`;
+  `SKN0001/SKN0002/SKN0100/SKN0101/SKN0103/SKN0105/SKN0106/SKN0107/SKN0200/SKN0300/SKN0301/SKN0400`;
   multiple errors are collected across independent declarations/functions
   and at statement level inside a function. Multiple errors inside a single
   expression still produce only the first diagnostic.
@@ -123,4 +123,4 @@ At the time of this audit: **217 tests**, clean clippy, every example passed
 backtraces plus the new arithmetic checks were verified on both
 architectures.
 
-The current release gate is **313 tests**; see `docs/release.md`.
+The current release gate is **330 tests**; see `docs/release.md`.

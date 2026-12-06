@@ -13,6 +13,14 @@ cargo test
 cargo run -p pl-cli -- run examples/hello.kn
 ```
 
+Try the project workflow:
+
+```sh
+cargo run -p pl-cli -- init demo
+cd demo
+cargo run -p pl-cli -- build run
+```
+
 The full local gate is:
 
 ```sh

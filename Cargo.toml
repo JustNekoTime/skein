@@ -7,6 +7,7 @@ members = [
     "crates/pl-types",
     "crates/pl-interp",
     "crates/pl-ir",
+    "crates/pl-project",
     "crates/pl-codegen",
     "crates/pl-cli",
 ]
@@ -25,6 +26,7 @@ pl-types = { path = "crates/pl-types" }
 pl-interp = { path = "crates/pl-interp" }
 pl-logic = { path = "crates/pl-logic" }
 pl-ir = { path = "crates/pl-ir" }
+pl-project = { path = "crates/pl-project" }
 pl-codegen = { path = "crates/pl-codegen" }
 
 [profile.release]

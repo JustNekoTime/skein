@@ -295,6 +295,7 @@ dependencies = [
  "pl-ir",
  "pl-lexer",
  "pl-parser",
+ "pl-project",
  "pl-types",
 ]
 
@@ -352,6 +353,15 @@ version = "0.1.0"
 dependencies = [
  "pl-ast",
  "pl-lexer",
+]
+
+[[package]]
+name = "pl-project"
+version = "0.1.0"
+dependencies = [
+ "pl-ast",
+ "pl-lexer",
+ "pl-parser",
 ]
 
 [[package]]

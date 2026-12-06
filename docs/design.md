@@ -766,8 +766,9 @@ pl/
     pl-types/    # M2–M3h: HM, ADT, traits, records, move/linear/borrow/NLL
     pl-interp/   # M1: tree-walking interpreter
     pl-ir/       # M4a: core IR and lowering from AST
+    pl-project/  # done: skein.skn manifest, project discovery, build paths
     pl-codegen/  # M4a: Cranelift, syscall stubs, ELF linker
-    pl-cli/      # done: lex / parse / check / run / build
+    pl-cli/      # done: init / lex / parse / check / run / build / clean
     # planned:
     pl-hir/      # desugar, resolution
     pl-linear/   # linearity, borrow check, drop
@@ -852,23 +853,28 @@ source
 
 ## 9. Tools
 
-CLI (name to be finalized):
+CLI:
 
 ```text
-skn new <dir>
-skn build [--release] [--target x86_64|aarch64]
-skn run [--threads N] [args...]
-skn test [--threads N]
-skn fmt
-skn repl
+skn init [name]
+skn build [install|run|check|clean] [--release] [--target x86_64|aarch64] [-- args...]
+skn run [file.kn] [--threads N] [-- args...]
+skn check [file.kn] [--effects]
+skn clean
 ```
 
-- `skein.skn` — project manifest.
+- `skein.skn` — project manifest: a single Skein record literal with
+  `name`, `version`, `entry`, `output`, and `description`.
+- Project discovery walks up to the nearest `skein.skn`; `build` writes
+  `out/bin/<name>`.
+- Build steps are `install` (default), `run`, `check`, and `clean`;
+  `skn build --help` lists them in the project.
 - `--threads N` overrides CPU auto-detection; by default — all available.
 - Formatter — canonical style, no settings in v1.
 - Packages — local path dependencies; registry later.
 - LSP — later.
 - Benchmarks — later.
+- See `docs/projects.md` for the manifest schema and Zig-inspired design notes.
 
 ---
 
@@ -1193,6 +1199,19 @@ next is M10 (DWARF, native async/stdlib, modules, epoll).
 - suspension of non-ground subgoals (delta-fixpoint already exists, f.14);
 - blocking pool.
 - 313 tests after M10a–f.54 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd, SLG answer restraint/suspension, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, multi-error statements, non-capturing native lambdas, release man/GPG, clone/borrow builtins, base64/hexdump examples, stdin bytes, Termux host-default target, Skein/skn naming and .kn sources).
+
+### M11 — Projects (in progress)
+
+- `skein.skn` manifest as a Skein record literal: `name`, `version`,
+  `entry`, `output`, `description`.
+- `skn init [name]` scaffolding; `skn build`, `build run`, `build check`,
+  `build clean`; `skn clean`; project discovery from subdirectories.
+- Native output at `out/bin/<name>`; `--release`, `--target`, and
+  `-o/--output` overrides.
+- `docs/projects.md` documents the schema and the Zig-inspired design.
+- 17 project tests (10 manifest/project, 7 CLI); 330 tests total.
+- Future: `build.kn` custom steps, a build graph with caching, dependencies
+  with hashes, `skn add`, and `skn test`.
 
 ---
 

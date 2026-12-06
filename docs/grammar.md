@@ -180,6 +180,14 @@ term        = literal | ident | "?" ident | "[" terms? "]"
 `solve goal` and `query goal` are synonyms. `?var` in a query becomes a
 field of the typed solution; unbound query variables are filtered out.
 
+## Data files
+
+A `.skn` project manifest is a standalone record literal, for example
+`%{ name: "hello", entry: "src/main.kn" }`. It uses the same expression
+grammar (records, lists, strings, numbers, and comments) but is parsed with
+`pl_parser::parse_expression_source` rather than as a program. See
+`docs/projects.md`.
+
 ## Limitations
 
 - The grammar does not capture every diagnostic and contextual restriction

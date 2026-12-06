@@ -17,3 +17,4 @@ pl-types.workspace = true
 pl-interp.workspace = true
 pl-ir.workspace = true
 pl-codegen.workspace = true
+pl-project.workspace = true

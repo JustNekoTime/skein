@@ -138,8 +138,9 @@ make verify
   tests for `target/release/skn run`/`build` on `base64.kn` (x86-64 and
   ARM64).
 
-Current gate: **313 tests**, clean clippy, and every example passes natively
-on x86-64 and ARM64.
+Current development gate: **330 tests**, clean clippy, and every example
+passes natively on x86-64 and ARM64. The 0.1.0 release shipped with 313 tests;
+the project system was added after it.
 
 ## What is in 0.1.0
 
@@ -173,7 +174,7 @@ on x86-64 and ARM64.
   cancellation.
 - Diagnostics: multiple errors per independent declaration/function and per
   statement inside a function; stable codes
-  `SKN0001/SKN0002/SKN0100/SKN0101/SKN0103/SKN0105/SKN0106/SKN0107/SKN0200/SKN0300/SKN0301`.
+  `SKN0001/SKN0002/SKN0100/SKN0101/SKN0103/SKN0105/SKN0106/SKN0107/SKN0200/SKN0300/SKN0301/SKN0400`.
 - Modules: `mod`/`use`/`pub`, group imports/aliases, and qualified names;
   there are no runtime module objects.
 - `@send`/`@sync` check functions and types; generic types get a conditional

@@ -50,4 +50,20 @@ if [ -n "$QEMU_AARCH64" ]; then
     printf "Hello" | timeout 20 "$QEMU_AARCH64" /tmp/pl-verify-hexdump-arm | grep -q "48 65 6c 6c 6f"
 fi
 
+# Project-system smoke: init, build, run, check, clean.
+PROJECT_ROOT=$(mktemp -d)
+trap 'rm -rf "$PROJECT_ROOT"' EXIT
+(
+    cd "$PROJECT_ROOT"
+    "$ROOT/target/release/skn" init demo >/dev/null
+    cd demo
+    "$ROOT/target/release/skn" build >/dev/null
+    test -x out/bin/demo
+    ./out/bin/demo | grep -q "hello, skein"
+    "$ROOT/target/release/skn" build run | grep -q "hello, skein"
+    "$ROOT/target/release/skn" check >/dev/null
+    "$ROOT/target/release/skn" clean >/dev/null
+    test ! -e out
+)
+
 echo "verify: ok"

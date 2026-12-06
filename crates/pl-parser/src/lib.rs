@@ -47,6 +47,24 @@ pub fn parse_source(src: &str) -> Result<Program, ParseError> {
 
 /// Parse a program, collecting independent declaration errors.
 /// After an error the parser synchronizes on the next item line.
+/// Parse a standalone expression. This is used for data files such as
+/// `skein.skn`, where the whole file is a single record or list literal.
+pub fn parse_expression_source(src: &str) -> Result<Expr, ParseError> {
+    let tokens = pl_lexer::tokenize(src).map_err(|error| ParseError {
+        message: error.message,
+        span: error.span,
+        code: error.code,
+    })?;
+    let mut parser = Parser::new(tokens);
+    parser.skip_newlines();
+    let expr = parser.parse_expr()?;
+    parser.skip_newlines();
+    if !matches!(parser.peek(), TokenKind::Eof) {
+        return Err(parser.error("expected the end of the file after the expression"));
+    }
+    Ok(expr)
+}
+
 pub fn parse_source_all(src: &str) -> (Option<Program>, Vec<ParseError>) {
     let tokens = match pl_lexer::tokenize(src) {
         Ok(tokens) => tokens,

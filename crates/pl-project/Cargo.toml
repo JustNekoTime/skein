@@ -1,0 +1,11 @@
+[package]
+name = "pl-project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pl-ast.workspace = true
+pl-lexer.workspace = true
+pl-parser.workspace = true

@@ -17,20 +17,33 @@ and
 are installed as well.
 .SH COMMANDS
 .TP
+.B init \fR[\fIname\fR]
+Create a new project with \fIskein.skn\fR, \fIsrc/main.kn\fR, and
+\fI.gitignore\fR. \fBnew\fR is an alias.
+.TP
 .B lex \fIfile\fR
 Print lexer tokens with spans.
 .TP
 .B parse \fIfile\fR
 Print the AST and any parser diagnostics.
 .TP
-.B check \fIfile\fR [\fB--effects\fR]
-Type-check the program and optionally print stack effects.
+.B check \fR[\fIfile\fR] [\fB--effects\fR]
+Type-check a source file or the current project entry and optionally print
+stack effects.
 .TP
-.B run \fIfile\fR [\fB--check\fR|\fB--no-check\fR] [\fB--threads\fR N] [args...]
-Run the program in the interpreter.
+.B run \fR[\fIfile\fR] [\fB--check\fR|\fB--no-check\fR] [\fB--threads\fR N] [\fB--\fR args...]
+Run a source file or the current project entry in the interpreter.
 .TP
 .B build \fIfile\fR [\fB-o\fR path] [\fB--release\fR] [\fB--target\fR x86_64|aarch64]
-Compile a native ELF binary.
+Compile a native ELF binary from a source file.
+.TP
+.B build \fR[install|run|check|clean] [options] [\fB--\fR args...]
+Build the current project. The default step is \fBinstall\fR; \fBrun\fR builds
+and executes the binary; \fBcheck\fR type-checks the entry; \fBclean\fR removes
+generated files. Use \fBbuild --help\fR for project options.
+.TP
+.B clean
+Remove the project \fIout/\fR and \fI.skein-cache/\fR directories.
 .TP
 .B --version\fR, \fBversion
 Print the Skein version.
@@ -48,6 +61,10 @@ Installed documentation.
 .TP
 .I $PREFIX/share/man/man1/skn.1
 This manual page.
+.TP
+.I skein.skn
+Skein project manifest. See \fBdocs/projects.md\fR.
 .SH SEE ALSO
 .BR README.md ,
+.BR docs/projects.md ,
 .BR docs/release.md .

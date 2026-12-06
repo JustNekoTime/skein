@@ -5,6 +5,20 @@ Work is done in local commits; each block can be reverted separately.
 
 ## 2026-12-06
 
+### 20:45–21:25 — Project system: `skein.skn`, `skn init`, build steps
+- Studied Zig's `build.zig`/`build.zig.zon`/`std.Build` workflow for the
+  init, step, help, output-layout, and target-option shape.
+- Added `pl-project`: `skein.skn` record manifest, validation, discovery,
+  entry/output/binary paths; `SKN0400` manifest diagnostics.
+- CLI: `skn init [name]` (alias `new`), project `build`
+  (`install`/`run`/`check`/`clean`), `skn clean`, project `run`/`check`,
+  and project-aware `build --help`.
+- New projects: `skein.skn`, `src/main.kn`, `.gitignore`; output
+  `out/bin/<name>`; `build run` cross-target guard.
+- Added `docs/projects.md`, README/design/grammar/man updates, and a
+  project smoke test in `verify.sh`.
+- Result: 330 tests, clippy/fmt clean, verify green on x86-64 and ARM64.
+
 ### 20:20–20:45 — English public release and repository polish
 - README, all docs, changelog, logs, example comments, CLI help, and
   diagnostics translated to English; no Cyrillic text remains.

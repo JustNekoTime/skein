@@ -3,6 +3,28 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-06 20:45–21:25 — Project system: `skein.skn`, `skn init`, build steps
+
+- Studied Zig's project workflow (`lib/init/build.zig`, `build.zig.zon`,
+  `std.Build`, and the build manifest docs) and borrowed the useful shape:
+  an init scaffold, project-aware build steps, `build --help`, a predictable
+  `out/bin/<name>` layout, and target/release options.
+- Added the `pl-project` crate: `skein.skn` is a single Skein record literal
+  parsed by the normal parser; fields are `name`, `version`, `entry`,
+  `output`, and `description`; unknown/duplicate fields and escaping paths are
+  rejected with `SKN0400` diagnostics.
+- Added project discovery from any subdirectory and a `Project` API for
+  entry/output/binary/cache paths.
+- CLI: `skn init [name]` (alias `new`), project `skn build`,
+  `skn build install|run|check|clean`, `skn clean`, project `skn run` and
+  `skn check`, and project-aware `skn build --help`.
+- New projects contain `skein.skn`, `src/main.kn`, and `.gitignore`; builds
+  write `out/bin/<name>` and leave `.skein-cache/` for future incremental
+  builds. `build run` refuses to execute a cross-compiled binary.
+- Added `docs/projects.md`; updated README, design, grammar, man page, and
+  `verify.sh` with a project smoke test.
+- Result: 330 tests, clippy/fmt clean, `verify.sh` green on x86-64 and ARM64.
+
 ## 2026-12-06 20:20–20:45 — English public release and repository polish
 
 - README, all public docs, the changelog, development logs, example comments,

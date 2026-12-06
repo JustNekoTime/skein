@@ -489,3 +489,25 @@ audience and run the full verification gate from CI.
 
 **What it gave:** 313 tests, clippy/fmt clean, `./scripts/verify.sh` green on
 x86-64 and ARM64 (including qemu), repository ready for the public push.
+
+## 2026-12-06 20:45–21:25 — Project system
+
+**What:** added the `pl-project` crate and `skein.skn` manifest. The manifest
+is a Skein record literal with `name`, `version`, `entry`, `output`, and
+`description`; `Manifest` validates fields and paths, and `Project` discovers
+the nearest manifest and computes entry/output/binary paths. The CLI gained
+`skn init [name]` (alias `new`), project build steps
+(`install`/`run`/`check`/`clean`), `skn clean`, project `run`/`check`, and
+project-aware `build --help`. New projects get `skein.skn`, `src/main.kn`,
+and `.gitignore`; builds write `out/bin/<name>` and reserve `.skein-cache/`.
+Added `docs/projects.md`, README/design/grammar/man updates, and a
+project smoke test in `verify.sh`.
+
+**Why:** make the `.skn` extension useful and give Skein a Zig-inspired
+project experience: init, build steps, discovery, help, and cross-target
+options. Zig's `build.zig`/`build.zig.zon` and `std.Build` were studied for
+the shape; Skein uses a declarative record manifest first, with a future
+`build.kn` for custom build graphs.
+
+**What it gave:** 330 tests (17 project tests), clippy/fmt clean,
+`verify.sh` green on x86-64 and ARM64.
