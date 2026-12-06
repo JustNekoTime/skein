@@ -3,6 +3,8 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../.git/HEAD");
+    println!("cargo:rerun-if-changed=../../.git/logs/HEAD");
+    println!("cargo:rerun-if-changed=../../.git/refs/heads");
     let commit = Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()
