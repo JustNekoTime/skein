@@ -5,6 +5,15 @@
 
 ## 2026-12-06
 
+### 18:13–18:36 — base64-пример, `clone` и borrow-builtins
+- `examples/base64.pl`: encoder/decoder + round-trip; interp и native
+  x86-64/ARM64 дают одинаковый вывод.
+- Native-фиксы: owned-return через `if`/рекурсию, borrowed-view
+  boxed-локалей, `bytes_to_str` теперь копирует Bytes.
+- `clone(x)` builtin; `len`/`str`/`print`/`println`/`type_of`/
+  `assert_eq` и сравнения заимствуют аргументы.
+- Дало: 313 тестов, clippy/fmt чисто, все примеры native x86-64/ARM64.
+
 ### 15:27–15:47 — остатки лимитов: SLG, diagnostics, lambdas, release
 - Top-down SLG для позитивных страт: per-relation таблицы, suspension
   продолжений, resumption на каждом новом ответе; cut/not — fallback.

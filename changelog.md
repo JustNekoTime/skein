@@ -33,6 +33,17 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 18:13–18:36 — base64-пример, `clone` и borrow-семантика builtins.**
+  Добавлен `examples/base64.pl` (encoder/decoder с round-trip на interp и
+  native x86-64/ARM64). По ходу найдены и исправлены native-баги:
+  возврат owned-значения через `if`/рекурсию освобождался при выходе
+  функции; borrowed-view boxed-локалей ошибочно попадал в temp-free;
+  `pl_bytes_to_str` возвращал view вместо копии, из-за чего `println`
+  освобождал исходный `Bytes`. Добавлен builtin `clone(x)`, а `len`,
+  `str`, `print`/`println`, `type_of`, `assert_eq` и сравнения теперь
+  заимствуют аргументы, а не перемещают их; `clone`/сравнения и
+  `bytes_to_str` сохраняют исходное значение живым. Дало: 313 тестов,
+  clippy/fmt чисто, все примеры native x86-64/ARM64.
 - **2026-12-06 15:27–15:47 — остатки лимитов: SLG, diagnostics, lambdas, release.**
   Таблицация позитивных страт переведена на top-down SLG с per-relation
   таблицами, приостановкой продолжений и возобновлением на каждом новом

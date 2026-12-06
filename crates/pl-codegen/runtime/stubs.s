@@ -1471,7 +1471,23 @@ pl_bytes_to_str:
     sub rcx, 4
     jmp .bytes_utf8_loop
 .bytes_utf8_ok:
-    mov rax, rdi
+    mov r8, [rdi]
+    mov r9, rdi
+    mov rsi, r8
+    add rsi, 8
+    add rsi, 15
+    and rsi, -16
+    mov rax, qword ptr [HEAP_CUR]
+    mov rdx, rax
+    add rdx, rsi
+    cmp rdx, qword ptr [HEAP_END]
+    ja .bytes_oom
+    mov qword ptr [HEAP_CUR], rdx
+    mov [rax], r8
+    lea rdi, [rax+8]
+    lea rsi, [r9+8]
+    mov rcx, r8
+    rep movsb
     ret
 .bytes_utf8_bad:
     lea rsi, [rip + .bytes_utf8_msg]

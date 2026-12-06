@@ -112,7 +112,7 @@ make verify
 - native build/run всех примеров на x86-64 и, если доступен
   `qemu-aarch64-static`, на ARM64.
 
-Текущий gate: **307 тестов**, clippy чист, все примеры native
+Текущий gate: **313 тестов**, clippy чист, все примеры native
 x86-64/ARM64 проходят.
 
 ## Что входит в 0.1.0

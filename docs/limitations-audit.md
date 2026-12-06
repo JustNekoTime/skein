@@ -50,6 +50,9 @@
   возвратах освобождаются; валидные borrowed `&mut` в агрегатах/
   возвратах работают, owned `&mut temp` там же отвергается.
   Borrowed-source list pipelines поддержаны; exotic fold views — нет.
+  `clone(x)` и borrowing-builtins (`len`, `str`, `print`/`println`,
+  `type_of`, `assert_eq`, сравнения) не перемещают исходное значение;
+  `bytes_to_str` копирует Bytes в Str.
 - **TCP:** блокирующий API; native использует общий epoll reactor,
   cached registration и eventfd-отмену; fs-вызовы не прерываются.
 - **Allocator:** main-процесс 8 MiB, каждая fork-задача 4 MiB из
@@ -79,7 +82,7 @@
 
 ## M10 — прогресс
 
-M10a–f.49 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.50 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;

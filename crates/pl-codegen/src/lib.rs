@@ -6362,6 +6362,68 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_owned_return_and_bytes_view() {
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let output = run_elf(&elf);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "xxx\nabc\n3\nabc\n3\n"
+            );
+            assert_eq!(output.status.code(), Some(0));
+        }
+
+        let source = "fn go(n: Int, out: Str) -> Str {\n\
+             \x20 if n == 0 { out } else { go(n - 1, out + \"x\") }\n\
+             }\n\
+             fn main() {\n\
+             \x20 println(go(3, \"\"))\n\
+             \x20 let data = b\"abc\"\n\
+             \x20 let text = bytes_to_str(&data)\n\
+             \x20 println(text)\n\
+             \x20 println(bytes_len(&data))\n\
+             \x20 let copy = clone(data)\n\
+             \x20 println(bytes_to_str(&copy))\n\
+             \x20 println(bytes_len(&data))\n\
+             }";
+        exercise(source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(source, Target::Aarch64);
+        }
+    }
+
+    #[test]
+    fn runs_native_base64_example() {
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let output = run_elf(&elf);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                " ->  -> \nf -> Zg== -> f\nfo -> Zm8= -> fo\nfoo -> Zm9v -> foo\nHello, PL! -> SGVsbG8sIFBMIQ== -> Hello, PL!\nPL language -> UEwgbGFuZ3VhZ2U= -> PL language\n"
+            );
+            assert_eq!(output.status.code(), Some(0));
+        }
+
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/base64.pl"
+        ))
+        .expect("read base64 example");
+        exercise(&source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(&source, Target::Aarch64);
+        }
+    }
+
+    #[test]
     fn runs_native_non_capturing_lambdas() {
         fn exercise(source: &str, target: Target) {
             let elf = compile_src_with(source, target);

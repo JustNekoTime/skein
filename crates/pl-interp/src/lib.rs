@@ -2138,6 +2138,10 @@ impl Interpreter {
                 }
                 Ok(Value::Unit)
             }
+            Builtin::Clone => {
+                expect_arity(name, &args, 1)?;
+                Ok(args.remove(0))
+            }
             Builtin::Len => {
                 expect_arity(name, &args, 1)?;
                 let value = args.remove(0);
@@ -3421,6 +3425,7 @@ enum Builtin {
     Println,
     Print,
     Len,
+    Clone,
     Each,
     Sleep,
     Chan,
@@ -3533,6 +3538,7 @@ impl Builtin {
             Builtin::Println => "println",
             Builtin::Print => "print",
             Builtin::Len => "len",
+            Builtin::Clone => "clone",
             Builtin::Each => "each",
             Builtin::Sleep => "sleep",
             Builtin::Chan => "chan",
@@ -3645,6 +3651,7 @@ impl Builtin {
             Builtin::Println
             | Builtin::Print
             | Builtin::Len
+            | Builtin::Clone
             | Builtin::Sleep
             | Builtin::Sum
             | Builtin::Odd
@@ -3750,6 +3757,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("println", Builtin::Println),
     ("print", Builtin::Print),
     ("len", Builtin::Len),
+    ("clone", Builtin::Clone),
     ("each", Builtin::Each),
     ("sleep", Builtin::Sleep),
     ("chan", Builtin::Chan),
@@ -5158,6 +5166,23 @@ fn main() { println(len(solve a(?x))) }"#,
         )
         .unwrap();
         assert_eq!(output, "1\n");
+    }
+
+    #[test]
+    fn runs_clone_and_borrowing_builtins() {
+        let output = run_src(
+            r#"fn main() {
+  let s = "abc"
+  let n = len(s)
+  println(n)
+  println(s)
+  let t = clone(s)
+  println(t)
+  println(s == "abc")
+}"#,
+        )
+        .unwrap();
+        assert_eq!(output, "3\nabc\nabc\ntrue\n");
     }
 
     #[test]

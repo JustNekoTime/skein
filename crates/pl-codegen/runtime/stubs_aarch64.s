@@ -1422,7 +1422,28 @@ pl_bytes_to_str:
     sub x10, x10, #4
     b .bytes_utf8_loop
 .bytes_utf8_ok:
-    mov x0, x9
+    ldr x10, [x9]
+    add x11, x10, #8
+    add x11, x11, #15
+    and x11, x11, #-16
+    movz x12, #0x0100, lsl #16
+    ldr x13, [x12]
+    add x14, x13, x11
+    ldr x15, [x12, #8]
+    cmp x14, x15
+    b.hi .bytes_oom
+    str x14, [x12]
+    str x10, [x13]
+    mov x0, x13
+    add x11, x9, #8
+    add x12, x13, #8
+.bytes_utf8_copy:
+    cbz x10, .bytes_utf8_copy_done
+    ldrb w13, [x11], #1
+    strb w13, [x12], #1
+    sub x10, x10, #1
+    b .bytes_utf8_copy
+.bytes_utf8_copy_done:
     ret
 .bytes_utf8_bad:
     adr x1, .bytes_utf8_msg

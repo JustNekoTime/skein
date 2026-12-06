@@ -448,6 +448,7 @@ struct Checker {
     globals: HashMap<String, Scheme>,
     locals: Vec<HashMap<String, Scheme>>,
     current_return: Vec<Type>,
+    borrow_only: bool,
     functions: Vec<FunctionInfo>,
     resolving_types: HashSet<String>,
     rigid: HashSet<TypeVar>,
@@ -490,6 +491,7 @@ impl Checker {
             globals: HashMap::new(),
             locals: Vec::new(),
             current_return: Vec::new(),
+            borrow_only: false,
             functions: Vec::new(),
             resolving_types: HashSet::new(),
             rigid: HashSet::new(),
@@ -1320,6 +1322,9 @@ impl Checker {
         });
         self.install_poly("len", 1, |_, vars| {
             Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Int(IntWidth::I64)))
+        });
+        self.install_poly("clone", 1, |_, vars| {
+            Type::Function(vec![Type::Var(vars[0])], Box::new(Type::Var(vars[0])))
         });
         self.install_poly("each", 1, |_, vars| {
             Type::Function(
@@ -3465,6 +3470,27 @@ impl Checker {
         ))
     }
 
+    fn check_owner_borrow(&self, name: &str, span: Span) -> Result<(), TypeError> {
+        let Some(owner) = self.find_owner(name) else {
+            return Ok(());
+        };
+        match owner.state {
+            OwnerState::Moved => Err(TypeError::new(
+                format!("значение `{name}` уже перемещено"),
+                span,
+            )),
+            OwnerState::MutBorrowed => Err(TypeError::new(
+                format!("`{name}` заимствовано как `&mut`"),
+                span,
+            )),
+            OwnerState::Shared(_) if !Self::is_copy_type(&owner.ty) => Err(TypeError::new(
+                format!("нельзя переместить `{name}`: оно заимствовано"),
+                span,
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn use_owner(&mut self, name: &str, span: Span) -> Result<(), TypeError> {
         let Some(owner) = self.find_owner_mut(name) else {
             return Ok(());
@@ -4616,6 +4642,14 @@ impl Checker {
         }
     }
 
+    fn infer_expr_borrowed(&mut self, expr: &Expr) -> Result<Type, TypeError> {
+        let saved = self.borrow_only;
+        self.borrow_only = matches!(expr, Expr::Ident(_));
+        let result = self.infer_expr(expr);
+        self.borrow_only = saved;
+        result
+    }
+
     fn infer_expr(&mut self, expr: &Expr) -> Result<Type, TypeError> {
         match expr {
             Expr::Int { suffix, .. } => Ok(Type::Int(
@@ -4662,7 +4696,11 @@ impl Checker {
                         }
                     }
                 }
-                self.use_owner(&ident.name, ident.span)?;
+                if self.borrow_only {
+                    self.check_owner_borrow(&ident.name, ident.span)?;
+                } else {
+                    self.use_owner(&ident.name, ident.span)?;
+                }
                 let scheme = self.lookup(&ident.name).ok_or_else(|| {
                     let mut message = format!("неизвестное имя `{}`", ident.name);
                     if let Some(suggestion) = self.suggest_name(&ident.name) {
@@ -4745,16 +4783,43 @@ impl Checker {
                 self.infer_unary(*op, ty, *span)
             }
             Expr::Binary { op, lhs, rhs, span } => {
-                let left = self.infer_expr(lhs)?;
-                let right = self.infer_expr(rhs)?;
+                let comparison = matches!(
+                    op,
+                    BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+                );
+                let (left, right) = if comparison {
+                    (
+                        self.infer_expr_borrowed(lhs)?,
+                        self.infer_expr_borrowed(rhs)?,
+                    )
+                } else {
+                    (self.infer_expr(lhs)?, self.infer_expr(rhs)?)
+                };
                 self.infer_binary(*op, left, right, *span)
             }
             Expr::Pipeline { stages, span } => self.infer_pipeline(stages, *span),
             Expr::Call { callee, args, span } => {
                 let callee_ty = self.infer_expr(callee)?;
+                let borrowing = matches!(
+                    callee.as_ref(),
+                    Expr::Ident(ident) if matches!(
+                        ident.name.as_str(),
+                        "len" | "clone" | "str" | "println" | "print" | "type_of" | "assert_eq"
+                    )
+                ) || matches!(
+                    callee.as_ref(),
+                    Expr::Path { segments, .. } if segments.last().is_some_and(|segment| matches!(
+                        segment.name.as_str(),
+                        "len" | "clone" | "str" | "println" | "print" | "type_of" | "assert_eq"
+                    ))
+                );
                 let mut arg_types = Vec::new();
                 for arg in args {
-                    arg_types.push(self.infer_expr(arg)?);
+                    arg_types.push(if borrowing {
+                        self.infer_expr_borrowed(arg)?
+                    } else {
+                        self.infer_expr(arg)?
+                    });
                 }
                 self.apply_function(callee_ty, arg_types, *span)
             }
@@ -6505,6 +6570,21 @@ mod tests {
                 .any(|error| error.message.contains("Send")),
             "{:?}",
             report.errors
+        );
+    }
+
+    #[test]
+    fn borrowing_builtins_do_not_move() {
+        expect_ok(
+            "fn main() {\n\
+             \x20 let s = \"abc\"\n\
+             \x20 let n = len(s)\n\
+             \x20 println(n)\n\
+             \x20 println(s)\n\
+             \x20 let t = clone(s)\n\
+             \x20 println(t)\n\
+             \x20 println(s == \"abc\")\n\
+             }",
         );
     }
 

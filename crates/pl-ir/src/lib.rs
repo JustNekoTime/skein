@@ -1399,6 +1399,7 @@ fn lower_function(
     } else {
         lowerer.lower_block_expected(&decl.body, Some(lowerer.function.ret))?
     };
+    lowerer.mark_moved(value);
     let params_scope = lowerer.locals[0].clone();
     lowerer.drop_values(&params_scope)?;
     let returns = match lowerer.function.ret {
@@ -2390,6 +2391,16 @@ impl<'a> FunctionLowerer<'a> {
             .insert(name, value);
     }
 
+    fn transfer_if_owned(&mut self, src: Value, dst: Reg, dst_ty: Type) {
+        if let Some(reg) = src.reg {
+            if Self::owns_memory(src.ty) && !self.is_handle_type(src.ty) {
+                self.owned_regs.remove(&reg);
+                self.moved_regs.remove(&reg);
+            }
+        }
+        self.claim_value(Value::scalar(dst_ty, dst));
+    }
+
     fn claim_value(&mut self, value: Value) {
         if let Some(reg) = value.reg {
             self.borrowed_regs.remove(&reg);
@@ -2640,6 +2651,9 @@ impl<'a> FunctionLowerer<'a> {
                         self.owned_refs.remove(&reg);
                         self.claimed_refs.remove(&reg);
                     }
+                }
+                if Self::owns_memory(lowered.ty) {
+                    self.mark_moved(lowered);
                 }
                 match (self.function.ret, lowered.reg) {
                     (Type::Unit, _) => self.emit(Inst::Return(None)),
@@ -3004,6 +3018,10 @@ impl<'a> FunctionLowerer<'a> {
                     }
                 };
                 let name = self.aliases.get(&name).cloned().unwrap_or(name);
+                if name == "clone" && args.len() == 1 {
+                    let value = self.lower_expr(&args[0])?;
+                    return self.deep_copy_to_heap(value, 0, *span);
+                }
                 if let Some(value) = self.lower_handle_builtin(&name, args, *span)? {
                     return Ok(value);
                 }
@@ -8992,6 +9010,7 @@ impl<'a> FunctionLowerer<'a> {
                 dst: result,
                 src: then_reg,
             });
+            self.transfer_if_owned(then_value, result, expected);
         } else if !block_diverges(then_block) {
             return Err(LowerError::new("ветвь if без значения", span));
         }
@@ -9009,6 +9028,7 @@ impl<'a> FunctionLowerer<'a> {
                 dst: result,
                 src: else_reg,
             });
+            self.transfer_if_owned(else_value, result, expected);
         } else if !expr_diverges(branch) {
             return Err(LowerError::new("ветвь if без значения", branch.span()));
         }
@@ -9051,6 +9071,7 @@ impl<'a> FunctionLowerer<'a> {
         };
         if let (Some(dst), Some(src)) = (result, then_value.reg) {
             self.emit(Inst::Copy { dst, src });
+            self.transfer_if_owned(then_value, dst, then_value.ty);
         }
         self.emit(Inst::Jump(end_label));
 
@@ -9078,6 +9099,7 @@ impl<'a> FunctionLowerer<'a> {
                 if !then_diverges {
                     if let (Some(dst), Some(src)) = (result, value.reg) {
                         self.emit(Inst::Copy { dst, src });
+                        self.transfer_if_owned(value, dst, value.ty);
                     }
                 }
                 value
@@ -10289,7 +10311,13 @@ impl<'a> FunctionLowerer<'a> {
     fn lower_expr_borrow(&mut self, expr: &Expr) -> Result<Value, LowerError> {
         if let Expr::Ident(ident) = expr {
             if let Some(value) = self.try_lookup(&ident.name) {
-                return self.load_local(value);
+                let loaded = self.load_local(value)?;
+                if let Some(reg) = loaded.reg {
+                    if !self.owned_regs.contains_key(&reg) && !self.borrowed_regs.contains(&reg) {
+                        self.borrowed_regs.insert(reg);
+                    }
+                }
+                return Ok(loaded);
             }
         }
         self.lower_expr(expr)
