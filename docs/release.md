@@ -132,8 +132,8 @@ make verify
 - `cargo clippy --all-targets -- -D warnings`;
 - `cargo test`;
 - `skn check`/`skn run` for every `examples/*.kn`;
-- native build/run of every example on x86-64 and, when
-  `qemu-aarch64-static` is available, on ARM64;
+- native build/run of every example on x86-64 and, when a
+  `qemu-aarch64-static` or `qemu-aarch64` emulator is available, on ARM64;
 - a release build (`cargo build --release --locked -p pl-cli`) and smoke
   tests for `target/release/skn run`/`build` on `base64.kn` (x86-64 and
   ARM64).
