@@ -1660,6 +1660,7 @@ impl Checker {
         let i64_ty = || Type::Int(IntWidth::I64);
         let fixed: Vec<(&str, Vec<Type>, Type)> = vec![
             ("read_file_bytes", vec![Type::Str], Type::Bytes),
+            ("read_stdin_bytes", vec![], Type::Bytes),
             ("write_file_bytes", vec![Type::Str, Type::Bytes], Type::Unit),
             ("read_file", vec![Type::Str], Type::Str),
             ("write_file", vec![Type::Str, Type::Str], Type::Unit),

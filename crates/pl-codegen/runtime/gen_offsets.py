@@ -46,6 +46,7 @@ FIELDS = [
     ("bytes_display", "pl_bytes_display"),
     ("println_bytes", "pl_println_bytes"),
     ("read_file", "pl_read_file"),
+    ("read_stdin", "pl_read_stdin"),
     ("write_file", "pl_write_file"),
     ("file_exists", "pl_file_exists"),
     ("env_get", "pl_env_get"),

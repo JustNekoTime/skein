@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation, allocator magazine/coalescing, shared epoll reactor/eventfd, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, non-capturing native lambdas, clone/borrow builtins, base64/hexdump examples); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation, allocator magazine/coalescing, shared epoll reactor/eventfd, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, non-capturing native lambdas, clone/borrow builtins, base64/hexdump examples, stdin bytes); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -28,7 +28,7 @@ cargo build --release --locked -p pl-cli
 
 Подробности, версионирование, состав артефактов и release-чеклист:
 [docs/release.md](docs/release.md). Полная проверка: `./scripts/verify.sh`
-(312 тестов, clippy, все примеры native x86-64/ARM64).
+(313 тестов, clippy, все примеры native x86-64/ARM64).
 
 M4a добавляет core IR (`pl-ir`), Cranelift-кодогенерацию (`pl-codegen`)
 и собственный минимальный ELF-линкер: `pl build` собирает статический
@@ -62,7 +62,7 @@ M6a/M6b добавляет `spawn`/`await`, `async fn`, пул воркеров,
 `shared_get`) и минимальный TCP API (`tcp_listen`/`tcp_accept`/
 `tcp_read`/`tcp_read_line`/`tcp_write`/`tcp_close`).
 M7 добавляет stdlib интерпретатора: `read_file`/`write_file`/
-`read_file_bytes`/`write_file_bytes`, `Bytes` с `bytes_len`/`bytes_get`/
+`read_file_bytes`/`write_file_bytes`/`read_stdin_bytes`, `Bytes` с `bytes_len`/`bytes_get`/
 `bytes_slice`/`bytes_concat`/`bytes_patch`, `read_u32_le`/`write_u32_le`/
 `read_u64_le`/`write_u64_le`, `elf_is_valid`/`elf_section_exists`/
 `elf_section_offset`/`elf_section_size`/`elf_section_addr`, text-функции
@@ -442,7 +442,7 @@ docs/
 examples/
   hello.pl
   base64.pl
-  hexdump.pl
+  hexdump.pl     # file/stdin, offset, hex, ASCII
   pipeline.pl
   factorial.pl
   match.pl

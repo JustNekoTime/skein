@@ -1781,6 +1781,67 @@ pl_read_file:
     .ascii "read_file: cannot read file"
 .set .read_file_msg_len, . - .read_file_msg
 
+# pl_read_stdin() -> Bytes*: читает fd 0 до EOF.
+.p2align 4
+.global pl_read_stdin
+pl_read_stdin:
+    sub rsp, 72
+    mov rdi, 65544
+    call .Lalloc
+    mov [rsp], rax
+    mov qword ptr [rsp+8], 0
+    mov qword ptr [rsp+16], 65536
+.read_loop:
+    mov rsi, [rsp]
+    add rsi, 8
+    add rsi, [rsp+8]
+    mov rdx, [rsp+16]
+    sub rdx, [rsp+8]
+    test rdx, rdx
+    jnz .read_syscall
+    mov rdi, [rsp+16]
+    shl rdi, 1
+    mov [rsp+24], rdi
+    add rdi, 8
+    call .Lalloc
+    mov [rsp+32], rax
+    mov rsi, [rsp]
+    add rsi, 8
+    mov rdi, rax
+    add rdi, 8
+    mov rcx, [rsp+8]
+    rep movsb
+    mov rdi, [rsp]
+    mov rsi, [rsp+16]
+    add rsi, 8
+    call pl_free
+    mov rax, [rsp+32]
+    mov [rsp], rax
+    mov rcx, [rsp+24]
+    mov [rsp+16], rcx
+    jmp .read_loop
+.read_syscall:
+    xor edi, edi
+    xor eax, eax
+    syscall
+    test rax, rax
+    js .read_error
+    jz .read_done
+    add [rsp+8], rax
+    jmp .read_loop
+.read_done:
+    mov rax, [rsp]
+    mov rcx, [rsp+8]
+    mov [rax], rcx
+    add rsp, 72
+    ret
+.read_error:
+    cmp rax, -4
+    je .read_loop
+    mov edi, 1
+    mov eax, 60
+    syscall
+
 # pl_write_file(Str* path, Str* content).
 .p2align 4
 .global pl_write_file

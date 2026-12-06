@@ -436,3 +436,17 @@ x86-64/ARM64, base64 работает одинаково в interp и native.
 
 **Что дало:** 312 тестов, clippy/fmt чисто, все примеры native
 x86-64/ARM64; hexdump одинаков в interp и native.
+
+## 2026-12-06 19:04–19:20 — Hexdump без хардкода: file/stdin
+
+**Что:** `examples/hexdump.pl` больше не создаёт демо-файл. С
+аргументом он дампит файл, без аргументов читает stdin. Добавлен
+builtin `read_stdin_bytes() -> Bytes`: интерпретатор читает stdin до
+EOF, native stub `pl_read_stdin` делает то же на fd 0 с ростом буфера
+(x86-64 и ARM64). `verify.sh` запускает примеры с `/dev/null` и
+smoke-тестирует stdin/file на release-бинаре.
+
+**Зачем:** убрать хардкод и получить нормальный Unix-фильтр.
+
+**Что дало:** 313 тестов, clippy/fmt чисто, все примеры native
+x86-64/ARM64; `printf "Hello" | pl run examples/hexdump.pl` работает.

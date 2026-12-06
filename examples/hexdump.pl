@@ -1,5 +1,5 @@
 # Hexdump на PL: offset, 16 байт в hex, ASCII-колонка.
-# Без аргументов создаёт демо-файл и печатает его дамп.
+# С аргументом дампит файл, без аргументов читает stdin (read_stdin_bytes).
 
 fn hex_byte(value: Int) -> Str {
   "{value:02x}"
@@ -48,14 +48,9 @@ fn hexdump(data: &Bytes) {
 }
 
 fn main(args: [Str]) {
-  let demo = len(args) == 0
-  let path = match args {
-    [given, ..] => given
-    [] => "/tmp/pl_hexdump_demo.bin"
+  let data = match args {
+    [path, ..] => read_file_bytes(path)
+    [] => read_stdin_bytes()
   }
-  if demo {
-    write_file_bytes(clone(path), b"Hello, hexdump!\nmore")
-  }
-  let data = read_file_bytes(path)
   hexdump(&data)
 }

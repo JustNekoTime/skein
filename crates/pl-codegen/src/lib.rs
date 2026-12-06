@@ -157,6 +157,7 @@ struct CompiledModule {
     bytes_display_id: FuncId,
     println_bytes_id: FuncId,
     read_file_id: FuncId,
+    read_stdin_id: FuncId,
     write_file_id: FuncId,
     file_exists_id: FuncId,
     env_get_id: FuncId,
@@ -398,6 +399,14 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let read_file_id = object_module
         .declare_function("pl_read_file", Linkage::Import, &str_len_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_read_file: {error}")))?;
+    let read_stdin_sig = {
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.returns.push(AbiParam::new(cl::I64));
+        sig
+    };
+    let read_stdin_id = object_module
+        .declare_function("pl_read_stdin", Linkage::Import, &read_stdin_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_read_stdin: {error}")))?;
     let write_file_sig = {
         let mut sig = Signature::new(CallConv::SystemV);
         sig.params.push(AbiParam::new(cl::I64));
@@ -806,6 +815,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         bytes_display_id,
         println_bytes_id,
         read_file_id,
+        read_stdin_id,
         write_file_id,
         file_exists_id,
         env_get_id,
@@ -2435,6 +2445,10 @@ fn compile_function(
                     compiled
                         .module
                         .declare_func_in_func(compiled.print_int_id, builder.func)
+                } else if name == "pl_read_stdin" {
+                    compiled
+                        .module
+                        .declare_func_in_func(compiled.read_stdin_id, builder.func)
                 } else {
                     let id = *compiled.func_ids.get(name).ok_or_else(|| {
                         CodegenError::new(format!("неизвестная функция `{name}` в IR"))
@@ -2698,6 +2712,7 @@ struct StubLayout {
     bytes_display: usize,
     println_bytes: usize,
     read_file: usize,
+    read_stdin: usize,
     write_file: usize,
     file_exists: usize,
     env_get: usize,
@@ -2952,6 +2967,7 @@ fn link_object(
         ("pl_bytes_display", Some(stubs.bytes_display)),
         ("pl_println_bytes", Some(stubs.println_bytes)),
         ("pl_read_file", Some(stubs.read_file)),
+        ("pl_read_stdin", Some(stubs.read_stdin)),
         ("pl_write_file", Some(stubs.write_file)),
         ("pl_file_exists", Some(stubs.file_exists)),
         ("pl_env_get", Some(stubs.env_get)),
@@ -6399,22 +6415,48 @@ mod tests {
     #[test]
     fn runs_native_hexdump_example() {
         fn exercise(source: &str, target: Target) {
+            use std::io::Write;
+            use std::process::Stdio;
+
             let elf = compile_src_with(source, target);
             let path = std::env::temp_dir().join(format!(
                 "pl_native_hexdump_{}_{}.elf",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
+            let data_path = std::env::temp_dir().join(format!(
+                "pl_native_hexdump_{}_{}.bin",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             std::fs::write(&path, &elf).expect("write elf");
+            std::fs::write(&data_path, b"Hello, hexdump!\nmore").expect("write data");
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                     .expect("chmod");
             }
-            let demo = std::env::temp_dir().join("pl_hexdump_demo.bin");
-            let _ = std::fs::remove_file(&demo);
-            let command = match target {
+
+            let file_output = match target {
+                Target::X86_64 => {
+                    let mut command = Command::new(&path);
+                    command.arg(&data_path);
+                    run_command(command)
+                }
+                Target::Aarch64 => {
+                    let mut command = Command::new("qemu-aarch64-static");
+                    command.arg(&path).arg(&data_path);
+                    run_command(command)
+                }
+            };
+            assert_eq!(
+                String::from_utf8_lossy(&file_output.stdout),
+                "00000000  48 65 6c 6c 6f 2c 20 68  65 78 64 75 6d 70 21 0a  |Hello, hexdump!.|\n00000010  6d 6f 72 65                                       |more            |\n"
+            );
+            assert_eq!(file_output.status.code(), Some(0));
+
+            let mut stdin_command = match target {
                 Target::X86_64 => Command::new(&path),
                 Target::Aarch64 => {
                     let mut command = Command::new("qemu-aarch64-static");
@@ -6422,14 +6464,26 @@ mod tests {
                     command
                 }
             };
-            let output = run_command(command);
-            let _ = std::fs::remove_file(&path);
-            let _ = std::fs::remove_file(&demo);
+            let mut child = stdin_command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("spawn hexdump");
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(b"Hello")
+                .expect("write stdin");
+            let stdin_output = child.wait_with_output().expect("wait hexdump");
             assert_eq!(
-                String::from_utf8_lossy(&output.stdout),
-                "00000000  48 65 6c 6c 6f 2c 20 68  65 78 64 75 6d 70 21 0a  |Hello, hexdump!.|\n00000010  6d 6f 72 65                                       |more            |\n"
+                String::from_utf8_lossy(&stdin_output.stdout),
+                "00000000  48 65 6c 6c 6f                                    |Hello           |\n"
             );
-            assert_eq!(output.status.code(), Some(0));
+            assert_eq!(stdin_output.status.code(), Some(0));
+
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&data_path);
         }
 
         let source = std::fs::read_to_string(concat!(

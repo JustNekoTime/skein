@@ -1773,6 +1773,79 @@ pl_read_file:
     mov x8, #93
     svc #0
 
+# pl_read_stdin() -> Bytes*: читает fd 0 до EOF.
+.balign 4
+.global pl_read_stdin
+pl_read_stdin:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    sub sp, sp, #64
+    movz x0, #0x1, lsl #16
+    add x0, x0, #8
+    bl .Lalloc_a
+    str x0, [sp]
+    str xzr, [sp, #8]
+    movz x9, #0x1, lsl #16
+    str x9, [sp, #16]
+.read_loop_a:
+    ldr x1, [sp]
+    add x1, x1, #8
+    ldr x3, [sp, #8]
+    add x1, x1, x3
+    ldr x2, [sp, #16]
+    sub x2, x2, x3
+    cbnz x2, .read_syscall_a
+    ldr x4, [sp, #16]
+    lsl x4, x4, #1
+    str x4, [sp, #24]
+    add x0, x4, #8
+    bl .Lalloc_a
+    str x0, [sp, #32]
+    ldr x1, [sp]
+    add x1, x1, #8
+    ldr x2, [sp, #8]
+    add x0, x0, #8
+.copy_loop_a:
+    cbz x2, .copy_done_a
+    ldrb w3, [x1], #1
+    strb w3, [x0], #1
+    sub x2, x2, #1
+    b .copy_loop_a
+.copy_done_a:
+    ldr x0, [sp]
+    ldr x1, [sp, #16]
+    add x1, x1, #8
+    bl pl_free
+    ldr x0, [sp, #32]
+    str x0, [sp]
+    ldr x1, [sp, #24]
+    str x1, [sp, #16]
+    b .read_loop_a
+.read_syscall_a:
+    mov x0, #0
+    mov x8, #63
+    svc #0
+    cmn x0, #4
+    b.eq .read_loop_a
+    cmp x0, #0
+    b.lt .read_error_a
+    b.eq .read_done_a
+    ldr x1, [sp, #8]
+    add x1, x1, x0
+    str x1, [sp, #8]
+    b .read_loop_a
+.read_done_a:
+    ldr x0, [sp]
+    ldr x1, [sp, #8]
+    str x1, [x0]
+    add sp, sp, #64
+    ldp x29, x30, [sp], #16
+    ret
+.read_error_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
 # pl_write_file(Str* path, Str* content).
 .balign 4
 .global pl_write_file

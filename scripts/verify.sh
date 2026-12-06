@@ -11,15 +11,15 @@ cargo test
 
 for file in examples/*.pl; do
     cargo run -q -p pl-cli -- check "$file" >/dev/null
-    cargo run -q -p pl-cli -- run "$file" --threads 3 >/dev/null
+    cargo run -q -p pl-cli -- run "$file" --threads 3 < /dev/null >/dev/null
 done
 
 for file in examples/*.pl; do
     cargo run -q -p pl-cli -- build "$file" -o /tmp/pl-verify-x86 >/dev/null
-    timeout 15 /tmp/pl-verify-x86 >/dev/null
+    timeout 15 /tmp/pl-verify-x86 < /dev/null >/dev/null
     if command -v qemu-aarch64-static >/dev/null 2>&1; then
         cargo run -q -p pl-cli -- build "$file" --target aarch64 -o /tmp/pl-verify-arm >/dev/null
-        timeout 20 qemu-aarch64-static /tmp/pl-verify-arm >/dev/null
+        timeout 20 qemu-aarch64-static /tmp/pl-verify-arm < /dev/null >/dev/null
     fi
 done
 
@@ -28,12 +28,17 @@ cargo build --release --locked -p pl-cli
 ./target/release/pl --version
 ./target/release/pl check examples/base64.pl >/dev/null
 ./target/release/pl run examples/base64.pl "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
-./target/release/pl run examples/hexdump.pl >/dev/null
+./target/release/pl run examples/hexdump.pl < /dev/null >/dev/null
+printf "Hello" | ./target/release/pl run examples/hexdump.pl | grep -q "48 65 6c 6c 6f"
 ./target/release/pl build examples/base64.pl -o /tmp/pl-verify-release >/dev/null
 timeout 15 /tmp/pl-verify-release "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
+./target/release/pl build examples/hexdump.pl -o /tmp/pl-verify-hexdump >/dev/null
+printf "Hello" | /tmp/pl-verify-hexdump | grep -q "48 65 6c 6c 6f"
 if command -v qemu-aarch64-static >/dev/null 2>&1; then
     ./target/release/pl build examples/base64.pl --target aarch64 -o /tmp/pl-verify-release-arm >/dev/null
     timeout 20 qemu-aarch64-static /tmp/pl-verify-release-arm "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
+    ./target/release/pl build examples/hexdump.pl --target aarch64 -o /tmp/pl-verify-hexdump-arm >/dev/null
+    printf "Hello" | timeout 20 qemu-aarch64-static /tmp/pl-verify-hexdump-arm | grep -q "48 65 6c 6c 6f"
 fi
 
 echo "verify: ok"

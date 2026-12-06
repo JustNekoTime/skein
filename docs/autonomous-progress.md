@@ -5,6 +5,14 @@
 
 ## 2026-12-06
 
+### 19:04–19:20 — hexdump без хардкода: file/stdin
+- `examples/hexdump.pl`: аргумент = файл, нет аргумента = stdin.
+- Добавлен `read_stdin_bytes() -> Bytes`: интерпретатор и native
+  stub `pl_read_stdin` (x86-64/ARM64, рост буфера).
+- `verify.sh`: примеры с `/dev/null`, release/native smoke для
+  stdin и file.
+- Дало: 313 тестов, clippy/fmt чисто, все примеры native x86-64/ARM64.
+
 ### 18:36–18:52 — hexdump-пример
 - `examples/hexdump.pl`: offset, 16 байт hex, группы по 8, ASCII,
   padding; демо-файл без аргументов или указанный файл с аргументом.

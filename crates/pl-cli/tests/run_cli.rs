@@ -200,3 +200,34 @@ fn reports_multiple_statement_errors_with_codes() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches("error[PL0100]:").count(), 3, "{stderr}");
 }
+
+#[test]
+fn hexdump_reads_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hexdump.pl");
+    let mut child = Command::new(pl_binary())
+        .args(["run", path.to_str().expect("hexdump path")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn pl run");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"Hello")
+        .expect("write stdin");
+    let output = child.wait_with_output().expect("wait pl run");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "00000000  48 65 6c 6c 6f                                    |Hello           |\n"
+    );
+}

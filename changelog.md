@@ -33,6 +33,14 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 19:04–19:20 — hexdump без хардкода: file/stdin + `read_stdin_bytes`.**
+  `examples/hexdump.pl` больше не создаёт демо-файл: с аргументом
+  дампит файл, без аргументов читает stdin через новый builtin
+  `read_stdin_bytes() -> Bytes` (интерпретатор + native x86-64/ARM64
+  stub `pl_read_stdin`, рост буфера по мере чтения). `verify.sh`
+  прогоняет примеры с `/dev/null` и smoke-тестирует stdin/file на
+  release-бинаре. Дало: 313 тестов, clippy/fmt чисто, все примеры
+  native x86-64/ARM64.
 - **2026-12-06 18:36–18:52 — hexdump-пример.**
   Добавлен `examples/hexdump.pl`: offset `%08x`, 16 байт в hex с
   группами по 8, ASCII-колонка, padding; без аргументов создаёт

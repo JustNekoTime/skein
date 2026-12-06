@@ -11201,6 +11201,16 @@ impl<'a> FunctionLowerer<'a> {
                 self.emit(Inst::BytesGet { dst, src, index });
                 Ok(Some(Value::scalar(Type::Int, dst)))
             }
+            "read_stdin_bytes" => {
+                expect(args, 0)?;
+                let dst = self.alloc_reg(Type::Bytes);
+                self.emit(Inst::Call {
+                    dst: Some(dst),
+                    function: "pl_read_stdin".to_string(),
+                    args: Vec::new(),
+                });
+                Ok(Some(Value::scalar(Type::Bytes, dst)))
+            }
             "bytes_slice" => {
                 expect(args, 3)?;
                 let value = self.lower_ref_arg(&args[0])?;

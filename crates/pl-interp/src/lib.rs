@@ -1815,6 +1815,14 @@ impl Interpreter {
                 }
                 Ok(Value::Unit)
             }
+            Builtin::ReadStdinBytes => {
+                expect_arity(name, &args, 0)?;
+                let mut data = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut data)
+                    .map_err(|error| RuntimeError::new(format!("`read_stdin_bytes`: {error}")))?;
+                Ok(Value::Bytes(data))
+            }
             Builtin::ReadFileBytes => {
                 expect_arity(name, &args, 1)?;
                 let path = expect_str(&args.remove(0), name)?;
@@ -3453,6 +3461,7 @@ enum Builtin {
     TcpAcceptOpt,
     TcpReadOpt,
     ReadFileBytes,
+    ReadStdinBytes,
     WriteFileBytes,
     OsEnv,
     OsRaise,
@@ -3566,6 +3575,7 @@ impl Builtin {
             Builtin::TcpAcceptOpt => "tcp_accept_opt",
             Builtin::TcpReadOpt => "tcp_read_opt",
             Builtin::ReadFileBytes => "read_file_bytes",
+            Builtin::ReadStdinBytes => "read_stdin_bytes",
             Builtin::OsEnv => "os_env",
             Builtin::OsRaise => "os_raise",
             Builtin::WriteFileBytes => "write_file_bytes",
@@ -3697,7 +3707,7 @@ impl Builtin {
             | Builtin::Min
             | Builtin::Max => 2,
             Builtin::Fold => 3,
-            Builtin::Chan => 0,
+            Builtin::Chan | Builtin::ReadStdinBytes => 0,
             Builtin::Send => 2,
             Builtin::Recv | Builtin::Cancel => 1,
             Builtin::Mutex | Builtin::RwLock | Builtin::Shared => 1,
@@ -3785,6 +3795,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("tcp_accept_opt", Builtin::TcpAcceptOpt),
     ("tcp_read_opt", Builtin::TcpReadOpt),
     ("read_file_bytes", Builtin::ReadFileBytes),
+    ("read_stdin_bytes", Builtin::ReadStdinBytes),
     ("os_env", Builtin::OsEnv),
     ("os_raise", Builtin::OsRaise),
     ("write_file_bytes", Builtin::WriteFileBytes),

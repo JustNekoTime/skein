@@ -116,7 +116,7 @@ make verify
 - release-сборка `cargo build --release --locked -p pl-cli` и smoke
   `target/release/pl run`/`build` на `base64.pl` (x86-64 и ARM64).
 
-Текущий gate: **312 тестов**, clippy чист, все примеры native
+Текущий gate: **313 тестов**, clippy чист, все примеры native
 x86-64/ARM64 проходят.
 
 ## Что входит в 0.1.0
