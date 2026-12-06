@@ -511,3 +511,17 @@ the shape; Skein uses a declarative record manifest first, with a future
 
 **What it gave:** 330 tests (17 project tests), clippy/fmt clean,
 `verify.sh` green on x86-64 and ARM64.
+
+## 2026-12-06 21:25–21:50 — Skein 0.2.0 release
+
+**What:** bumped the workspace to `0.2.0`, added the project system release
+notes, updated the release/installation docs and man page, packaged
+`skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz` with a SHA-256 checksum, tagged
+`v0.2.0`, and published the GitHub release.
+
+**Why:** the project system is a new user-facing feature and the 0.1.0 release
+predates it; a minor release keeps the published artifacts consistent with
+`main`.
+
+**What it gave:** 330 tests, clippy/fmt clean, `verify.sh` green on x86-64 and
+ARM64, CI green, and a downloadable 0.2.0 release.

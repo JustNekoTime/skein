@@ -1,8 +1,8 @@
 # Skein - release, packaging, and installation
 
-Current version: **0.1.0**. This is the first public slice of Skein: a
-statically typed language with an interpreter and a native x86-64/ARM64
-backend, not a production runtime.
+Current version: **0.2.0**. This is the second public slice of Skein: a
+statically typed language with an interpreter, a native x86-64/ARM64 backend,
+and a project system. It is still pre-1.0 and not a production runtime.
 
 ## Versioning
 
@@ -12,7 +12,7 @@ backend, not a production runtime.
 - Patch versions contain fixes without intentional breaking changes.
 - The version is set in `Cargo.toml` (`[workspace.package] version`) and
   printed by `skn --version` together with the short git commit and profile:
-  `skn 0.1.0 (38f0d1a, release)`. This makes stale binaries easy to spot.
+  `skn 0.2.0 (38f0d1a, release)`. This makes stale binaries easy to spot.
 - Release tag: `vX.Y.Z`.
 
 ## Artifacts
@@ -21,7 +21,7 @@ backend, not a production runtime.
 
 ```text
 dist/
-  skein-0.1.0-x86_64-unknown-linux-gnu/
+  skein-0.2.0-x86_64-unknown-linux-gnu/
     bin/skn
     LICENSE-APACHE
     LICENSE-MIT
@@ -32,8 +32,8 @@ dist/
     share/doc/skein/*.md
     share/examples/skein/examples/*.kn
     share/man/man1/skn.1
-  skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-  skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+  skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+  skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 The tarball is deterministic as far as the toolchain allows: files are
@@ -97,15 +97,15 @@ On an ARM64 host, `skn build` without `--target` emits an ARM64 ELF.
 From a tarball:
 
 ```sh
-tar -xzf skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-sudo install -m755 skein-0.1.0-x86_64-unknown-linux-gnu/bin/skn /usr/local/bin/skn
-sudo cp -R skein-0.1.0-x86_64-unknown-linux-gnu/share/doc/skein /usr/local/share/doc/
+tar -xzf skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m755 skein-0.2.0-x86_64-unknown-linux-gnu/bin/skn /usr/local/bin/skn
+sudo cp -R skein-0.2.0-x86_64-unknown-linux-gnu/share/doc/skein /usr/local/share/doc/
 ```
 
 Checksum verification:
 
 ```sh
-sha256sum -c skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 ## Packaging
@@ -140,9 +140,9 @@ make verify
 
 Current development gate: **330 tests**, clean clippy, and every example
 passes natively on x86-64 and ARM64. The 0.1.0 release shipped with 313 tests;
-the project system was added after it.
+0.2.0 adds 17 project-system tests.
 
-## What is in 0.1.0
+## What is in 0.2.0
 
 - Lexer, parser, AST, and diagnostics with file:line:column and spans.
 - HM type inference, ADTs, records, trait/impl, generics, and stack effects.
@@ -158,8 +158,14 @@ the project system was added after it.
 - TCP with epoll-wait and cancellation; nonblocking TCP.
 - Logic: non-ground answer tables, answer subsumption/compaction.
 - Grammar: `docs/grammar.md`; linker: `docs/linker.md`.
+- Project system: `skn init` / `skn new`, `skein.skn` (a Skein record
+  manifest), project discovery from subdirectories, and project build steps
+  `install`, `run`, `check`, and `clean`.
+- `skn build --help`, `--release`, `--target`, `-o/--output`, and
+  `out/bin/<name>` output layout; `skn clean`.
+- `docs/projects.md` with the manifest schema and Zig-inspired design notes.
 
-## Known limitations in 0.1.0
+## Known limitations in 0.2.0
 
 - The native backend does not cover the whole language; logic is evaluated
   statically, and ELF patching goes through a standard-library copy.
@@ -181,15 +187,17 @@ the project system was added after it.
   marker impl.
 - Function types `fn(T) -> R`: named function pointers and non-capturing
   lambdas work natively; capturing closures are not supported.
-- There is no package manager/`skein.skn` manifest, REPL, or LSP yet.
+- The project manifest is data-only. There are no dependencies, lockfile,
+  `build.kn` custom steps, build graph caching, `skn test`, or `skn add` yet.
+- There is no dependency manager, REPL, or LSP yet.
 
 ## Release checklist
 
 1. Update the version in `Cargo.toml`.
 2. Update `changelog.md`, `docs/m10-log.md`, and `docs/release.md`.
 3. Run `./scripts/verify.sh`.
-4. Run `./scripts/package.sh`.
-5. Check `tar -tzf`, `sha256sum -c`, `skn --version`, and installation into a
+4. Commit the release changes.
+5. Run `./scripts/package.sh` from the release commit.
+6. Check `tar -tzf`, `sha256sum -c`, `skn --version`, and installation into a
    temporary `PREFIX`.
-6. Commit and tag `vX.Y.Z`.
-7. Publish the tar.gz + `.sha256` (and the source).
+7. Tag `vX.Y.Z` and publish the tar.gz + `.sha256` (and the source).

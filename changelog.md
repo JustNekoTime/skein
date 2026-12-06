@@ -3,6 +3,19 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-06 21:25–21:50 — Skein 0.2.0 release
+
+- Bumped the workspace version to `0.2.0`; the project system is the headline
+  feature. The release ships `skn init`/`new`, `skein.skn`, project discovery,
+  `build install|run|check|clean`, `skn clean`, project-aware `build --help`,
+  `out/bin/<name>` output, and `--release`/`--target`/`-o`.
+- Added `docs/projects.md` and updated README, design, grammar, man page,
+  release docs, and `verify.sh`.
+- Release artifacts: `skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz` and
+  `.sha256`; tag `v0.2.0`.
+- Result: 330 tests, clippy/fmt clean, `verify.sh` green on x86-64 and ARM64;
+  public GitHub release published.
+
 ## 2026-12-06 20:45–21:25 — Project system: `skein.skn`, `skn init`, build steps
 
 - Studied Zig's project workflow (`lib/init/build.zig`, `build.zig.zon`,

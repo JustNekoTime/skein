@@ -5,6 +5,14 @@ Work is done in local commits; each block can be reverted separately.
 
 ## 2026-12-06
 
+### 21:25–21:50 — Skein 0.2.0 release
+- Bumped workspace to `0.2.0`; release notes cover the project system,
+  `skn init`/`new`, `skein.skn`, build steps, discovery, and docs.
+- Updated release/installation docs, man page, changelog, and logs.
+- Packaged `skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz` + `.sha256`,
+  tagged `v0.2.0`, published GitHub release.
+- Result: 330 tests, clippy/fmt clean, verify.sh green x86-64/ARM64, CI green.
+
 ### 20:45–21:25 — Project system: `skein.skn`, `skn init`, build steps
 - Studied Zig's `build.zig`/`build.zig.zon`/`std.Build` workflow for the
   init, step, help, output-layout, and target-option shape.
