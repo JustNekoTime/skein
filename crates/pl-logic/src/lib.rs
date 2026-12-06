@@ -395,6 +395,7 @@ struct Solver<'a> {
     relations: &'a HashMap<String, Relation>,
     tables: HashMap<String, Vec<Vec<LogicTerm>>>,
     steps: usize,
+    calls: usize,
 }
 
 impl<'a> Solver<'a> {
@@ -403,6 +404,7 @@ impl<'a> Solver<'a> {
             relations,
             tables: HashMap::new(),
             steps: 0,
+            calls: 0,
         }
     }
 
@@ -514,9 +516,7 @@ impl<'a> Solver<'a> {
                 .iter()
                 .map(|term| resolve_term(term, subst))
                 .collect();
-            if !row.iter().all(is_ground) {
-                continue;
-            }
+            let row = canonicalize_terms(&row);
             let table = self.tables.get_mut(name).expect("table");
             if !table.iter().any(|existing| existing == &row) {
                 table.push(row);
@@ -723,7 +723,10 @@ impl<'a> Solver<'a> {
             } else {
                 self.tables.get(name).cloned().unwrap_or_default()
             };
+            let call = self.calls;
+            self.calls += 1;
             for row in rows {
+                let row = freshen_terms(&row, call);
                 let mut subst = base.clone();
                 if row
                     .iter()
@@ -790,6 +793,119 @@ fn rebuild_index(relation: &mut Relation) {
                 .or_default()
                 .push(index);
         }
+    }
+}
+
+fn canonicalize_terms(terms: &[LogicTerm]) -> Vec<LogicTerm> {
+    let mut names = HashMap::new();
+    let mut next = 0usize;
+    terms
+        .iter()
+        .map(|term| canonical_term(term, &mut names, &mut next))
+        .collect()
+}
+
+fn canonical_term(
+    term: &LogicTerm,
+    names: &mut HashMap<String, usize>,
+    next: &mut usize,
+) -> LogicTerm {
+    let span = default_span();
+    match term {
+        LogicTerm::Var { name, .. } => {
+            let index = *names.entry(name.clone()).or_insert_with(|| {
+                let index = *next;
+                *next += 1;
+                index
+            });
+            LogicTerm::Var {
+                name: format!("__t{index}"),
+                query: false,
+                span,
+            }
+        }
+        LogicTerm::Atom { name, .. } => LogicTerm::Atom {
+            name: name.clone(),
+            span,
+        },
+        LogicTerm::Int { value, .. } => LogicTerm::Int {
+            value: *value,
+            span,
+        },
+        LogicTerm::Float { value, .. } => LogicTerm::Float {
+            value: *value,
+            span,
+        },
+        LogicTerm::Str { value, .. } => LogicTerm::Str {
+            value: value.clone(),
+            span,
+        },
+        LogicTerm::Bool { value, .. } => LogicTerm::Bool {
+            value: *value,
+            span,
+        },
+        LogicTerm::Unit { .. } => LogicTerm::Unit { span },
+        LogicTerm::List { items, .. } => LogicTerm::List {
+            items: items
+                .iter()
+                .map(|item| canonical_term(item, names, next))
+                .collect(),
+            span,
+        },
+        LogicTerm::Record { fields, .. } => LogicTerm::Record {
+            fields: fields
+                .iter()
+                .map(|(name, value)| (name.clone(), canonical_term(value, names, next)))
+                .collect(),
+            span,
+        },
+    }
+}
+
+fn freshen_terms(terms: &[LogicTerm], call: usize) -> Vec<LogicTerm> {
+    terms.iter().map(|term| freshen_term(term, call)).collect()
+}
+
+fn freshen_term(term: &LogicTerm, call: usize) -> LogicTerm {
+    let span = default_span();
+    match term {
+        LogicTerm::Var { name, .. } => LogicTerm::Var {
+            name: format!("__c{call}_{name}"),
+            query: false,
+            span,
+        },
+        LogicTerm::Atom { name, .. } => LogicTerm::Atom {
+            name: name.clone(),
+            span,
+        },
+        LogicTerm::Int { value, .. } => LogicTerm::Int {
+            value: *value,
+            span,
+        },
+        LogicTerm::Float { value, .. } => LogicTerm::Float {
+            value: *value,
+            span,
+        },
+        LogicTerm::Str { value, .. } => LogicTerm::Str {
+            value: value.clone(),
+            span,
+        },
+        LogicTerm::Bool { value, .. } => LogicTerm::Bool {
+            value: *value,
+            span,
+        },
+        LogicTerm::Unit { .. } => LogicTerm::Unit { span },
+        LogicTerm::List { items, .. } => LogicTerm::List {
+            items: items.iter().map(|item| freshen_term(item, call)).collect(),
+            span,
+        },
+        LogicTerm::Record { fields, .. } => LogicTerm::Record {
+            fields: fields
+                .iter()
+                .map(|(name, value)| (name.clone(), freshen_term(value, call)))
+                .collect(),
+            span,
+        },
     }
 }
 

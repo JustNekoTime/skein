@@ -52,13 +52,14 @@
   и слиянием верхнего блока; shared arena 64 MiB с chunk free-list.
 - **ELF:** ELF64 little-endian, таблица секций; нет program headers/reлокаций
   в API stdlib.
-- **M5:** полу-наивная delta-таблицация со стратификацией негации;
-  suspension/resume и non-ground `not` покрыты тестами.
+- **M5:** delta-таблицация со стратификацией негации, канонизацией и
+  freshening негрунтовых answer-таблиц; suspension/resume и non-ground
+  `not` покрыты тестами. Нет answer subsumption/restraint.
 - **Диагностика:** один span/ошибка за запуск; multi-error не собирается.
 
 ## M10 — прогресс
 
-M10a–f.40 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.41 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -76,7 +77,7 @@ M10a–f.40 закрыты (см. [m10-log.md](m10-log.md)):
   nested/recursive generic ADTs/functions, traits, modules, open records,
   stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/
   borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/
-  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs.
+  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answer tables, grammar/linker docs.
 
 M10f закрыт. Остаточные ограничения: owned Ref внутри агрегатов/
 возвратов и borrowed-source pipelines.

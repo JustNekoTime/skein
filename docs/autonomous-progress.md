@@ -5,6 +5,19 @@
 
 ## 2026-12-06
 
+### 13:06–13:25 — logic non-ground answers, grammar и linker docs
+- `pl-logic`: answer-таблицы хранят негрунтовые строки с канонизацией
+  переменных и freshening при lookup; `add_rows` больше не отбрасывает
+  non-ground ответы. Добавлен тест `query`/modules/non-ground answers
+  в интерпретаторе и native logic.
+- `docs/grammar.md` + golden AST `crates/pl-parser/tests/golden/` и
+  разбор всех `examples/*.pl`.
+- `docs/linker.md`: сегменты, символы, x86-64/AArch64 релокации,
+  секции ELF и ограничения.
+- M5-polish/грамматика/линкер отмечены закрытыми; остаётся answer
+  subsumption/restraint и owned Ref в агрегатах/возвратах.
+- Дало: 283 теста (с golden), clippy чист.
+
 ### 12:45–13:06 — owned temporary refs и fs-отмена
 - `&temp` Ref-боксы получили владение: `owned_refs`/
   `owned_boxed_refs`/`claimed_refs`; Drop освобождает inner + box,

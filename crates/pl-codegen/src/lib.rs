@@ -4772,11 +4772,19 @@ mod tests {
              \x20 N is 7 and parent(\"Alice\", S)\n\
              }\n\
              table numbered/2\n\
+             mod lg {\n\
+             \x20 rel q(Int)\n\
+             \x20 fact q(1)\n\
+             \x20 rel p(X: Int) { q(Y) }\n\
+             \x20 table p/1\n\
+             }\n\
              fn main() {\n\
              \x20 for sol in solve ancestor(\"Alice\", ?who) { println(sol.who) }\n\
              \x20 for sol in solve numbered(?n, ?s) { println(sol.n); println(sol.s) }\n\
+             \x20 println(len(query p(1)))\n\
+             \x20 println(len(solve p(2)))\n\
              }";
-        let expected = "Bob\nCarol\n7\nBob\n";
+        let expected = "Bob\nCarol\n7\nBob\n1\n1\n";
         let elf = compile_src(source);
         let output = run_elf(&elf);
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected);

@@ -33,6 +33,13 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 13:06–13:25 — logic non-ground answers, grammar и linker docs.**
+  `pl-logic` хранит негрунтовые answer-строки с канонизацией переменных
+  и freshening при lookup; добавлены тесты `query`/modules/non-ground
+  answers. Созданы `docs/grammar.md` с golden AST и разбором всех
+  примеров, `docs/linker.md` с сегментами/символами/релокациями.
+  M5-polish, грамматика и линкер закрыты; остаётся answer
+  subsumption/restraint. Дало: 283 теста.
 - **2026-12-06 12:45–13:06 — owned temporary refs и fs-отмена.**
   `&temp` Ref-боксы получили владение (`owned_refs`/`owned_boxed_refs`/
   `claimed_refs`); Drop освобождает inner и box, alias не даёт

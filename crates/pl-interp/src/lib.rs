@@ -5121,6 +5121,24 @@ fn main() { println(len(solve a(?x))) }"#,
     }
 
     #[test]
+    fn runs_logic_non_ground_answers_query_and_modules() {
+        let output = run_src(
+            r#"mod lg {
+  rel q(Int)
+  fact q(1)
+  rel p(X: Int) { q(Y) }
+  table p/1
+}
+fn main() {
+  println(len(query p(1)))
+  println(len(solve p(2)))
+}"#,
+        )
+        .unwrap();
+        assert_eq!(output, "1\n1\n");
+    }
+
+    #[test]
     fn runs_logic_double_recursive_tabling() {
         let output = run_src(
             r#"rel edge(Str, Str)

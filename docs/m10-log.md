@@ -280,3 +280,21 @@ box, alias не приводит к double-free, `&local` остаётся
 **Что дало:** 280 тестов, clippy чист, все примеры native
 x86-64/ARM64. Осталось: owned Ref внутри агрегатов/возвратов,
 borrowed-source pipelines, M5-polish/грамматика/линкер.
+
+## 2026-12-06 13:06–13:25 — Non-ground logic answers, grammar и linker docs
+
+**Что:** answer-таблицы `pl-logic` теперь хранят негрунтовые строки:
+переменные канонизируются (`__tN`) для дедупликации и freshening'а
+(`__c{call}_...`) при lookup. Добавлены тесты `query`/modules/
+non-ground answers в интерпретаторе и native logic. Созданы
+`docs/grammar.md` с golden AST (`crates/pl-parser/tests/golden/`) и
+разбором всех `examples/*.pl`, а также `docs/linker.md` с раскладкой
+сегментов, таблицей символов и поддерживаемыми x86-64/AArch64
+релокациями.
+
+**Зачем:** закрыть M5-polish в поддерживаемом подмножестве и
+не-runtime пункты грамматики/линкера.
+
+**Что дало:** 283 теста, clippy чист. M5-polish, грамматика и линкер
+отмечены закрытыми; остаётся answer subsumption/restraint и owned Ref
+в агрегатах/возвратах.

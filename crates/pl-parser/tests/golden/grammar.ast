@@ -1,0 +1,1323 @@
+Program {
+    items: [
+        Trait(
+            TraitDecl {
+                is_pub: false,
+                name: Ident {
+                    name: "Render",
+                    span: Span,
+                },
+                params: [
+                    Ident {
+                        name: "T",
+                        span: Span,
+                    },
+                ],
+                methods: [
+                    TraitMethodDecl {
+                        name: Ident {
+                            name: "render",
+                            span: Span,
+                        },
+                        params: [
+                            Param {
+                                name: Ident {
+                                    name: "x",
+                                    span: Span,
+                                },
+                                ty: Named {
+                                    path: [
+                                        Ident {
+                                            name: "T",
+                                            span: Span,
+                                        },
+                                    ],
+                                    args: [],
+                                    span: Span,
+                                },
+                                span: Span,
+                            },
+                        ],
+                        ret: Some(
+                            Named {
+                                path: [
+                                    Ident {
+                                        name: "Str",
+                                        span: Span,
+                                    },
+                                ],
+                                args: [],
+                                span: Span,
+                            },
+                        ),
+                        body: None,
+                        span: Span,
+                    },
+                ],
+                span: Span,
+            },
+        ),
+        Impl(
+            ImplDecl {
+                type_params: [],
+                trait_name: Ident {
+                    name: "Render",
+                    span: Span,
+                },
+                trait_args: [
+                    Named {
+                        path: [
+                            Ident {
+                                name: "Int",
+                                span: Span,
+                            },
+                        ],
+                        args: [],
+                        span: Span,
+                    },
+                ],
+                methods: [
+                    FnDecl {
+                        is_pub: false,
+                        is_async: false,
+                        name: Ident {
+                            name: "render",
+                            span: Span,
+                        },
+                        lifetimes: [],
+                        type_params: [],
+                        params: [
+                            Param {
+                                name: Ident {
+                                    name: "x",
+                                    span: Span,
+                                },
+                                ty: Named {
+                                    path: [
+                                        Ident {
+                                            name: "Int",
+                                            span: Span,
+                                        },
+                                    ],
+                                    args: [],
+                                    span: Span,
+                                },
+                                span: Span,
+                            },
+                        ],
+                        ret: Some(
+                            Named {
+                                path: [
+                                    Ident {
+                                        name: "Str",
+                                        span: Span,
+                                    },
+                                ],
+                                args: [],
+                                span: Span,
+                            },
+                        ),
+                        body: Block {
+                            stmts: [
+                                Expr(
+                                    Str {
+                                        value: "int:{x}",
+                                        span: Span,
+                                    },
+                                ),
+                            ],
+                            span: Span,
+                        },
+                        span: Span,
+                    },
+                ],
+                span: Span,
+            },
+        ),
+        Type(
+            TypeDecl {
+                is_pub: false,
+                is_linear: false,
+                name: Ident {
+                    name: "Option",
+                    span: Span,
+                },
+                params: [
+                    Ident {
+                        name: "T",
+                        span: Span,
+                    },
+                ],
+                value: Sum {
+                    variants: [
+                        Named {
+                            path: [
+                                Ident {
+                                    name: "None",
+                                    span: Span,
+                                },
+                            ],
+                            args: [],
+                            span: Span,
+                        },
+                        Named {
+                            path: [
+                                Ident {
+                                    name: "Some",
+                                    span: Span,
+                                },
+                            ],
+                            args: [
+                                Named {
+                                    path: [
+                                        Ident {
+                                            name: "T",
+                                            span: Span,
+                                        },
+                                    ],
+                                    args: [],
+                                    span: Span,
+                                },
+                            ],
+                            span: Span,
+                        },
+                    ],
+                    span: Span,
+                },
+                span: Span,
+            },
+        ),
+        Type(
+            TypeDecl {
+                is_pub: false,
+                is_linear: false,
+                name: Ident {
+                    name: "Pair",
+                    span: Span,
+                },
+                params: [
+                    Ident {
+                        name: "A",
+                        span: Span,
+                    },
+                    Ident {
+                        name: "B",
+                        span: Span,
+                    },
+                ],
+                value: Record {
+                    fields: [
+                        (
+                            Ident {
+                                name: "first",
+                                span: Span,
+                            },
+                            Named {
+                                path: [
+                                    Ident {
+                                        name: "A",
+                                        span: Span,
+                                    },
+                                ],
+                                args: [],
+                                span: Span,
+                            },
+                        ),
+                        (
+                            Ident {
+                                name: "second",
+                                span: Span,
+                            },
+                            Named {
+                                path: [
+                                    Ident {
+                                        name: "B",
+                                        span: Span,
+                                    },
+                                ],
+                                args: [],
+                                span: Span,
+                            },
+                        ),
+                    ],
+                    open: false,
+                    tail: None,
+                    span: Span,
+                },
+                span: Span,
+            },
+        ),
+        Type(
+            TypeDecl {
+                is_pub: false,
+                is_linear: true,
+                name: Ident {
+                    name: "Token",
+                    span: Span,
+                },
+                params: [],
+                value: Record {
+                    fields: [
+                        (
+                            Ident {
+                                name: "id",
+                                span: Span,
+                            },
+                            Named {
+                                path: [
+                                    Ident {
+                                        name: "u64",
+                                        span: Span,
+                                    },
+                                ],
+                                args: [],
+                                span: Span,
+                            },
+                        ),
+                    ],
+                    open: false,
+                    tail: None,
+                    span: Span,
+                },
+                span: Span,
+            },
+        ),
+        Mod(
+            ModDecl {
+                is_pub: false,
+                name: Ident {
+                    name: "logic",
+                    span: Span,
+                },
+                items: [
+                    Rel(
+                        RelDecl {
+                            is_pub: false,
+                            name: Ident {
+                                name: "edge",
+                                span: Span,
+                            },
+                            params: [
+                                LogicParam {
+                                    name: None,
+                                    ty: Named {
+                                        path: [
+                                            Ident {
+                                                name: "Str",
+                                                span: Span,
+                                            },
+                                        ],
+                                        args: [],
+                                        span: Span,
+                                    },
+                                    span: Span,
+                                },
+                                LogicParam {
+                                    name: None,
+                                    ty: Named {
+                                        path: [
+                                            Ident {
+                                                name: "Str",
+                                                span: Span,
+                                            },
+                                        ],
+                                        args: [],
+                                        span: Span,
+                                    },
+                                    span: Span,
+                                },
+                            ],
+                            clauses: [],
+                            span: Span,
+                        },
+                    ),
+                    Fact(
+                        FactDecl {
+                            name: Ident {
+                                name: "edge",
+                                span: Span,
+                            },
+                            args: [
+                                Str {
+                                    value: "a",
+                                    span: Span,
+                                },
+                                Str {
+                                    value: "b",
+                                    span: Span,
+                                },
+                            ],
+                            span: Span,
+                        },
+                    ),
+                    Fact(
+                        FactDecl {
+                            name: Ident {
+                                name: "edge",
+                                span: Span,
+                            },
+                            args: [
+                                Str {
+                                    value: "b",
+                                    span: Span,
+                                },
+                                Str {
+                                    value: "c",
+                                    span: Span,
+                                },
+                            ],
+                            span: Span,
+                        },
+                    ),
+                    Rel(
+                        RelDecl {
+                            is_pub: false,
+                            name: Ident {
+                                name: "path",
+                                span: Span,
+                            },
+                            params: [
+                                LogicParam {
+                                    name: Some(
+                                        Ident {
+                                            name: "A",
+                                            span: Span,
+                                        },
+                                    ),
+                                    ty: Named {
+                                        path: [
+                                            Ident {
+                                                name: "Str",
+                                                span: Span,
+                                            },
+                                        ],
+                                        args: [],
+                                        span: Span,
+                                    },
+                                    span: Span,
+                                },
+                                LogicParam {
+                                    name: Some(
+                                        Ident {
+                                            name: "B",
+                                            span: Span,
+                                        },
+                                    ),
+                                    ty: Named {
+                                        path: [
+                                            Ident {
+                                                name: "Str",
+                                                span: Span,
+                                            },
+                                        ],
+                                        args: [],
+                                        span: Span,
+                                    },
+                                    span: Span,
+                                },
+                            ],
+                            clauses: [
+                                Or {
+                                    goals: [
+                                        Atom {
+                                            name: "edge",
+                                            args: [
+                                                Var {
+                                                    name: "A",
+                                                    query: false,
+                                                    span: Span,
+                                                },
+                                                Var {
+                                                    name: "B",
+                                                    query: false,
+                                                    span: Span,
+                                                },
+                                            ],
+                                            span: Span,
+                                        },
+                                        And {
+                                            goals: [
+                                                Atom {
+                                                    name: "path",
+                                                    args: [
+                                                        Var {
+                                                            name: "A",
+                                                            query: false,
+                                                            span: Span,
+                                                        },
+                                                        Var {
+                                                            name: "M",
+                                                            query: false,
+                                                            span: Span,
+                                                        },
+                                                    ],
+                                                    span: Span,
+                                                },
+                                                Atom {
+                                                    name: "path",
+                                                    args: [
+                                                        Var {
+                                                            name: "M",
+                                                            query: false,
+                                                            span: Span,
+                                                        },
+                                                        Var {
+                                                            name: "B",
+                                                            query: false,
+                                                            span: Span,
+                                                        },
+                                                    ],
+                                                    span: Span,
+                                                },
+                                            ],
+                                            span: Span,
+                                        },
+                                    ],
+                                    span: Span,
+                                },
+                            ],
+                            span: Span,
+                        },
+                    ),
+                    Table(
+                        TableDecl {
+                            name: Ident {
+                                name: "path",
+                                span: Span,
+                            },
+                            arity: 2,
+                            span: Span,
+                        },
+                    ),
+                ],
+                span: Span,
+            },
+        ),
+        Use(
+            UseDecl {
+                path: [
+                    Ident {
+                        name: "logic",
+                        span: Span,
+                    },
+                    Ident {
+                        name: "edge",
+                        span: Span,
+                    },
+                ],
+                glob: false,
+                span: Span,
+            },
+        ),
+        Use(
+            UseDecl {
+                path: [
+                    Ident {
+                        name: "logic",
+                        span: Span,
+                    },
+                ],
+                glob: true,
+                span: Span,
+            },
+        ),
+        Fn(
+            FnDecl {
+                is_pub: false,
+                is_async: true,
+                name: Ident {
+                    name: "identity",
+                    span: Span,
+                },
+                lifetimes: [],
+                type_params: [
+                    TypeParam {
+                        name: Ident {
+                            name: "T",
+                            span: Span,
+                        },
+                        bounds: [],
+                        span: Span,
+                    },
+                ],
+                params: [
+                    Param {
+                        name: Ident {
+                            name: "x",
+                            span: Span,
+                        },
+                        ty: Named {
+                            path: [
+                                Ident {
+                                    name: "T",
+                                    span: Span,
+                                },
+                            ],
+                            args: [],
+                            span: Span,
+                        },
+                        span: Span,
+                    },
+                ],
+                ret: Some(
+                    Named {
+                        path: [
+                            Ident {
+                                name: "T",
+                                span: Span,
+                            },
+                        ],
+                        args: [],
+                        span: Span,
+                    },
+                ),
+                body: Block {
+                    stmts: [
+                        Expr(
+                            Ident(
+                                Ident {
+                                    name: "x",
+                                    span: Span,
+                                },
+                            ),
+                        ),
+                    ],
+                    span: Span,
+                },
+                span: Span,
+            },
+        ),
+        Fn(
+            FnDecl {
+                is_pub: false,
+                is_async: false,
+                name: Ident {
+                    name: "main",
+                    span: Span,
+                },
+                lifetimes: [],
+                type_params: [],
+                params: [
+                    Param {
+                        name: Ident {
+                            name: "args",
+                            span: Span,
+                        },
+                        ty: List {
+                            inner: Named {
+                                path: [
+                                    Ident {
+                                        name: "Str",
+                                        span: Span,
+                                    },
+                                ],
+                                args: [],
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        span: Span,
+                    },
+                ],
+                ret: None,
+                body: Block {
+                    stmts: [
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "xs",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: List {
+                                items: [
+                                    Int {
+                                        value: 1,
+                                        suffix: None,
+                                        span: Span,
+                                    },
+                                    Int {
+                                        value: 2,
+                                        suffix: None,
+                                        span: Span,
+                                    },
+                                    Int {
+                                        value: 3,
+                                        suffix: None,
+                                        span: Span,
+                                    },
+                                ],
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "rec",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Record {
+                                fields: [
+                                    (
+                                        Ident {
+                                            name: "name",
+                                            span: Span,
+                                        },
+                                        Str {
+                                            value: "Ada",
+                                            span: Span,
+                                        },
+                                    ),
+                                    (
+                                        Ident {
+                                            name: "age",
+                                            span: Span,
+                                        },
+                                        Int {
+                                            value: 36,
+                                            suffix: None,
+                                            span: Span,
+                                        },
+                                    ),
+                                ],
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: true,
+                            name: Ident {
+                                name: "i",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Int {
+                                value: 0,
+                                suffix: None,
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        While {
+                            cond: Binary {
+                                op: Lt,
+                                lhs: Ident(
+                                    Ident {
+                                        name: "i",
+                                        span: Span,
+                                    },
+                                ),
+                                rhs: Call {
+                                    callee: Ident(
+                                        Ident {
+                                            name: "len",
+                                            span: Span,
+                                        },
+                                    ),
+                                    args: [
+                                        Ident(
+                                            Ident {
+                                                name: "xs",
+                                                span: Span,
+                                            },
+                                        ),
+                                    ],
+                                    span: Span,
+                                },
+                                span: Span,
+                            },
+                            body: Block {
+                                stmts: [
+                                    Assign {
+                                        target: Ident(
+                                            Ident {
+                                                name: "i",
+                                                span: Span,
+                                            },
+                                        ),
+                                        value: Binary {
+                                            op: Add,
+                                            lhs: Ident(
+                                                Ident {
+                                                    name: "i",
+                                                    span: Span,
+                                                },
+                                            ),
+                                            rhs: Int {
+                                                value: 1,
+                                                suffix: None,
+                                                span: Span,
+                                            },
+                                            span: Span,
+                                        },
+                                        span: Span,
+                                    },
+                                ],
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        For {
+                            name: Ident {
+                                name: "x",
+                                span: Span,
+                            },
+                            iterable: Ident(
+                                Ident {
+                                    name: "xs",
+                                    span: Span,
+                                },
+                            ),
+                            body: Block {
+                                stmts: [
+                                    Expr(
+                                        If {
+                                            cond: Binary {
+                                                op: Gt,
+                                                lhs: Ident(
+                                                    Ident {
+                                                        name: "x",
+                                                        span: Span,
+                                                    },
+                                                ),
+                                                rhs: Int {
+                                                    value: 1,
+                                                    suffix: None,
+                                                    span: Span,
+                                                },
+                                                span: Span,
+                                            },
+                                            then_block: Block {
+                                                stmts: [
+                                                    Expr(
+                                                        Call {
+                                                            callee: Ident(
+                                                                Ident {
+                                                                    name: "print",
+                                                                    span: Span,
+                                                                },
+                                                            ),
+                                                            args: [
+                                                                Ident(
+                                                                    Ident {
+                                                                        name: "x",
+                                                                        span: Span,
+                                                                    },
+                                                                ),
+                                                            ],
+                                                            span: Span,
+                                                        },
+                                                    ),
+                                                ],
+                                                span: Span,
+                                            },
+                                            else_branch: Some(
+                                                Block(
+                                                    Block {
+                                                        stmts: [
+                                                            Expr(
+                                                                Call {
+                                                                    callee: Ident(
+                                                                        Ident {
+                                                                            name: "print",
+                                                                            span: Span,
+                                                                        },
+                                                                    ),
+                                                                    args: [
+                                                                        Int {
+                                                                            value: 0,
+                                                                            suffix: None,
+                                                                            span: Span,
+                                                                        },
+                                                                    ],
+                                                                    span: Span,
+                                                                },
+                                                            ),
+                                                        ],
+                                                        span: Span,
+                                                    },
+                                                ),
+                                            ),
+                                            span: Span,
+                                        },
+                                    ),
+                                ],
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Expr(
+                            Match {
+                                scrutinee: Ident(
+                                    Ident {
+                                        name: "rec",
+                                        span: Span,
+                                    },
+                                ),
+                                arms: [
+                                    MatchArm {
+                                        pattern: Record {
+                                            fields: [
+                                                (
+                                                    Ident {
+                                                        name: "name",
+                                                        span: Span,
+                                                    },
+                                                    None,
+                                                ),
+                                                (
+                                                    Ident {
+                                                        name: "age",
+                                                        span: Span,
+                                                    },
+                                                    None,
+                                                ),
+                                            ],
+                                            span: Span,
+                                        },
+                                        guard: Some(
+                                            Binary {
+                                                op: Gt,
+                                                lhs: Ident(
+                                                    Ident {
+                                                        name: "age",
+                                                        span: Span,
+                                                    },
+                                                ),
+                                                rhs: Int {
+                                                    value: 0,
+                                                    suffix: None,
+                                                    span: Span,
+                                                },
+                                                span: Span,
+                                            },
+                                        ),
+                                        body: Call {
+                                            callee: Ident(
+                                                Ident {
+                                                    name: "println",
+                                                    span: Span,
+                                                },
+                                            ),
+                                            args: [
+                                                Ident(
+                                                    Ident {
+                                                        name: "name",
+                                                        span: Span,
+                                                    },
+                                                ),
+                                            ],
+                                            span: Span,
+                                        },
+                                        span: Span,
+                                    },
+                                    MatchArm {
+                                        pattern: Wildcard {
+                                            span: Span,
+                                        },
+                                        guard: None,
+                                        body: Call {
+                                            callee: Ident(
+                                                Ident {
+                                                    name: "println",
+                                                    span: Span,
+                                                },
+                                            ),
+                                            args: [
+                                                Str {
+                                                    value: "?",
+                                                    span: Span,
+                                                },
+                                            ],
+                                            span: Span,
+                                        },
+                                        span: Span,
+                                    },
+                                ],
+                                span: Span,
+                            },
+                        ),
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "f",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Lambda {
+                                params: [
+                                    Ident {
+                                        name: "x",
+                                        span: Span,
+                                    },
+                                ],
+                                body: Binary {
+                                    op: Add,
+                                    lhs: Ident(
+                                        Ident {
+                                            name: "x",
+                                            span: Span,
+                                        },
+                                    ),
+                                    rhs: Int {
+                                        value: 1,
+                                        suffix: None,
+                                        span: Span,
+                                    },
+                                    span: Span,
+                                },
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "n",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Call {
+                                callee: Ident(
+                                    Ident {
+                                        name: "f",
+                                        span: Span,
+                                    },
+                                ),
+                                args: [
+                                    Int {
+                                        value: 41,
+                                        suffix: None,
+                                        span: Span,
+                                    },
+                                ],
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "r",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Ref {
+                                mutable: false,
+                                expr: Ident(
+                                    Ident {
+                                        name: "rec",
+                                        span: Span,
+                                    },
+                                ),
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "v",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Unary {
+                                op: Deref,
+                                expr: Ident(
+                                    Ident {
+                                        name: "r",
+                                        span: Span,
+                                    },
+                                ),
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "t",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Spawn {
+                                block: Block {
+                                    stmts: [
+                                        Expr(
+                                            Call {
+                                                callee: Ident(
+                                                    Ident {
+                                                        name: "identity",
+                                                        span: Span,
+                                                    },
+                                                ),
+                                                args: [
+                                                    Int {
+                                                        value: 1,
+                                                        suffix: None,
+                                                        span: Span,
+                                                    },
+                                                ],
+                                                span: Span,
+                                            },
+                                        ),
+                                    ],
+                                    span: Span,
+                                },
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "got",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Await {
+                                expr: Ident(
+                                    Ident {
+                                        name: "t",
+                                        span: Span,
+                                    },
+                                ),
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "opts",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: List {
+                                items: [
+                                    Call {
+                                        callee: Ident(
+                                            Ident {
+                                                name: "Some",
+                                                span: Span,
+                                            },
+                                        ),
+                                        args: [
+                                            Int {
+                                                value: 1,
+                                                suffix: None,
+                                                span: Span,
+                                            },
+                                        ],
+                                        span: Span,
+                                    },
+                                    Ident(
+                                        Ident {
+                                            name: "None",
+                                            span: Span,
+                                        },
+                                    ),
+                                ],
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "b",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Bytes {
+                                value: [
+                                    0,
+                                    1,
+                                ],
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Let {
+                            mutable: false,
+                            name: Ident {
+                                name: "s",
+                                span: Span,
+                            },
+                            ty: None,
+                            value: Str {
+                                value: "value={n} {v}",
+                                span: Span,
+                            },
+                            span: Span,
+                        },
+                        Expr(
+                            Call {
+                                callee: Ident(
+                                    Ident {
+                                        name: "println",
+                                        span: Span,
+                                    },
+                                ),
+                                args: [
+                                    Solve {
+                                        goal: Atom {
+                                            name: "path",
+                                            args: [
+                                                Str {
+                                                    value: "a",
+                                                    span: Span,
+                                                },
+                                                Var {
+                                                    name: "who",
+                                                    query: true,
+                                                    span: Span,
+                                                },
+                                            ],
+                                            span: Span,
+                                        },
+                                        span: Span,
+                                    },
+                                ],
+                                span: Span,
+                            },
+                        ),
+                        Expr(
+                            Call {
+                                callee: Ident(
+                                    Ident {
+                                        name: "println",
+                                        span: Span,
+                                    },
+                                ),
+                                args: [
+                                    Solve {
+                                        goal: Atom {
+                                            name: "path",
+                                            args: [
+                                                Str {
+                                                    value: "a",
+                                                    span: Span,
+                                                },
+                                                Str {
+                                                    value: "c",
+                                                    span: Span,
+                                                },
+                                            ],
+                                            span: Span,
+                                        },
+                                        span: Span,
+                                    },
+                                ],
+                                span: Span,
+                            },
+                        ),
+                        Expr(
+                            Call {
+                                callee: Ident(
+                                    Ident {
+                                        name: "println",
+                                        span: Span,
+                                    },
+                                ),
+                                args: [
+                                    Ident(
+                                        Ident {
+                                            name: "got",
+                                            span: Span,
+                                        },
+                                    ),
+                                ],
+                                span: Span,
+                            },
+                        ),
+                        Expr(
+                            Call {
+                                callee: Ident(
+                                    Ident {
+                                        name: "println",
+                                        span: Span,
+                                    },
+                                ),
+                                args: [
+                                    Call {
+                                        callee: Ident(
+                                            Ident {
+                                                name: "len",
+                                                span: Span,
+                                            },
+                                        ),
+                                        args: [
+                                            Ident(
+                                                Ident {
+                                                    name: "opts",
+                                                    span: Span,
+                                                },
+                                            ),
+                                        ],
+                                        span: Span,
+                                    },
+                                ],
+                                span: Span,
+                            },
+                        ),
+                        Expr(
+                            Call {
+                                callee: Ident(
+                                    Ident {
+                                        name: "println",
+                                        span: Span,
+                                    },
+                                ),
+                                args: [
+                                    Call {
+                                        callee: Ident(
+                                            Ident {
+                                                name: "len",
+                                                span: Span,
+                                            },
+                                        ),
+                                        args: [
+                                            Ident(
+                                                Ident {
+                                                    name: "b",
+                                                    span: Span,
+                                                },
+                                            ),
+                                        ],
+                                        span: Span,
+                                    },
+                                ],
+                                span: Span,
+                            },
+                        ),
+                        Expr(
+                            Call {
+                                callee: Ident(
+                                    Ident {
+                                        name: "println",
+                                        span: Span,
+                                    },
+                                ),
+                                args: [
+                                    Ident(
+                                        Ident {
+                                            name: "s",
+                                            span: Span,
+                                        },
+                                    ),
+                                ],
+                                span: Span,
+                            },
+                        ),
+                    ],
+                    span: Span,
+                },
+                span: Span,
+            },
+        ),
+    ],
+    span: Span,
+}

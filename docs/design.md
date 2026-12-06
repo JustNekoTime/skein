@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.38 — 277.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.41 — 283.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1187,7 +1187,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 280 тестов после M10a–f.40 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs).
+- 283 теста после M10a–f.41 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs).
 
 ---
 
@@ -1373,7 +1373,7 @@ fn main() {
 - [x] **M4-polish/DWARF:** line info для native (M10c).
 - [x] **M10f.9:** envp/auxv, TLS, сигналы.
 - [x] **M5:** логика с cut, typed solutions, индексированием и таблизацией.
-- [ ] **M5-polish:** полная SLG suspension, `query` sugar, modules.
+- [x] **M5-polish:** негрунтовые answer tables, `query` sugar, modules; answer subsumption/restraint — ограничение.
 - [x] **M6a:** spawn/await, async fn, пул воркеров, --threads N, sleep.
 - [x] **M6b:** Chan/Mutex/RwLock/Shared между задачами.
 - [x] **M6-polish:** work-stealing, TCP echo-сервер.
@@ -1427,9 +1427,9 @@ fn main() {
 - [x] **M10f.38:** refcounted handle returns with escape clone.
 - [x] **M10f.39:** full native ownership: aggregates, containers, spawn, list builtins, boxed locals and text temporaries.
 - [x] **M10f.40:** owned temporary refs and native fs-cancellation coverage.
+- [x] **M10f.41:** non-ground logic answer tables, grammar and linker documentation.
 - [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
-- [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
+- [x] **Грамматика:** `docs/grammar.md`, golden AST и разбор всех `examples/*.pl`.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.
-- [ ] **Линкер:** формат object-файлов Cranelift, таблицы символов,
-  поддерживаемые релокации, layout сегментов.
+- [x] **Линкер:** `docs/linker.md` — object-файлы Cranelift, таблицы символов, релокации и layout сегментов.
