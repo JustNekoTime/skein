@@ -61,7 +61,7 @@ fn run_lex(path: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            print_diagnostic(path, &src, &error.message, error.span);
+            print_diagnostic(path, &src, error.code, &error.message, error.span);
             ExitCode::FAILURE
         }
     }
@@ -76,15 +76,17 @@ fn run_parse(path: &str) -> ExitCode {
         }
     };
 
-    match pl_parser::parse_source(&src) {
-        Ok(program) => {
-            println!("{program:#?}");
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            print_diagnostic(path, &src, &error.message, error.span);
-            ExitCode::FAILURE
-        }
+    let (program, errors) = pl_parser::parse_source_all(&src);
+    if let Some(program) = program {
+        println!("{program:#?}");
+    }
+    for error in &errors {
+        print_diagnostic(path, &src, error.code, &error.message, error.span);
+    }
+    if errors.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -98,32 +100,24 @@ fn run_check(path: &str, args: &[String]) -> ExitCode {
         }
     };
 
-    let program = match pl_parser::parse_source(&src) {
+    let program = match parse_or_report(path, &src) {
         Ok(program) => program,
-        Err(error) => {
-            print_diagnostic(path, &src, &error.message, error.span);
-            return ExitCode::FAILURE;
-        }
+        Err(()) => return ExitCode::FAILURE,
     };
 
-    match pl_types::check(&program) {
-        Ok(output) => {
-            println!("check ok: {} functions", output.functions.len());
-            for ((name, signature), (_, effect)) in
-                output.functions.iter().zip(output.effects.iter())
-            {
-                println!("  {name}: {signature}");
-                if show_effects {
-                    println!("    effect: {effect}");
-                }
-            }
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            print_diagnostic(path, &src, &error.message, error.span);
-            ExitCode::FAILURE
+    let report = pl_types::check_all(&program);
+    if print_type_report(path, &src, &report) {
+        return ExitCode::FAILURE;
+    }
+    let output = report.output;
+    println!("check ok: {} functions", output.functions.len());
+    for ((name, signature), (_, effect)) in output.functions.iter().zip(output.effects.iter()) {
+        println!("  {name}: {signature}");
+        if show_effects {
+            println!("    effect: {effect}");
         }
     }
+    ExitCode::SUCCESS
 }
 
 fn run_run(path: &str, args: &[String]) -> ExitCode {
@@ -135,12 +129,9 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
         }
     };
 
-    let program = match pl_parser::parse_source(&src) {
+    let program = match parse_or_report(path, &src) {
         Ok(program) => program,
-        Err(error) => {
-            print_diagnostic(path, &src, &error.message, error.span);
-            return ExitCode::FAILURE;
-        }
+        Err(()) => return ExitCode::FAILURE,
     };
 
     let mut threads = std::thread::available_parallelism()
@@ -178,8 +169,8 @@ fn run_run(path: &str, args: &[String]) -> ExitCode {
     let program_args = &args[index..];
 
     if check {
-        if let Err(error) = pl_types::check(&program) {
-            print_diagnostic(path, &src, &error.message, error.span);
+        let report = pl_types::check_all(&program);
+        if print_type_report(path, &src, &report) {
             return ExitCode::FAILURE;
         }
     }
@@ -224,23 +215,20 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
         }
     };
 
-    let program = match pl_parser::parse_source(&src) {
+    let program = match parse_or_report(path, &src) {
         Ok(program) => program,
-        Err(error) => {
-            print_diagnostic(path, &src, &error.message, error.span);
-            return ExitCode::FAILURE;
-        }
+        Err(()) => return ExitCode::FAILURE,
     };
 
-    if let Err(error) = pl_types::check(&program) {
-        print_diagnostic(path, &src, &error.message, error.span);
+    let report = pl_types::check_all(&program);
+    if print_type_report(path, &src, &report) {
         return ExitCode::FAILURE;
     }
 
     let module = match pl_ir::lower(&program) {
         Ok(module) => module,
         Err(error) => {
-            print_diagnostic(path, &src, &error.message, error.span);
+            print_diagnostic(path, &src, "PL0300", &error.message, error.span);
             return ExitCode::FAILURE;
         }
     };
@@ -282,7 +270,7 @@ fn run_build(path: &str, args: &[String]) -> ExitCode {
     ) {
         Ok(elf) => elf,
         Err(error) => {
-            eprintln!("error: нативная кодогенерация: {error}");
+            eprintln!("error[PL0301]: нативная кодогенерация: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -418,7 +406,26 @@ fn display_width(text: &str) -> usize {
     text.chars().map(|ch| if ch == '\t' { 4 } else { 1 }).sum()
 }
 
-fn print_diagnostic(path: &str, src: &str, message: &str, span: Span) {
+fn parse_or_report(path: &str, src: &str) -> Result<pl_ast::Program, ()> {
+    let (program, errors) = pl_parser::parse_source_all(src);
+    for error in &errors {
+        print_diagnostic(path, src, error.code, &error.message, error.span);
+    }
+    if errors.is_empty() {
+        program.ok_or(())
+    } else {
+        Err(())
+    }
+}
+
+fn print_type_report(path: &str, src: &str, report: &pl_types::CheckReport) -> bool {
+    for error in &report.errors {
+        print_diagnostic(path, src, error.code, &error.message, error.span);
+    }
+    !report.errors.is_empty()
+}
+
+fn print_diagnostic(path: &str, src: &str, code: &str, message: &str, span: Span) {
     let info = line_info(src, span.start);
     let display = expand_tabs(info.text);
     let prefix = &src[info.start..span.start.min(info.end)];
@@ -430,7 +437,7 @@ fn print_diagnostic(path: &str, src: &str, message: &str, span: Span) {
     let gutter = info.line.to_string().len().max(2);
     let blank = " ".repeat(gutter);
 
-    eprintln!("error: {message}");
+    eprintln!("error[{code}]: {message}");
     eprintln!(" --> {path}:{}:{}", info.line, info.column);
     eprintln!("{blank} |");
     eprintln!("{:>gutter$} | {display}", info.line, gutter = gutter);
@@ -443,7 +450,7 @@ fn print_diagnostic(path: &str, src: &str, message: &str, span: Span) {
 }
 
 fn print_runtime_error(path: &str, src: &str, message: &str, trace: &[pl_interp::TraceFrame]) {
-    eprintln!("runtime error: {message}");
+    eprintln!("runtime error[PL0200]: {message}");
     if trace.is_empty() {
         return;
     }

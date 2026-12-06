@@ -239,6 +239,7 @@ impl Scheme {
 pub struct TypeError {
     pub message: String,
     pub span: Span,
+    pub code: &'static str,
 }
 
 impl TypeError {
@@ -246,7 +247,14 @@ impl TypeError {
         Self {
             message: message.into(),
             span,
+            code: "PL0100",
         }
+    }
+
+    /// Пометить диагностику более конкретным кодом.
+    fn with_code(mut self, code: &'static str) -> Self {
+        self.code = code;
+        self
     }
 }
 
@@ -258,15 +266,30 @@ impl fmt::Display for TypeError {
 
 impl std::error::Error for TypeError {}
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CheckOutput {
     pub functions: Vec<(String, String)>,
     /// Стек-эффекты функций в форме `(..a Inputs -- ..a Output)`.
     pub effects: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone)]
+pub struct CheckReport {
+    pub output: CheckOutput,
+    pub errors: Vec<TypeError>,
+}
+
+pub fn check_all(program: &Program) -> CheckReport {
+    Checker::new().check_program_all(program)
+}
+
 pub fn check(program: &Program) -> Result<CheckOutput, TypeError> {
-    Checker::new().check_program(program)
+    let report = check_all(program);
+    if let Some(error) = report.errors.into_iter().next() {
+        Err(error)
+    } else {
+        Ok(report.output)
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -501,18 +524,35 @@ impl Checker {
         }
     }
 
-    fn check_program(mut self, program: &Program) -> Result<CheckOutput, TypeError> {
-        self.collect_type_defs(program)?;
-        self.resolve_all_type_defs()?;
+    fn check_program_all(mut self, program: &Program) -> CheckReport {
+        let mut errors = Vec::new();
+        macro_rules! phase {
+            ($expr:expr) => {
+                if let Err(error) = $expr {
+                    errors.push(error);
+                    return CheckReport {
+                        output: CheckOutput::default(),
+                        errors,
+                    };
+                }
+            };
+        }
+        phase!(self.collect_type_defs(program));
+        phase!(self.resolve_all_type_defs());
         self.install_builtins();
-        self.install_constructors()?;
-        self.collect_traits(program)?;
-        self.collect_functions(program)?;
-        self.collect_impls(program)?;
-        self.collect_relations(program)?;
-        self.check_functions()?;
-        self.solve_bounds()?;
-        Ok(self.output())
+        phase!(self.install_constructors());
+        phase!(self.collect_traits(program));
+        phase!(self.collect_functions(program));
+        phase!(self.collect_impls(program));
+        phase!(self.collect_relations(program));
+        self.check_functions(&mut errors);
+        if let Err(error) = self.solve_bounds() {
+            errors.push(error);
+        }
+        CheckReport {
+            output: self.output(),
+            errors,
+        }
     }
 
     fn output(&self) -> CheckOutput {
@@ -866,6 +906,7 @@ impl Checker {
         let (kind, expr, params, param_names, cached) = {
             let def = self.type_defs.get(name).ok_or_else(|| {
                 TypeError::new(format!("неизвестный тип `{name}`"), Span::default())
+                    .with_code("PL0101")
             })?;
             (
                 def.kind,
@@ -1084,7 +1125,7 @@ impl Checker {
                                     "; возможно, имелось в виду `{suggestion}`"
                                 ));
                             }
-                            Err(TypeError::new(message, *span))
+                            Err(TypeError::new(message, *span).with_code("PL0101"))
                         }
                     };
                 }
@@ -1118,7 +1159,7 @@ impl Checker {
                         if let Some(suggestion) = self.suggest_type(&name) {
                             message.push_str(&format!("; возможно, имелось в виду `{suggestion}`"));
                         }
-                        Err(TypeError::new(message, *span))
+                        Err(TypeError::new(message, *span).with_code("PL0101"))
                     }
                 }
             }
@@ -2815,18 +2856,24 @@ impl Checker {
             })
     }
 
-    fn check_functions(&mut self) -> Result<(), TypeError> {
+    fn check_functions(&mut self, errors: &mut Vec<TypeError>) {
         for function in self.functions.clone() {
             self.current_module = function.module.clone();
             if function.name == "main" {
                 if function.params.len() > 1 {
-                    return Err(TypeError::new(
+                    errors.push(TypeError::new(
                         "`main` может принимать 0 или 1 аргумент",
                         function.span,
                     ));
+                    continue;
                 }
                 if let Some(param) = function.params.first() {
-                    self.unify_or(param, &Type::List(Box::new(Type::Str)), function.span)?;
+                    if let Err(error) =
+                        self.unify_or(param, &Type::List(Box::new(Type::Str)), function.span)
+                    {
+                        errors.push(error);
+                        continue;
+                    }
                 }
             }
 
@@ -2871,17 +2918,11 @@ impl Checker {
                 Ok(ty) => self.unify_or(&ty, &function.ret, function.decl.body.span),
                 Err(error) => Err(error),
             };
-            if contains_ref(&self.resolve(&function.ret)) {
-                if let Err(error) = self.check_ref_return_block(&function.decl.body) {
-                    self.current_ref_params.pop();
-                    self.current_return.pop();
-                    let _ = self.pop_scope();
-                    for var in &function.type_vars {
-                        self.rigid.remove(var);
-                    }
-                    return Err(error);
-                }
-            }
+            let ref_result = if contains_ref(&self.resolve(&function.ret)) {
+                self.check_ref_return_block(&function.decl.body)
+            } else {
+                Ok(())
+            };
 
             self.current_ref_params.pop();
             self.current_return.pop();
@@ -2889,10 +2930,16 @@ impl Checker {
             for var in &function.type_vars {
                 self.rigid.remove(var);
             }
-            result?;
-            exit?;
+            if let Err(error) = result {
+                errors.push(error);
+            }
+            if let Err(error) = ref_result {
+                errors.push(error);
+            }
+            if let Err(error) = exit {
+                errors.push(error);
+            }
         }
-        Ok(())
     }
 
     // ------------------------------------------------------------------
@@ -6174,6 +6221,16 @@ mod tests {
     fn checks_hello() {
         let output = expect_ok("fn main() {\n  println(\"hello\")\n}");
         assert_eq!(output.functions[0].0, "main");
+    }
+
+    #[test]
+    fn collects_multiple_function_errors() {
+        let program = parse_source("fn a() -> Int { \"x\" }\nfn b() -> Bool { 1 }\nfn main() {}\n")
+            .expect("parse");
+        let report = check_all(&program);
+        assert_eq!(report.errors.len(), 2, "{:?}", report.errors);
+        assert!(report.errors.iter().all(|error| error.code == "PL0100"));
+        assert!(report.errors[0].span.start < report.errors[1].span.start);
     }
 
     #[test]

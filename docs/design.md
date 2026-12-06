@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.68 (черновик)
+**Версия:** 0.69 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -1138,7 +1138,11 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
   файлом/строкой/колонкой.
 - **Диагностики:** подсветка всего span (а не одного символа),
   корректный gutter и табы; подсказки ближайших имён и типов
-  (`pritnln` -> `println`, `Innt` -> `Int`).
+  (`pritnln` -> `println`, `Innt` -> `Int`); стабильные коды
+  `PL0001/PL0002/PL0100/PL0101/PL0103/PL0200/PL0300/PL0301`.
+  `pl check`/`pl build`/`pl run --check` собирают несколько
+  независимых ошибок: parser восстанавливается на следующем
+  объявлении, type checker — на следующей функции.
 - **CLI:** `pl --version` / `pl version`, `docs/release.md`.
 - ARM64 и `--release` (Cranelift opt_level=speed) закрыты в M4.
 - 202 теста на момент M8; acceptance: release checklist, символы,
@@ -1155,7 +1159,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.46 — 291.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.47 — 294.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1188,7 +1192,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 291 тест после M10a–f.46 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd, SLG answer restraint/suspension).
+- 294 теста после M10a–f.47 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd, SLG answer restraint/suspension, multi-error diagnostics/error codes).
 
 ---
 
@@ -1434,6 +1438,7 @@ fn main() {
 - [x] **M10f.44:** logic table compaction after fixpoint.
 - [x] **M10f.45:** per-task allocator magazine, sorted coalescing free-lists and shared epoll reactor with eventfd cancellation.
 - [x] **M10f.46:** incremental SLG answer restraint and SCC-level suspension/resumption coverage.
+- [x] **M10f.47:** multi-error parser/type-checker diagnostics and stable error codes.
 - [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
 - [x] **Грамматика:** `docs/grammar.md`, golden AST и разбор всех `examples/*.pl`.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,

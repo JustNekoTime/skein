@@ -445,10 +445,7 @@ impl<'a> Solver<'a> {
     /// достройка вместо повторного полного перебора.
     fn compute_group(&mut self, names: &[String]) -> Result<(), String> {
         let stratum: HashSet<String> = names.iter().cloned().collect();
-        let mut seen: HashMap<String, usize> = HashMap::new();
-        for name in names {
-            seen.insert(name.clone(), 0);
-        }
+        let mut delta: HashMap<String, Vec<Vec<LogicTerm>>> = HashMap::new();
         for name in names {
             let relation = self.relations.get(name).expect("tabled relation").clone();
             for clause in &relation.clauses {
@@ -462,23 +459,14 @@ impl<'a> Solver<'a> {
                     0,
                     None,
                 )?;
-                self.add_rows(name, clause, &results);
-            }
-        }
-        loop {
-            let mut delta = HashMap::new();
-            for name in names {
-                let rows = self.tables.get(name).cloned().unwrap_or_default();
-                let start = seen.get(name).copied().unwrap_or(0);
-                let fresh = rows.get(start..).unwrap_or(&[]).to_vec();
-                if !fresh.is_empty() {
-                    delta.insert(name.clone(), fresh);
+                let added = self.add_rows(name, clause, &results);
+                if !added.is_empty() {
+                    delta.entry(name.clone()).or_default().extend(added);
                 }
             }
-            if delta.is_empty() {
-                break;
-            }
-            let mut changed = false;
+        }
+        while !delta.is_empty() {
+            let mut next_delta: HashMap<String, Vec<Vec<LogicTerm>>> = HashMap::new();
             for name in names {
                 let relation = self.relations.get(name).expect("tabled relation").clone();
                 for clause in &relation.clauses {
@@ -500,24 +488,20 @@ impl<'a> Solver<'a> {
                             0,
                             Some(&context),
                         )?;
-                        if self.add_rows(name, clause, &results) {
-                            changed = true;
+                        let added = self.add_rows(name, clause, &results);
+                        if !added.is_empty() {
+                            next_delta.entry(name.clone()).or_default().extend(added);
                         }
                     }
                 }
             }
-            for name in names {
-                seen.insert(name.clone(), self.tables.get(name).map_or(0, Vec::len));
-            }
-            if !changed {
-                break;
-            }
+            delta = next_delta;
         }
         Ok(())
     }
 
-    fn add_rows(&mut self, name: &str, clause: &Clause, results: &[Subst]) -> bool {
-        let mut changed = false;
+    fn add_rows(&mut self, name: &str, clause: &Clause, results: &[Subst]) -> Vec<Vec<LogicTerm>> {
+        let mut added = Vec::new();
         for subst in results {
             let row: Vec<LogicTerm> = clause
                 .head
@@ -535,10 +519,10 @@ impl<'a> Solver<'a> {
             // Answer restraint: a new general answer immediately prunes
             // more specific rows already in the table.
             table.retain(|existing| !row_subsumes(&row, existing));
-            table.push(row);
-            changed = true;
+            table.push(row.clone());
+            added.push(row);
         }
-        changed
+        added
     }
 
     /// Стратификация таблиц: отрицательная зависимость R -> S требует
@@ -1264,10 +1248,10 @@ mod tests {
         };
         let mut specific = Subst::default();
         specific.bindings.insert("X".into(), int(1));
-        assert!(solver.add_rows("q", &clause, &[specific]));
+        assert!(!solver.add_rows("q", &clause, &[specific]).is_empty());
         let mut general = Subst::default();
         general.bindings.insert("X".into(), var("Y"));
-        assert!(solver.add_rows("q", &clause, &[general]));
+        assert!(!solver.add_rows("q", &clause, &[general]).is_empty());
         let table = &solver.tables["q"];
         assert_eq!(table.len(), 1);
         assert!(row_subsumes(&table[0], &[int(1)]));

@@ -78,7 +78,10 @@ fn runtime_errors_print_call_stack() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("runtime error: panic: boom"), "{stderr}");
+    assert!(
+        stderr.contains("runtime error[PL0200]: panic: boom"),
+        "{stderr}"
+    );
     assert!(stderr.contains("call stack:"), "{stderr}");
     assert!(stderr.contains("at inner ("), "{stderr}");
     assert!(stderr.contains("at main ("), "{stderr}");
@@ -102,6 +105,7 @@ fn diagnostics_show_span_and_suggestion() {
         stderr.contains("возможно, имелось в виду `Int`"),
         "{stderr}"
     );
+    assert!(stderr.contains("error[PL0101]:"), "{stderr}");
 }
 
 #[test]
@@ -137,4 +141,43 @@ fn interpreter_prints_output_before_exit() {
 
     assert_eq!(output.status.code(), Some(7));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "before\n");
+}
+
+#[test]
+fn reports_multiple_type_errors_with_codes() {
+    let path = std::env::temp_dir().join(format!("pl_cli_multi_{}.pl", std::process::id()));
+    fs::write(
+        &path,
+        "fn a() -> Int { \"x\" }\nfn b() -> Bool { 1 }\nfn main() {}\n",
+    )
+    .expect("write program");
+    let output = Command::new(pl_binary())
+        .args(["check", path.to_str().expect("path")])
+        .output()
+        .expect("run pl check");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("error[PL0100]:").count(), 2, "{stderr}");
+    assert!(stderr.contains(" --> "), "{stderr}");
+}
+
+#[test]
+fn reports_multiple_parse_errors_with_codes() {
+    let path = std::env::temp_dir().join(format!("pl_cli_parse_multi_{}.pl", std::process::id()));
+    fs::write(
+        &path,
+        "fn a() -> Int { 1 + }\nfn b() -> Int { 2 + }\nfn main() {}\n",
+    )
+    .expect("write program");
+    let output = Command::new(pl_binary())
+        .args(["check", path.to_str().expect("path")])
+        .output()
+        .expect("run pl check");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("error[PL0002]:").count(), 2, "{stderr}");
 }

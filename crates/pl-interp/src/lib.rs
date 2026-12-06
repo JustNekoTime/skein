@@ -42,6 +42,7 @@ pub struct TraceFrame {
 #[derive(Clone)]
 pub struct RuntimeError {
     pub message: String,
+    pub code: &'static str,
     early_return: Option<Box<Value>>,
     exit_code: Option<i32>,
     trace: Vec<TraceFrame>,
@@ -58,6 +59,7 @@ impl RuntimeError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            code: "PL0200",
             early_return: None,
             exit_code: None,
             trace: Vec::new(),
@@ -68,6 +70,7 @@ impl RuntimeError {
     fn early_return(value: Value) -> Self {
         Self {
             message: "ранний возврат из функции".into(),
+            code: "PL0200",
             early_return: Some(Box::new(value)),
             exit_code: None,
             trace: Vec::new(),
@@ -78,6 +81,7 @@ impl RuntimeError {
     fn exit(code: i32) -> Self {
         Self {
             message: format!("exit({code})"),
+            code: "PL0200",
             early_return: None,
             exit_code: Some(code),
             trace: Vec::new(),

@@ -359,3 +359,18 @@ unit-тесты restraint/вложенной subsumption и interp-тест тр
 без недокументированных обещаний полного top-down SLG.
 
 **Что дало:** 291 тест, clippy/fmt чисто, примеры native x86-64/ARM64.
+
+## 2026-12-06 14:51–15:00 — multi-error diagnostics и коды ошибок
+
+**Что:** `pl-types::check_all` собирает ошибки независимых функций в
+`CheckReport`; `pl-parser::parse_source_all` восстанавливается на
+следующем top-level объявлении и возвращает несколько parse-ошибок.
+CLI печатает все диагностики с кодами `PL0001` (lex), `PL0002`
+(parse), `PL0100` (type), `PL0101` (unknown type/name), `PL0103`
+(move/borrow), `PL0200` (runtime), `PL0300` (IR), `PL0301` (native
+codegen). `pl parse` показывает частичный AST и все ошибки.
+
+**Зачем:** одна ошибка за запуск замедляла разработку и скрывала
+независимые проблемы.
+
+**Что дало:** 294 теста, clippy/fmt чисто, примеры native x86-64/ARM64.

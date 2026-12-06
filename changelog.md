@@ -33,6 +33,16 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 14:51–15:00 — multi-error diagnostics и коды ошибок.**
+  `pl-types::check_all` собирает ошибки независимых функций в
+  `CheckReport`, `pl-parser::parse_source_all` восстанавливается на
+  следующем объявлении и возвращает несколько parse-ошибок. CLI
+  печатает все ошибки с кодами: `PL0001` lex, `PL0002` parse,
+  `PL0100` type, `PL0101` unknown type/name, `PL0103` move/borrow,
+  `PL0200` runtime, `PL0300` IR lowering, `PL0301` native codegen.
+  `pl check`/`pl build`/`pl run --check` используют multi-error путь;
+  `pl parse` печатает частичный AST и все ошибки. Дало: 294 теста,
+  clippy/fmt чисто, примеры native x86-64/ARM64.
 - **2026-12-06 14:42–14:51 — SLG answer restraint и suspension/resumption.**
   `add_rows` теперь немедленно удаляет более специфичные answer-строки,
   когда приходит более общая (incremental restraint), а не только при

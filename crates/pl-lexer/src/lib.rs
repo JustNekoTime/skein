@@ -275,6 +275,7 @@ impl TokenKind {
 pub struct LexError {
     pub message: String,
     pub span: Span,
+    pub code: &'static str,
 }
 
 impl LexError {
@@ -282,6 +283,7 @@ impl LexError {
         Self {
             message: message.into(),
             span,
+            code: "PL0001",
         }
     }
 }

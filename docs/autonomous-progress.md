@@ -5,6 +5,20 @@
 
 ## 2026-12-06
 
+### 14:51–15:00 — multi-error diagnostics и коды ошибок
+- `pl-types::check_all` + `CheckReport`: ошибки независимых функций
+  собираются, а не обрывают проверку на первой.
+- `pl-parser::parse_source_all`: восстановление на следующем
+  top-level объявлении, несколько `PL0002`.
+- Коды: `PL0001` lex, `PL0002` parse, `PL0100` type, `PL0101`
+  unknown type/name, `PL0103` move/borrow, `PL0200` runtime,
+  `PL0300` IR, `PL0301` native codegen.
+- `pl check`/`pl build`/`pl run --check` печатают все ошибки;
+  `pl parse` — частичный AST и все ошибки.
+- Дало: 294 теста, clippy/fmt чисто, примеры native x86-64/ARM64.
+- Следующее: language polish (`@send`/`@sync`, function-типы,
+  namespaces).
+
 ### 14:42–14:51 — SLG answer restraint и suspension/resumption
 - `add_rows` немедленно удаляет строки, покрытые новой более общей
   answer-строкой (incremental restraint).

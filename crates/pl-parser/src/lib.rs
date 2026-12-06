@@ -11,6 +11,7 @@ use pl_lexer::{Span, Token, TokenKind};
 pub struct ParseError {
     pub message: String,
     pub span: Span,
+    pub code: &'static str,
 }
 
 impl ParseError {
@@ -18,6 +19,7 @@ impl ParseError {
         Self {
             message: message.into(),
             span,
+            code: "PL0002",
         }
     }
 }
@@ -38,8 +40,29 @@ pub fn parse_source(src: &str) -> Result<Program, ParseError> {
     let tokens = pl_lexer::tokenize(src).map_err(|error| ParseError {
         message: error.message,
         span: error.span,
+        code: error.code,
     })?;
     parse(tokens)
+}
+
+/// Разобрать программу, собирая независимые ошибки объявлений.
+/// После ошибки парсер синхронизируется на следующей строке-объявлении.
+pub fn parse_source_all(src: &str) -> (Option<Program>, Vec<ParseError>) {
+    let tokens = match pl_lexer::tokenize(src) {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            return (
+                None,
+                vec![ParseError {
+                    message: error.message,
+                    span: error.span,
+                    code: error.code,
+                }],
+            );
+        }
+    };
+    let (program, errors) = Parser::new(tokens).parse_program_all();
+    (Some(program), errors)
 }
 
 struct Parser {
@@ -142,6 +165,80 @@ impl Parser {
     // ------------------------------------------------------------------
     // Программа и объявления
     // ------------------------------------------------------------------
+
+    fn parse_program_all(&mut self) -> (Program, Vec<ParseError>) {
+        let start = self.peek_span().start;
+        let mut items = Vec::new();
+        let mut errors = Vec::new();
+
+        loop {
+            self.skip_separators();
+            if self.check(&TokenKind::Eof) {
+                break;
+            }
+            match self.parse_item() {
+                Ok(item) => {
+                    items.push(item);
+                    if !self.check(&TokenKind::Eof)
+                        && !matches!(self.peek(), TokenKind::Newline | TokenKind::Semicolon)
+                    {
+                        errors
+                            .push(self.error("ожидался перевод строки или `;` между объявлениями"));
+                        self.recover_to_item();
+                    }
+                }
+                Err(error) => {
+                    errors.push(error);
+                    self.recover_to_item();
+                }
+            }
+        }
+
+        let end = self.peek_span().end;
+        (
+            Program {
+                items,
+                span: Span::new(start, end),
+            },
+            errors,
+        )
+    }
+
+    fn recover_to_item(&mut self) {
+        loop {
+            if self.check(&TokenKind::Eof) {
+                return;
+            }
+            if matches!(self.peek(), TokenKind::Newline | TokenKind::Semicolon) {
+                self.bump();
+                self.skip_separators();
+                if self.at_item_start() {
+                    return;
+                }
+                continue;
+            }
+            self.bump();
+        }
+    }
+
+    fn at_item_start(&self) -> bool {
+        matches!(
+            self.peek(),
+            TokenKind::Fn
+                | TokenKind::Async
+                | TokenKind::Type
+                | TokenKind::Trait
+                | TokenKind::Impl
+                | TokenKind::Mod
+                | TokenKind::Use
+                | TokenKind::Rel
+                | TokenKind::Fact
+                | TokenKind::Table
+                | TokenKind::Linear
+                | TokenKind::Pub
+                | TokenKind::Eof
+        )
+    }
 
     fn parse_program(&mut self) -> Result<Program, ParseError> {
         let start = self.peek_span().start;
