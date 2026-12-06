@@ -1,11 +1,21 @@
 # Linear File API: create/write/close and read back.
+fn temp_path(name: Str) -> Str {
+  let dir = os_env("TMPDIR")
+  if len(dir) == 0 {
+    "/tmp/" + name
+  } else {
+    dir + "/" + name
+  }
+}
+
 fn main() {
-  let file = create("/tmp/pl_m3e_write.txt")
+  let path = temp_path("pl_m3e_write.txt")
+  let file = create(clone(path))
   write(&mut file, "hello")
   write(&mut file, " world")
   close(file)
 
-  let readback = open("/tmp/pl_m3e_write.txt")
+  let readback = open(path)
   let data = read(&readback)
   println(data)
   close(readback)

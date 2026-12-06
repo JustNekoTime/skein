@@ -1,10 +1,20 @@
 # Streaming reads: read_line, seek, read_bytes.
+fn temp_path(name: Str) -> Str {
+  let dir = os_env("TMPDIR")
+  if len(dir) == 0 {
+    "/tmp/" + name
+  } else {
+    dir + "/" + name
+  }
+}
+
 fn main() {
-  let file = create("/tmp/pl_m3f_stream.txt")
+  let path = temp_path("pl_m3f_stream.txt")
+  let file = create(clone(path))
   write(&mut file, "one\ntwo\nthree")
   close(file)
 
-  let stream = open("/tmp/pl_m3f_stream.txt")
+  let stream = open(path)
   println(read_line(&mut stream))
   println(read_line(&mut stream))
   seek(&mut stream, 0)

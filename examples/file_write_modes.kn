@@ -1,21 +1,31 @@
 # Writing at the current position, append and truncate.
+fn temp_path(name: Str) -> Str {
+  let dir = os_env("TMPDIR")
+  if len(dir) == 0 {
+    "/tmp/" + name
+  } else {
+    dir + "/" + name
+  }
+}
+
 fn main() {
-  let file = create("/tmp/pl_m3_write_modes.txt")
+  let path = temp_path("pl_m3_write_modes.txt")
+  let file = create(clone(path))
   write(&mut file, "abc")
   seek(&mut file, 1)
   write(&mut file, "X")
   append(&mut file, "!")
   close(file)
 
-  let readback = open("/tmp/pl_m3_write_modes.txt")
+  let readback = open(clone(path))
   println(read(&readback))
   close(readback)
 
-  let file = open("/tmp/pl_m3_write_modes.txt")
+  let file = open(clone(path))
   truncate(&mut file)
   close(file)
 
-  let empty = open("/tmp/pl_m3_write_modes.txt")
+  let empty = open(path)
   println(len(read(&empty)))
   close(empty)
 }

@@ -9,7 +9,7 @@ Rust-style borrowing, and an integrated logic-programming subsystem.
 - **Language:** Skein
 - **CLI:** `skn` (aliases: `skein`, `pl`)
 - **Source files:** `*.kn`; configuration and manifests: `*.skn`
-- **Release:** 0.2.0
+- **Release:** 0.2.1
 
 A small taste:
 
@@ -71,7 +71,7 @@ and stdin bytes. M2e, M3, M4, M5, M6, M7, M8, and M9 are closed.
 - **Projects with a native manifest.** `skn init` scaffolds a project,
   `skein.skn` configures it, and `skn build`, `skn build run`, `skn check`, and
   `skn clean` work from any subdirectory.
-- **Verified on two architectures.** 330 tests, clean `clippy`, and all
+- **Verified on two architectures.** 331 tests, clean `clippy`, and all
   examples run natively on x86-64 and ARM64 (the ARM64 build is also tested
   on Termux).
 
@@ -90,7 +90,7 @@ cargo build --release --locked -p pl-cli
 
 See [docs/release.md](docs/release.md) for versioning, artifact layout, and
 the release checklist. The full verification gate is `./scripts/verify.sh`
-(330 tests, clippy, and every example built natively for x86-64 and ARM64).
+(331 tests, clippy, and every example built natively for x86-64 and ARM64).
 
 Skein requires Rust 1.85+ and a Linux x86-64 or ARM64 host. On an ARM64 host,
 `skn build` targets ARM64 by default. On x86-64, pass `--target aarch64` to
@@ -134,8 +134,8 @@ cargo run -p pl-cli -- parse examples/hello.kn
 cargo run -p pl-cli -- check examples/pipeline.kn
 cargo run -p pl-cli -- run examples/hello.kn
 cargo run -p pl-cli -- run examples/pipeline.kn
-cargo run -p pl-cli -- build examples/native_hello.kn -o /tmp/skein-hello
-/tmp/skein-hello
+cargo run -p pl-cli -- build examples/native_hello.kn -o "${TMPDIR:-/tmp}/skein-hello"
+"${TMPDIR:-/tmp}/skein-hello"
 ```
 
 ```sh
@@ -240,27 +240,27 @@ skn run examples/calculator.kn "2 + 3 * (4 - 1)"
 # 11
 
 skn run examples/elf_patch.kn
-# patched .comment at 0x... -> /tmp/skein_elf_patch_demo.elf
+# patched .comment at 0x... -> $TMPDIR/skein_elf_patch_demo.elf
 
 skn --version
-# skn 0.2.0
+# skn 0.2.1
 
-skn build examples/native_hello.kn -o /tmp/skein-native-hello
-# build ok: /tmp/skein-native-hello
-readelf --debug-dump=decodedline /tmp/skein-native-hello
-addr2line -e /tmp/skein-native-hello 0x4014f6
-skn build examples/native_arith.kn --release -o /tmp/skein-native-arith
-# build ok: /tmp/skein-native-arith
+skn build examples/native_hello.kn -o "${TMPDIR:-/tmp}/skein-native-hello"
+# build ok: ${TMPDIR:-/tmp}/skein-native-hello
+readelf --debug-dump=decodedline "${TMPDIR:-/tmp}/skein-native-hello"
+addr2line -e "${TMPDIR:-/tmp}/skein-native-hello" 0x4014f6
+skn build examples/native_arith.kn --release -o "${TMPDIR:-/tmp}/skein-native-arith"
+# build ok: ${TMPDIR:-/tmp}/skein-native-arith
 
-skn build examples/native_hello.kn --target aarch64 -o /tmp/skein-native-arm
-qemu-aarch64-static /tmp/skein-native-arm
+skn build examples/native_hello.kn --target aarch64 -o "${TMPDIR:-/tmp}/skein-native-arm"
+qemu-aarch64-static "${TMPDIR:-/tmp}/skein-native-arm"
 # hello, native skein
 
-/tmp/skein-native-hello
+"${TMPDIR:-/tmp}/skein-native-hello"
 # hello, native skein
 
-skn build examples/native_arith.kn -o /tmp/skein-native-arith
-/tmp/skein-native-arith
+skn build examples/native_arith.kn -o "${TMPDIR:-/tmp}/skein-native-arith"
+"${TMPDIR:-/tmp}/skein-native-arith"
 # 120
 # 15
 ```
@@ -451,7 +451,8 @@ cargo test
   is a copy, not an in-place mutation.
 - The ELF parser supports only ELF64 little-endian and the section table;
   program headers, relocations, and in-place writes are not implemented.
-  `elf_patch.kn` writes a copy to `/tmp` and does not run the patched file.
+  `elf_patch.kn` writes a copy to the temporary directory (`TMPDIR`, or
+  `/tmp`) and does not run the patched file.
 - `read_file`/`write_file` use UTF-8 `Str`; arbitrary bytes go through
   `read_file_bytes`/`write_file_bytes`.
 - The calculator supports integer `+`, `-`, `*`, `/`, unary minus, and

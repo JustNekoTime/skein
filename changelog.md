@@ -3,6 +3,25 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-07 02:40–03:20 — Skein 0.2.1 portability release
+
+- Fixed Termux/Android: the file-write tests now use
+  `std::env::temp_dir()`; `file_write.kn`, `file_stream.kn`,
+  `file_write_modes.kn`, and `elf_patch.kn` use `TMPDIR` with a `/tmp`
+  fallback; `scripts/verify.sh` writes to `$TMPDIR` instead of `/tmp`.
+- Enabled the `x86` Cranelift backend so `skn build --target x86_64` works on
+  ARM64 hosts, making cross-compilation symmetric with the existing
+  x86-64 -> ARM64 path. Added `crates/pl-cli/tests/target_build.rs`, which
+  builds both ELF targets on either host and checks the ELF machine field.
+- Bumped the workspace version to `0.2.1`; updated README, `docs/release.md`,
+  and the man page.
+- Release artifacts: `skein-0.2.1-aarch64-linux-android.tar.gz` (Termux) and
+  `skein-0.2.1-x86_64-unknown-linux-musl.tar.gz` (static Linux), each with a
+  SHA-256 checksum; tag `v0.2.1`.
+- Result: all tests pass on Termux/ARM64 (256 in the host-gated test set),
+  clippy/fmt clean, `verify.sh` green on Termux; the x86-64 musl compiler was
+  smoke-tested under `qemu-x86_64`.
+
 ## 2026-12-06 21:25–21:50 — Skein 0.2.0 release
 
 - Bumped the workspace version to `0.2.0`; the project system is the headline

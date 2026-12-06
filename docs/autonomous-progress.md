@@ -3,6 +3,19 @@
 Format: time — commit — what was done — what it yielded — next step.
 Work is done in local commits; each block can be reverted separately.
 
+## 2026-12-07
+
+### 02:40–03:20 — Skein 0.2.1 portability release
+- Fixed Termux/Android portability: tests use `std::env::temp_dir()`;
+  examples use `TMPDIR` with a `/tmp` fallback; `verify.sh` uses `$TMPDIR`.
+- Enabled the x86 Cranelift backend so `--target x86_64` works on ARM64;
+  added a cross-target ELF regression test.
+- Packaged `skein-0.2.1-aarch64-linux-android.tar.gz` and
+  `skein-0.2.1-x86_64-unknown-linux-musl.tar.gz` with `.sha256` checksums,
+  tagged `v0.2.1`, published the GitHub release.
+- Result: tests/clippy/fmt clean; `verify.sh` green on Termux; x86-64 musl
+  compiler smoke-tested under `qemu-x86_64`.
+
 ## 2026-12-06
 
 ### 21:25–21:50 — Skein 0.2.0 release

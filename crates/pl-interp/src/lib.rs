@@ -5731,15 +5731,16 @@ fn main() { solve p(?x) | each (sol -> println(sol.x)) }"#,
 
     #[test]
     fn runs_file_write_at_cursor() {
-        let path = format!("/tmp/pl_overwrite_{}.txt", std::process::id());
+        let path = std::env::temp_dir().join(format!("pl_overwrite_{}.txt", std::process::id()));
+        let path_string = path.to_string_lossy().replace('\\', "/");
         let source = format!(
             "fn main() {{\n\
-             \x20 let file = create(\"{path}\")\n\
+             \x20 let file = create(\"{path_string}\")\n\
              \x20 write(&mut file, \"abc\")\n\
              \x20 seek(&mut file, 1)\n\
              \x20 write(&mut file, \"X\")\n\
              \x20 close(file)\n\
-             \x20 let readback = open(\"{path}\")\n\
+             \x20 let readback = open(\"{path_string}\")\n\
              \x20 println(read(&readback))\n\
              \x20 close(readback)\n\
              }}"
@@ -5751,21 +5752,22 @@ fn main() { solve p(?x) | each (sol -> println(sol.x)) }"#,
 
     #[test]
     fn runs_file_append_and_truncate() {
-        let path = format!("/tmp/pl_append_{}.txt", std::process::id());
+        let path = std::env::temp_dir().join(format!("pl_append_{}.txt", std::process::id()));
+        let path_string = path.to_string_lossy().replace('\\', "/");
         let source = format!(
             "fn main() {{\n\
-             \x20 let file = create(\"{path}\")\n\
+             \x20 let file = create(\"{path_string}\")\n\
              \x20 write(&mut file, \"head\")\n\
              \x20 seek(&mut file, 0)\n\
              \x20 append(&mut file, \"-tail\")\n\
              \x20 close(file)\n\
-             \x20 let readback = open(\"{path}\")\n\
+             \x20 let readback = open(\"{path_string}\")\n\
              \x20 println(read(&readback))\n\
              \x20 close(readback)\n\
-             \x20 let file = open(\"{path}\")\n\
+             \x20 let file = open(\"{path_string}\")\n\
              \x20 truncate(&mut file)\n\
              \x20 close(file)\n\
-             \x20 let readback = open(\"{path}\")\n\
+             \x20 let readback = open(\"{path_string}\")\n\
              \x20 println(len(read(&readback)))\n\
              \x20 close(readback)\n\
              }}"
@@ -5777,14 +5779,15 @@ fn main() { solve p(?x) | each (sol -> println(sol.x)) }"#,
 
     #[test]
     fn runs_file_write() {
-        let path = format!("/tmp/pl_write_test_{}.txt", std::process::id());
+        let path = std::env::temp_dir().join(format!("pl_write_test_{}.txt", std::process::id()));
+        let path_string = path.to_string_lossy().replace('\\', "/");
         let source = format!(
             "fn main() {{\n\
-             \x20 let file = create(\"{path}\")\n\
+             \x20 let file = create(\"{path_string}\")\n\
              \x20 write(&mut file, \"hello\")\n\
              \x20 write(&mut file, \" world\")\n\
              \x20 close(file)\n\
-             \x20 let readback = open(\"{path}\")\n\
+             \x20 let readback = open(\"{path_string}\")\n\
              \x20 println(read(&readback))\n\
              \x20 close(readback)\n\
              }}"

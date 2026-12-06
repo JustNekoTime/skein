@@ -1,6 +1,6 @@
 # Skein - release, packaging, and installation
 
-Current version: **0.2.0**. This is the second public slice of Skein: a
+Current version: **0.2.1**. This is a patch release on top of 0.2.0: a
 statically typed language with an interpreter, a native x86-64/ARM64 backend,
 and a project system. It is still pre-1.0 and not a production runtime.
 
@@ -12,16 +12,17 @@ and a project system. It is still pre-1.0 and not a production runtime.
 - Patch versions contain fixes without intentional breaking changes.
 - The version is set in `Cargo.toml` (`[workspace.package] version`) and
   printed by `skn --version` together with the short git commit and profile:
-  `skn 0.2.0 (38f0d1a, release)`. This makes stale binaries easy to spot.
+  `skn 0.2.1 (38f0d1a, release)`. This makes stale binaries easy to spot.
 - Release tag: `vX.Y.Z`.
 
 ## Artifacts
 
-`scripts/package.sh` builds a host release:
+`scripts/package.sh` builds a host release and names it by the host target
+(for example `skein-0.2.1-aarch64-linux-android` on Termux):
 
 ```text
 dist/
-  skein-0.2.0-x86_64-unknown-linux-gnu/
+  skein-<version>-<host-target>/
     bin/skn
     LICENSE-APACHE
     LICENSE-MIT
@@ -32,9 +33,13 @@ dist/
     share/doc/skein/*.md
     share/examples/skein/examples/*.kn
     share/man/man1/skn.1
-  skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz
-  skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+  skein-<version>-<host-target>.tar.gz
+  skein-<version>-<host-target>.tar.gz.sha256
 ```
+
+The 0.2.1 GitHub release ships `aarch64-linux-android` (Termux) and
+`x86_64-unknown-linux-musl` (static Linux, built by cross-compiling the
+compiler itself with the matching prebuilt musl standard library) tarballs.
 
 The tarball is deterministic as far as the toolchain allows: files are
 sorted, `--mtime` comes from the latest git commit, and owner/group are 0.
@@ -49,10 +54,10 @@ cargo build --release --locked -p pl-cli
 ./target/release/skn --version
 ```
 
-Requirements: Rust 1.85+, Linux x86-64 or ARM64. The ARM64 build uses the
-aarch64 target in Cranelift; `skn build --target aarch64` emits an ARM64 ELF,
-while the CLI itself remains a host binary. By default, `skn build` selects
-the host architecture (x86-64 or ARM64).
+Requirements: Rust 1.85+, Linux x86-64 or ARM64. Both Cranelift backends are
+compiled in, so `skn build --target x86_64` and `skn build --target aarch64`
+work from either host, while the CLI itself remains a host binary. By default,
+`skn build` selects the host architecture (x86-64 or ARM64).
 
 ## Installation
 
@@ -97,15 +102,16 @@ On an ARM64 host, `skn build` without `--target` emits an ARM64 ELF.
 From a tarball:
 
 ```sh
-tar -xzf skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz
-sudo install -m755 skein-0.2.0-x86_64-unknown-linux-gnu/bin/skn /usr/local/bin/skn
-sudo cp -R skein-0.2.0-x86_64-unknown-linux-gnu/share/doc/skein /usr/local/share/doc/
+TARGET=aarch64-linux-android  # or x86_64-unknown-linux-musl
+tar -xzf "skein-0.2.1-$TARGET.tar.gz"
+sudo install -m755 "skein-0.2.1-$TARGET/bin/skn" /usr/local/bin/skn
+sudo cp -R "skein-0.2.1-$TARGET/share/doc/skein" /usr/local/share/doc/
 ```
 
 Checksum verification:
 
 ```sh
-sha256sum -c skein-0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c "skein-0.2.1-$TARGET.tar.gz.sha256"
 ```
 
 ## Packaging
@@ -138,9 +144,22 @@ make verify
   tests for `target/release/skn run`/`build` on `base64.kn` (x86-64 and
   ARM64).
 
-Current development gate: **330 tests**, clean clippy, and every example
-passes natively on x86-64 and ARM64. The 0.1.0 release shipped with 313 tests;
-0.2.0 adds 17 project-system tests.
+Current development gate: **331 tests**, clean clippy, and every example
+passes natively on x86-64 and ARM64, including Termux. The 0.1.0 release
+shipped with 313 tests; 0.2.0 added 17 project-system tests; 0.2.1 adds one
+cross-target build test.
+
+## What is in 0.2.1
+
+- Termux/Android portability: `cargo test` no longer hardcodes `/tmp`; the
+  file, stream, write-mode, and ELF examples use `TMPDIR` with a `/tmp`
+  fallback; `scripts/verify.sh` writes to `$TMPDIR`.
+- Cross-compilation works in both directions: the `x86` Cranelift backend is
+  now enabled, so `skn build --target x86_64` succeeds on ARM64 hosts.
+- Added a CLI regression test that builds an ELF for both supported targets
+  on either host and checks the ELF machine field.
+- Release artifacts: `skein-0.2.1-aarch64-linux-android.tar.gz` (Termux) and
+  `skein-0.2.1-x86_64-unknown-linux-musl.tar.gz` (static Linux).
 
 ## What is in 0.2.0
 
@@ -165,7 +184,7 @@ passes natively on x86-64 and ARM64. The 0.1.0 release shipped with 313 tests;
   `out/bin/<name>` output layout; `skn clean`.
 - `docs/projects.md` with the manifest schema and Zig-inspired design notes.
 
-## Known limitations in 0.2.0
+## Known limitations in 0.2.1
 
 - The native backend does not cover the whole language; logic is evaluated
   statically, and ELF patching goes through a standard-library copy.
@@ -200,4 +219,4 @@ passes natively on x86-64 and ARM64. The 0.1.0 release shipped with 313 tests;
 5. Run `./scripts/package.sh` from the release commit.
 6. Check `tar -tzf`, `sha256sum -c`, `skn --version`, and installation into a
    temporary `PREFIX`.
-7. Tag `vX.Y.Z` and publish the tar.gz + `.sha256` (and the source).
+7. Tag `vX.Y.Z` and publish each tar.gz + `.sha256` (and the source).

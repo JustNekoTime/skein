@@ -1,5 +1,14 @@
 # M7: safe ELF section patching.
-# By default patches a copy of the current process in /tmp; the source file is untouched.
+# By default patches a copy of the current process in the temp directory; the source file is untouched.
+fn temp_path(name: Str) -> Str {
+  let dir = os_env("TMPDIR")
+  if len(dir) == 0 {
+    "/tmp/" + name
+  } else {
+    dir + "/" + name
+  }
+}
+
 fn patch_section(
   data: &Bytes,
   output: Str,
@@ -37,10 +46,11 @@ fn main(args: [Str]) {
   } else {
     ".text"
   }
-  assert(patch_section(&data, "/tmp/skein_elf_patch_demo.elf", &section, 0, b"SK"))
+  let output = temp_path("skein_elf_patch_demo.elf")
+  assert(patch_section(&data, clone(output), &section, 0, b"SK"))
 
-  let check = read_file_bytes("/tmp/skein_elf_patch_demo.elf")
+  let check = read_file_bytes(clone(output))
   let section_offset = elf_section_offset(&check, &section)
   assert(eq(bytes_slice(&check, section_offset, section_offset + 2), b"SK"))
-  println("patched " + section + " at " + fmt_hex(section_offset) + " -> /tmp/skein_elf_patch_demo.elf")
+  println("patched " + section + " at " + fmt_hex(section_offset) + " -> " + output)
 }

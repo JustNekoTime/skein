@@ -2,6 +2,27 @@
 
 Format: time, what was done, why, and what it yielded.
 
+## 2026-12-07 02:40–03:20 — Skein 0.2.1 portability release
+
+**What:** replaced the remaining hardcoded `/tmp` paths: the three file-write
+tests in `pl-interp` use `std::env::temp_dir()`, the file/stream/write-mode and
+ELF-patch examples derive their paths from `os_env("TMPDIR")` with a `/tmp`
+fallback, and `scripts/verify.sh` writes scratch binaries to `$TMPDIR`.
+Enabled the `x86` feature of `cranelift-codegen` so `skn build --target
+x86_64` works on ARM64 hosts, and added a CLI test that builds both ELF
+targets and checks `e_machine`. Bumped the workspace to 0.2.1.
+
+**Why:** Termux/Android has no writable `/tmp`, so `cargo test`, four examples,
+and the full verify gate failed despite the README claiming Termux support.
+The x86 backend was only available through `host-arch`, so ARM64 hosts could
+not emit x86-64 output even though the CLI advertised the target.
+
+**What it gave:** `cargo test`, all examples, and `verify.sh` pass on Termux;
+both cross-compilation directions work; 331 tests where the x86-64-gated
+native modules apply (256 on an ARM64 host), clippy/fmt clean. Published the
+`aarch64-linux-android` and `x86_64-unknown-linux-musl` tarballs with
+checksums and tagged `v0.2.1`.
+
 ## 23:22–23:47 — Modular visibility of functions, types, traits, and variants
 
 **What:** added `function_modules`, `qualified_functions`, `type_modules`,

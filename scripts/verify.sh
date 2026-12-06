@@ -5,6 +5,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
+TMPDIR=${TMPDIR:-/tmp}
+
 QEMU_AARCH64=${QEMU_AARCH64:-}
 if [ -z "$QEMU_AARCH64" ]; then
     if command -v qemu-aarch64-static >/dev/null 2>&1; then
@@ -24,11 +26,11 @@ for file in examples/*.kn; do
 done
 
 for file in examples/*.kn; do
-    cargo run -q -p pl-cli -- build "$file" -o /tmp/pl-verify-x86 >/dev/null
-    timeout 15 /tmp/pl-verify-x86 < /dev/null >/dev/null
+    cargo run -q -p pl-cli -- build "$file" -o "$TMPDIR/pl-verify-x86" >/dev/null
+    timeout 15 "$TMPDIR/pl-verify-x86" < /dev/null >/dev/null
     if [ -n "$QEMU_AARCH64" ]; then
-        cargo run -q -p pl-cli -- build "$file" --target aarch64 -o /tmp/pl-verify-arm >/dev/null
-        timeout 20 "$QEMU_AARCH64" /tmp/pl-verify-arm < /dev/null >/dev/null
+        cargo run -q -p pl-cli -- build "$file" --target aarch64 -o "$TMPDIR/pl-verify-arm" >/dev/null
+        timeout 20 "$QEMU_AARCH64" "$TMPDIR/pl-verify-arm" < /dev/null >/dev/null
     fi
 done
 
@@ -39,15 +41,15 @@ cargo build --release --locked -p pl-cli
 ./target/release/skn run examples/base64.kn "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
 ./target/release/skn run examples/hexdump.kn < /dev/null >/dev/null
 printf "Hello" | ./target/release/skn run examples/hexdump.kn | grep -q "48 65 6c 6c 6f"
-./target/release/skn build examples/base64.kn -o /tmp/pl-verify-release >/dev/null
-timeout 15 /tmp/pl-verify-release "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
-./target/release/skn build examples/hexdump.kn -o /tmp/pl-verify-hexdump >/dev/null
-printf "Hello" | /tmp/pl-verify-hexdump | grep -q "48 65 6c 6c 6f"
+./target/release/skn build examples/base64.kn -o "$TMPDIR/pl-verify-release" >/dev/null
+timeout 15 "$TMPDIR/pl-verify-release" "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
+./target/release/skn build examples/hexdump.kn -o "$TMPDIR/pl-verify-hexdump" >/dev/null
+printf "Hello" | "$TMPDIR/pl-verify-hexdump" | grep -q "48 65 6c 6c 6f"
 if [ -n "$QEMU_AARCH64" ]; then
-    ./target/release/skn build examples/base64.kn --target aarch64 -o /tmp/pl-verify-release-arm >/dev/null
-    timeout 20 "$QEMU_AARCH64" /tmp/pl-verify-release-arm "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
-    ./target/release/skn build examples/hexdump.kn --target aarch64 -o /tmp/pl-verify-hexdump-arm >/dev/null
-    printf "Hello" | timeout 20 "$QEMU_AARCH64" /tmp/pl-verify-hexdump-arm | grep -q "48 65 6c 6c 6f"
+    ./target/release/skn build examples/base64.kn --target aarch64 -o "$TMPDIR/pl-verify-release-arm" >/dev/null
+    timeout 20 "$QEMU_AARCH64" "$TMPDIR/pl-verify-release-arm" "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
+    ./target/release/skn build examples/hexdump.kn --target aarch64 -o "$TMPDIR/pl-verify-hexdump-arm" >/dev/null
+    printf "Hello" | timeout 20 "$QEMU_AARCH64" "$TMPDIR/pl-verify-hexdump-arm" | grep -q "48 65 6c 6c 6f"
 fi
 
 # Project-system smoke: init, build, run, check, clean.
