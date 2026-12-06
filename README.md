@@ -13,6 +13,23 @@ ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбд
 NLL в циклах/копиях/лямбдах, вложенный borrow splitting по полям
 и индексам, file streaming и запись в текущую позицию.
 
+## Установка
+
+```sh
+cargo build --release --locked -p pl-cli
+./target/release/pl --version
+
+# или в ~/.local
+./scripts/install.sh
+
+# release-тарбол + checksum
+./scripts/package.sh
+```
+
+Подробности, версионирование, состав артефактов и release-чеклист:
+[docs/release.md](docs/release.md). Полная проверка: `./scripts/verify.sh`
+(287 тестов, clippy, все примеры native x86-64/ARM64).
+
 M4a добавляет core IR (`pl-ir`), Cranelift-кодогенерацию (`pl-codegen`)
 и собственный минимальный ELF-линкер: `pl build` собирает статический
 x86-64 ELF без libc и системного `ld`. Нативно работают Int, Bool, `()`,

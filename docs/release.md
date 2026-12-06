@@ -1,75 +1,160 @@
-# PL 0.1 — release checklist
+# PL — release, packaging и установка
 
-Версия `0.1.0` — первый публичный срез языка PL. Это статически
-типизированный интерпретатор с нативным x86-64/ARM64 бэкендом,
-а не полный production-runtime.
+Текущая версия: **0.1.0**. Это первый публичный срез PL: статически
+типизированный язык с интерпретатором и нативным x86-64/ARM64
+бэкендом, а не production-runtime.
 
-## Что входит
+## Версионирование
 
-- Лексер, парсер, AST, диагностики с file:line:column и span.
-- HM-вывод типов, ADT, записи, trait/impl, generic, stack effects.
-- Move/borrow/NLL, линейные типы, `&`/`&mut`.
-- Интерпретатор: пайплайны, `spawn`/`await`, `async fn`, `Chan`,
-  `Mutex`/`RwLock`/`Shared`, логика с cut и таблизацией.
-- Stdlib интерпретатора: fs/bytes/ELF/text/fmt.
-- Нативный бэкенд: Cranelift, собственный ELF-линкер, x86-64 и ARM64,
-  `.text/.data/.bss/.runtime/.heap/.symtab/.strtab`.
-- ELF-символы функций (`nm`, `readelf -s`).
-- Native backtrace через shadow stack (4096 кадров) с file:line:column.
-- Call stack интерпретатора при runtime-ошибке.
-- Native list/or-паттерны, пустые списки с типом, checked add/sub/mul/
-  div/mod/shift.
-- Модульная видимость функций: `mod`/`use`/`pub`; `pl run` проверяет
-  типы по умолчанию (`--no-check` отключает).
-- Cooperative `cancel(task)` и nonblocking TCP
-  (`tcp_accept_opt`/`tcp_read_opt`).
-- DWARF v4 line info (`.debug_info/.debug_abbrev/.debug_line`),
-  `readelf`/`addr2line` работают.
-- Демо: калькулятор, ELF-патчер, async, TCP echo, логика.
+- SemVer: `MAJOR.MINOR.PATCH`.
+- До `1.0` минорные версии (`0.x`) могут содержать несовместимые
+  изменения языка/stdlib; они перечисляются в `changelog.md`.
+- Патч-версии — исправления без намеренных breaking changes.
+- Версия задаётся в `Cargo.toml` (`[workspace.package] version`) и
+  печатается `pl --version`.
+- Релизный тег: `vX.Y.Z`.
+
+## Артефакты
+
+`scripts/package.sh` собирает host-релиз:
+
+```text
+dist/
+  pl-0.1.0-x86_64-unknown-linux-gnu/
+    bin/pl
+    LICENSE-APACHE
+    LICENSE-MIT
+    README.md
+    changelog.md
+    SHA256SUMS
+    share/doc/pl/*.md
+    share/examples/pl/examples/*.pl
+  pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+  pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+```
+
+Тарбол детерминирован настолько, насколько позволяет toolchain:
+сортировка файлов, `--mtime` из последнего git-коммита, owner/group 0.
+Бинарник strip'ится, если доступен `strip`. Подпись GPG пока не
+делается; публикуется SHA-256.
+
+## Сборка из исходников
+
+```sh
+cargo build --release --locked -p pl-cli
+./target/release/pl --version
+```
+
+Требования: Rust 1.85+, Linux x86-64. Для ARM64-сборки нужен
+aarch64-toolchain/Cranelift target; `pl build --target aarch64`
+собирает ARM64 ELF, но сам CLI остаётся host-бинарником.
+
+## Установка
+
+Из исходников:
+
+```sh
+./scripts/install.sh
+# или
+PREFIX=/usr/local sudo ./scripts/install.sh
+```
+
+По умолчанию ставит в `~/.local`:
+
+```text
+$PREFIX/bin/pl
+$PREFIX/share/doc/pl/*.md
+```
+
+Флаги: `--prefix DIR`, `--skip-build`, `--uninstall`.
+
+Из тарбола:
+
+```sh
+tar -xzf pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m755 pl-0.1.0-x86_64-unknown-linux-gnu/bin/pl /usr/local/bin/pl
+sudo cp -R pl-0.1.0-x86_64-unknown-linux-gnu/share/doc/pl /usr/local/share/doc/
+```
+
+Проверка checksum:
+
+```sh
+sha256sum -c pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+```
+
+## Пакетирование
+
+```sh
+./scripts/package.sh              # собрать release и упаковать
+./scripts/package.sh --skip-build # упаковать готовый target/release/pl
+make package
+```
+
+Артефакты кладутся в `dist/` (игнорируется git).
 
 ## Проверка перед релизом
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-
-for file in examples/*.pl; do
-  cargo run -q -p pl-cli -- check "$file"
-  cargo run -q -p pl-cli -- run "$file" --threads 3
-done
-
-for target in x86_64 aarch64; do
-  cargo run -q -p pl-cli -- build examples/native_hello.pl \
-    --target "$target" -o "/tmp/pl-native-$target"
-done
-qemu-aarch64-static /tmp/pl-native-aarch64
+./scripts/verify.sh
+# или
+make verify
 ```
 
-## Сборка
+`verify.sh` выполняет:
 
-```sh
-cargo build --release -p pl-cli
-./target/release/pl --version
-# pl 0.1.0
-```
+- `cargo fmt --all -- --check`;
+- `cargo clippy --all-targets -- -D warnings`;
+- `cargo test`;
+- `pl check`/`pl run` для всех `examples/*.pl`;
+- native build/run всех примеров на x86-64 и, если доступен
+  `qemu-aarch64-static`, на ARM64.
 
-## Известные ограничения 0.1
+Текущий gate: **287 тестов**, clippy чист, все примеры native
+x86-64/ARM64 проходят.
 
-- Native-бэкенд поддерживает не весь язык: нет логики и ELF,
-  stdlib text частично; Float/Char/Bytes/fs/nested ADT,
-  последовательный async,
-  Str/Int/Bool/Char/Float/Bytes-интерполяция и Int-format specs есть.
-- Нативный backtrace есть: shadow stack имён функций, panic печатает
-  кадры с `file:line:column`. Есть DWARF v4 line info и `.symtab`/
-  `.strtab`; разметка — по началам функций.
-- Модульная видимость enforced для функций, типов, типажей и вариантов;
-  методы типажей остаются глобальными именами.
-- `pl run` работает через интерпретатор; `pl build` — нативный путь.
-- Native-интерполяция поддерживает Int-format specs, но не Float-format specs.
-- `cancel` прерывает blocking TCP через epoll reactor, но не fs.
-- envp/auxv/TLS и фатальные сигналы есть; auxv/TLS не выведены в stdlib.
-- TCP: есть nonblocking-примитивы, cooperative cancel, общий epoll
-  reactor с eventfd и отмена blocking TCP; blocking pool нет.
-- stdlib реализован встроенными функциями, без пакетов/namespace.
-- Глубина вызовов интерпретатора ограничена `MAX_CALL_DEPTH = 512`.
+## Что входит в 0.1.0
+
+- Лексер, парсер, AST, диагностики с file:line:column и span.
+- HM-вывод типов, ADT, записи, trait/impl, generic, stack effects.
+- Move/borrow/NLL, линейные типы, `&`/`&mut`, owned refs.
+- Интерпретатор: пайплайны, `spawn`/`await`, `async fn`, `Chan`,
+  `Mutex`/`RwLock`/`Shared`, логика с cut/таблизацией.
+- Stdlib интерпретатора: fs/bytes/ELF/text/fmt.
+- Нативный бэкенд: Cranelift, собственный ELF-линкер, x86-64 и ARM64,
+  `.text/.data/.bss/.runtime/.heap/.symtab/.strtab`.
+- Native backtrace, DWARF v4 line info, ELF-символы.
+- Native ownership: Drop/free-list, shared arena, handle refcount,
+  агрегаты/контейнеры/`spawn`, boxed locals, owned refs.
+- TCP с epoll-wait и отменой; nonblocking TCP.
+- Логика: негрунтовые answer-таблицы, answer subsumption/compaction.
+- Грамматика: `docs/grammar.md`; линкер: `docs/linker.md`.
+
+## Известные ограничения 0.1.0
+
+- Native-бэкенд поддерживает не весь язык; логика вычисляется
+  статически, ELF-патчинг — через stdlib-копию.
+- UTF-8: индексация строк по байтам, `Char` — по code point; нет
+  графемных кластеров и `&mut` на индекс строки.
+- Allocator: per-process heap 16 MiB, shared arena 64 MiB; нет
+  per-thread кэшей/compaction.
+- ELF stdlib: только ELF64 little-endian и таблица секций; нет
+  program headers/релокаций в API.
+- TCP API блокирующий (есть nonblocking-примитивы); fs-отмена через
+  SIGTERM после grace, не кооперативная.
+- Diagnostics: одна ошибка/span за запуск, multi-error не собирается.
+- Модули: видимость `mod`/`use`/`pub` есть, пространство имён плоское
+  (qualified-имена).
+- `@send`/`@sync` и function-типы/замыкания поддержаны не во всех
+  формах native backend.
+- Нет package manager/`pl.toml`, REPL и LSP.
+
+## Чек-лист релиза
+
+1. Обновить версию в `Cargo.toml`.
+2. Обновить `changelog.md`, `docs/m10-log.md`, `docs/release.md`.
+3. `./scripts/verify.sh`.
+4. `./scripts/package.sh`.
+5. Проверить `tar -tzf`, `sha256sum -c`, `pl --version`, установку в
+   временный `PREFIX`.
+6. Commit, tag `vX.Y.Z`.
+7. Опубликовать tar.gz + `.sha256` (и исходники).
