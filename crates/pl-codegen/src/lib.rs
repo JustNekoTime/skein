@@ -2627,6 +2627,8 @@ const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
 const RUNTIME_BASE: u64 = 0x0100_0000;
 const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256 + 8192;
+// Runtime globals: shared epoll reactor cache lives in the free tail.
+const RUNTIME_EPOLL_CACHED_FD: usize = 0xE108;
 const HEAP_SIZE: u64 = 16 * 1024 * 1024;
 
 const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
@@ -2860,6 +2862,9 @@ fn link_object(
     runtime_globals.extend_from_slice(&heap_start.to_le_bytes());
     runtime_globals.extend_from_slice(&(heap_start + HEAP_SIZE).to_le_bytes());
     runtime_globals.resize(RUNTIME_GLOBALS_SIZE as usize, 0);
+    // -1 means "no cached epoll registration yet".
+    runtime_globals[RUNTIME_EPOLL_CACHED_FD..RUNTIME_EPOLL_CACHED_FD + 8]
+        .copy_from_slice(&(-1i64).to_le_bytes());
     output.extend_from_slice(&runtime_globals);
 
     let mut symbol_addresses = HashMap::new();
@@ -5803,6 +5808,50 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_allocator_reuse() {
+        fn exercise(programs: &[&str], target: Target) {
+            for source in programs {
+                let elf = compile_src_with(source, target);
+                let output = run_elf(&elf);
+                assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+                assert_eq!(output.status.code(), Some(0));
+            }
+        }
+
+        let programs = [
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 4000 {\n\
+             \x20   let xs = range(0, 1000)\n\
+             \x20   let n = len(xs)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+            "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 200000 {\n\
+             \x20   let a = \"aaaa\" + \"bbbb\"\n\
+             \x20   let b = \"cccccccccccccccc\" + \"dddddddddddddddd\"\n\
+             \x20   let xs = [len(a), len(b)]\n\
+             \x20   let rec = %{a: a, b: b, xs: xs}\n\
+             \x20   let n = rec.xs[0] + rec.xs[1]\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+        ];
+        exercise(&programs, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(&programs, Target::Aarch64);
+        }
+    }
+
+    #[test]
     fn runs_native_drop_reclaims_memory() {
         fn exercise(programs: &[&str], target: Target) {
             for source in programs {
@@ -6351,6 +6400,44 @@ mod tests {
     }
 
     #[test]
+    fn cancels_native_blocking_tcp_cloned_listener() {
+        use std::time::Instant;
+
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let started = Instant::now();
+            let output = run_elf(&elf);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "cancelled\n");
+            assert_eq!(output.status.code(), Some(0));
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "cancel took {:?}",
+                started.elapsed()
+            );
+        }
+
+        let source = "fn main() {\n\
+             \x20 let listener = tcp_listen(\"127.0.0.1:0\")\n\
+             \x20 let worker = spawn {\n\
+             \x20   let s = tcp_accept(listener)\n\
+             \x20   tcp_close(s)\n\
+             \x20 }\n\
+             \x20 sleep(50)\n\
+             \x20 cancel(worker)\n\
+             \x20 println(\"cancelled\")\n\
+             \x20 tcp_close(listener)\n\
+             }";
+        exercise(source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(source, Target::Aarch64);
+        }
+    }
+
+    #[test]
     fn runs_native_tcp() {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::process::Stdio;
@@ -6364,30 +6451,34 @@ mod tests {
             let mut reader = BufReader::new(stdout);
             let mut address = String::new();
             reader.read_line(&mut address).expect("local addr");
-            let address = address.trim();
+            let address = address.trim().to_string();
             assert!(address.contains(':'), "bad address: {address}");
-            let mut stream = std::net::TcpStream::connect(address).expect("connect");
-            stream.write_all(b"ping\n").expect("write");
-            let mut response = [0u8; 5];
-            stream.read_exact(&mut response).expect("read response");
-            assert_eq!(&response, b"pong\n");
-            drop(stream);
+            for (request, response) in [("ping1\n", b"pong1\n"), ("ping2\n", b"pong2\n")] {
+                let mut stream = std::net::TcpStream::connect(&address).expect("connect");
+                stream.write_all(request.as_bytes()).expect("write");
+                let mut buf = [0u8; 6];
+                stream.read_exact(&mut buf).expect("read response");
+                assert_eq!(&buf, response);
+            }
             let mut rest = String::new();
             reader.read_to_string(&mut rest).expect("rest");
             let status = child.wait().expect("wait");
             assert_eq!(status.code(), Some(0));
-            assert!(rest.contains("ping"), "server output: {rest:?}");
+            assert!(rest.contains("ping1"), "server output: {rest:?}");
+            assert!(rest.contains("ping2"), "server output: {rest:?}");
         }
 
         let source = "fn main() {\n\
              \x20 let listener = tcp_listen(\"127.0.0.1:0\")\n\
              \x20 println(tcp_local_addr(listener))\n\
-             \x20 let stream = tcp_accept(listener)\n\
-             \x20 println(type_of(stream))\n\
-             \x20 let line = tcp_read_line(stream)\n\
-             \x20 println(line)\n\
-             \x20 tcp_write(stream, \"pong\\n\")\n\
-             \x20 tcp_close(stream)\n\
+             \x20 let s1 = tcp_accept(listener)\n\
+             \x20 println(tcp_read_line(s1))\n\
+             \x20 tcp_write(s1, \"pong1\\n\")\n\
+             \x20 tcp_close(s1)\n\
+             \x20 let s2 = tcp_accept(listener)\n\
+             \x20 println(tcp_read_line(s2))\n\
+             \x20 tcp_write(s2, \"pong2\\n\")\n\
+             \x20 tcp_close(s2)\n\
              \x20 tcp_close(listener)\n\
              }";
         let elf = compile_src(source);

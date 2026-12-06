@@ -5,6 +5,19 @@
 
 ## 2026-12-06
 
+### 14:07–14:42 — allocator magazine/coalescing и общий epoll reactor
+- Process heap: per-task magazine (16 bins × 4) для блоков ≤256 B;
+  address-ordered free-list с two-sided coalescing, top-rewind и
+  flush magazine при free верхнего блока.
+- Shared arena: sorted free-list, coalescing и top-rewind.
+- Native TCP: один epoll-fd на процесс, cached registration
+  (MOD → DEL+ADD), eventfd для `cancel`; 1 s fallback timeout,
+  5 ms только без eventfd.
+- Тесты: `runs_native_allocator_reuse`, два TCP-подключения,
+  отмена TCP с клонированным listener.
+- Дало: 289 тестов, clippy/fmt чисто, примеры native x86-64/ARM64.
+- Следующее: true SLG restraint/suspension (пункт 3).
+
 ### 13:40–13:43 — mutable refs, borrowed pipelines, answer subsumption
 - Mutable `&mut` в агрегатах/возвратах: валидные borrowed-алиасы
   (`[&mut x]`, `identity_mut`) работают; owned временная `&mut temp`

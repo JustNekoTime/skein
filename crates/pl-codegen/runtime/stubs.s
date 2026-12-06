@@ -19,6 +19,10 @@
 .set TASK_SELF, 0x010080e8
 .set TASK_FREE, 0x010080f0
 .set HEAP_FREE, 0x010080d8
+.set EPOLL_FD, 0x0100e100
+.set EPOLL_CACHED_FD, 0x0100e108
+.set EPOLL_CACHED_EVENTS, 0x0100e110
+.set MAG_BINS, 0x0100e118
 .set HEAP_BASE, 0x010080e0
 .set TASK_SLOTS, 0x0100c100
 .set TASK_MAX, 256
@@ -173,13 +177,26 @@ pl_println_int:
     add rsp, 48
     ret
 
-# pl_alloc(size) -> ptr: free-list + bump в heap-чанке процесса.
+# pl_alloc(size) -> ptr: per-task magazine + address-ordered free-list + bump.
 .global pl_alloc
 pl_alloc:
 .Lalloc:
     add rdi, 15
     and rdi, -16
     mov r8, rdi
+    cmp r8, 256
+    ja .alloc_global
+    mov rdx, r8
+    shr rdx, 4
+    dec rdx
+    mov r9d, MAG_BINS
+    mov rax, [r9+rdx*8]
+    test rax, rax
+    jz .alloc_global
+    mov rcx, [rax]
+    mov [r9+rdx*8], rcx
+    ret
+.alloc_global:
     mov r9, qword ptr [HEAP_FREE]
     xor r10d, r10d
 .alloc_search:
@@ -188,45 +205,183 @@ pl_alloc:
     mov rax, [r9+8]
     cmp rax, r8
     jb .alloc_next
-    mov rcx, [r9]
-    test r10, r10
-    jz .alloc_head
-    mov [r10], rcx
-    jmp .alloc_unlinked
-.alloc_head:
-    mov qword ptr [HEAP_FREE], rcx
-.alloc_unlinked:
-    mov rdx, r8
-    add rdx, 16
-    cmp rax, rdx
-    jb .alloc_return
-    lea rcx, [r9+r8]
-    sub rax, r8
-    mov [rcx+8], rax
-    mov rdx, qword ptr [HEAP_FREE]
-    mov [rcx], rdx
-    mov qword ptr [HEAP_FREE], rcx
-.alloc_return:
-    mov rax, r9
-    ret
+    jmp .alloc_take
 .alloc_next:
     mov r10, r9
     mov r9, [r9]
     jmp .alloc_search
+.alloc_take:
+    mov rcx, [r9]
+    test r10, r10
+    jz .alloc_take_head
+    mov [r10], rcx
+    jmp .alloc_take_unlinked
+.alloc_take_head:
+    mov qword ptr [HEAP_FREE], rcx
+.alloc_take_unlinked:
+    mov rdx, r8
+    add rdx, 16
+    cmp rax, rdx
+    jb .alloc_take_whole
+    lea rcx, [r9+r8]
+    sub rax, r8
+    mov rdx, [r9]
+    test rdx, rdx
+    jz .alloc_take_no_merge
+    lea r11, [rcx+rax]
+    cmp r11, rdx
+    jne .alloc_take_no_merge
+    mov r11, [rdx+8]
+    add rax, r11
+    mov rdx, [rdx]
+.alloc_take_no_merge:
+    mov [rcx+8], rax
+    mov [rcx], rdx
+    test r10, r10
+    jz .alloc_take_split_head
+    mov [r10], rcx
+    jmp .alloc_take_whole
+.alloc_take_split_head:
+    mov qword ptr [HEAP_FREE], rcx
+.alloc_take_whole:
+    mov rax, r9
+    ret
 .alloc_bump:
     mov rax, qword ptr [HEAP_CUR]
     mov rcx, rax
     add rcx, r8
     cmp rcx, qword ptr [HEAP_END]
-    ja .alloc_oom
+    jbe .alloc_bump_ok
+    push r8
+    call .Lmag_flush
+    pop r8
+    mov r9, qword ptr [HEAP_FREE]
+    xor r10d, r10d
+.alloc_retry:
+    test r9, r9
+    jz .alloc_oom
+    mov rax, [r9+8]
+    cmp rax, r8
+    jb .alloc_retry_next
+    jmp .alloc_take
+.alloc_retry_next:
+    mov r10, r9
+    mov r9, [r9]
+    jmp .alloc_retry
+.alloc_bump_ok:
     mov qword ptr [HEAP_CUR], rcx
     ret
 .alloc_oom:
     mov edi, 22
-    mov eax, 60          # exit
+    mov eax, 60
     syscall
 
-# pl_free(ptr, size): вернуть блок в per-process free-list.
+# .Lheap_insert(ptr, size): вставить свободный блок в sorted free-list,
+# слить с соседями; вернуть rax=merged ptr, rdx=merged size.
+.Lheap_insert:
+    mov r9, qword ptr [HEAP_FREE]
+    xor r8d, r8d
+.insert_find:
+    test r9, r9
+    jz .insert_found
+    cmp r9, rdi
+    jae .insert_found
+    mov r8, r9
+    mov r9, [r9]
+    jmp .insert_find
+.insert_found:
+    test r9, r9
+    jz .insert_no_next
+    lea rax, [rdi+rsi]
+    cmp rax, r9
+    jne .insert_no_next
+    mov rax, [r9+8]
+    add rsi, rax
+    mov r9, [r9]
+.insert_no_next:
+    test r8, r8
+    jz .insert_no_prev
+    mov rax, [r8+8]
+    add rax, r8
+    cmp rax, rdi
+    jne .insert_no_prev
+    add [r8+8], rsi
+    mov [r8], r9
+    mov rax, r8
+    mov rdx, [r8+8]
+    ret
+.insert_no_prev:
+    mov [rdi], r9
+    mov [rdi+8], rsi
+    test r8, r8
+    jz .insert_head
+    mov [r8], rdi
+    mov rax, rdi
+    mov rdx, rsi
+    ret
+.insert_head:
+    mov qword ptr [HEAP_FREE], rdi
+    mov rax, rdi
+    mov rdx, rsi
+    ret
+
+# .Lmag_flush: вылить per-task magazine в sorted free-list и сжать верх.
+.Lmag_flush:
+    push rbx
+    push r12
+    push r13
+    mov ebx, MAG_BINS
+    xor r12d, r12d
+.flush_bin:
+    mov r13, [rbx+r12*8]
+    test r13, r13
+    jz .flush_next
+    mov qword ptr [rbx+r12*8], 0
+.flush_chain:
+    mov rdi, r13
+    mov rsi, [r13+8]
+    mov r13, [r13]
+    call .Lheap_insert
+    test r13, r13
+    jnz .flush_chain
+.flush_next:
+    inc r12
+    cmp r12, 16
+    jb .flush_bin
+.flush_trim:
+    mov r9, qword ptr [HEAP_FREE]
+    xor r10d, r10d
+    xor r11d, r11d
+.flush_trim_scan:
+    test r9, r9
+    jz .flush_trim_scan_done
+    mov r11, r10
+    mov r10, r9
+    mov r9, [r9]
+    jmp .flush_trim_scan
+.flush_trim_scan_done:
+    test r10, r10
+    jz .flush_done
+    mov rax, [r10+8]
+    add rax, r10
+    cmp rax, qword ptr [HEAP_CUR]
+    jne .flush_done
+    test r11, r11
+    jz .flush_trim_head
+    mov qword ptr [r11], 0
+    jmp .flush_trim_set
+.flush_trim_head:
+    mov qword ptr [HEAP_FREE], 0
+.flush_trim_set:
+    mov qword ptr [HEAP_CUR], r10
+    jmp .flush_trim
+.flush_done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# pl_free(ptr, size): magazine для мелких блоков, иначе coalescing free-list.
 .global pl_free
 pl_free:
     mov rax, qword ptr [HEAP_BASE]
@@ -241,41 +396,62 @@ pl_free:
     jae .free_size
     mov rsi, 16
 .free_size:
-    mov rax, qword ptr [HEAP_CUR]
-    lea rcx, [rdi+rsi]
-    cmp rcx, rax
-    jne .free_push
-.free_rewind:
-    mov qword ptr [HEAP_CUR], rdi
-    mov r10, qword ptr [HEAP_FREE]
-    xor r11d, r11d
-.free_scan:
-    test r10, r10
-    jz .free_done
-    mov rax, [r10+8]
-    lea rcx, [r10+rax]
-    cmp rcx, rdi
-    je .free_merge
+    lea rax, [rdi+rsi]
+    cmp rax, qword ptr [HEAP_CUR]
+    je .free_top
+    cmp rsi, 256
+    ja .free_global
+    mov rdx, rsi
+    shr rdx, 4
+    dec rdx
+    mov r9d, MAG_BINS
+    mov r10, [r9+rdx*8]
+    xor ecx, ecx
     mov r11, r10
-    mov r10, [r10]
-    jmp .free_scan
-.free_merge:
-    mov rcx, [r10]
+.free_count:
     test r11, r11
-    jz .free_merge_head
-    mov [r11], rcx
-    jmp .free_merged
-.free_merge_head:
-    mov qword ptr [HEAP_FREE], rcx
-.free_merged:
-    mov rdi, r10
-    mov rsi, [r10+8]
-    jmp .free_rewind
-.free_push:
-    mov rax, qword ptr [HEAP_FREE]
-    mov [rdi], rax
+    jz .free_cache
+    inc ecx
+    cmp ecx, 4
+    jae .free_global
+    mov r11, [r11]
+    jmp .free_count
+.free_cache:
+    mov [rdi], r10
     mov [rdi+8], rsi
-    mov qword ptr [HEAP_FREE], rdi
+    mov [r9+rdx*8], rdi
+    ret
+.free_top:
+    push rdi
+    push rsi
+    sub rsp, 8
+    call .Lmag_flush
+    add rsp, 8
+    pop rsi
+    pop rdi
+.free_global:
+    call .Lheap_insert
+    lea rcx, [rax+rdx]
+    cmp rcx, qword ptr [HEAP_CUR]
+    jne .free_done
+    mov r9, qword ptr [HEAP_FREE]
+    xor r8d, r8d
+.free_trim_find:
+    cmp r9, rax
+    je .free_trim_found
+    mov r8, r9
+    mov r9, [r9]
+    jmp .free_trim_find
+.free_trim_found:
+    mov rcx, [rax]
+    test r8, r8
+    jz .free_trim_head
+    mov [r8], rcx
+    jmp .free_trim_set
+.free_trim_head:
+    mov qword ptr [HEAP_FREE], rcx
+.free_trim_set:
+    mov qword ptr [HEAP_CUR], rax
 .free_done:
     ret
 
@@ -3337,6 +3513,14 @@ pl_spawn_begin:
     call .Larena_alloc
     mov qword ptr [rax], 0
     mov [rsp+40], rax
+    xor edi, edi
+    xor esi, esi
+    mov eax, 290
+    syscall
+    test rax, rax
+    js .spawn_err
+    mov rcx, [rsp+40]
+    mov [rcx+8], rax
     mov eax, 57
     syscall
     test rax, rax
@@ -3376,6 +3560,22 @@ pl_spawn_begin:
     mov qword ptr [HEAP_FREE], 0
     add rax, 0x400000
     mov qword ptr [0x01000008], rax
+    mov rdi, qword ptr [EPOLL_FD]
+    test rdi, rdi
+    jz .spawn_child_no_epoll
+    mov eax, 3
+    syscall
+.spawn_child_no_epoll:
+    mov qword ptr [EPOLL_FD], 0
+    mov qword ptr [EPOLL_CACHED_FD], -1
+    mov rdi, MAG_BINS
+    xor eax, eax
+    mov ecx, 16
+.spawn_child_zero_mag:
+    mov qword ptr [rdi], 0
+    add rdi, 8
+    dec ecx
+    jnz .spawn_child_zero_mag
     mov edi, [rsp]
     mov eax, 3
     syscall
@@ -3542,6 +3742,14 @@ pl_task_cancel:
     test rdi, rdi
     jz .task_cancel_kill
     mov qword ptr [rdi], 1
+    mov rdi, [rdi+8]
+    test rdi, rdi
+    jz .task_cancel_poll
+    mov qword ptr [rsp+40], 1
+    lea rsi, [rsp+40]
+    mov edx, 8
+    mov eax, 1
+    syscall
     mov qword ptr [rsp+8], 20
 .task_cancel_poll:
     mov rdi, [rsp]
@@ -3609,6 +3817,15 @@ pl_task_release:
     mov rdi, [rdi+24]
     test rdi, rdi
     jz .task_release_slot
+    mov r8, [rdi+8]
+    test r8, r8
+    jz .task_release_free_block
+    mov edi, r8d
+    mov eax, 3
+    syscall
+    mov rdi, [rsp]
+    mov rdi, [rdi+24]
+.task_release_free_block:
     mov esi, 16
     call .Larena_free
 .task_release_slot:
@@ -4186,7 +4403,7 @@ pl_tcp_listen:
     add rsp, 64
     ret
 
-# pl_tcp_wait(fd, events): epoll-wait с проверкой cancel-флага задачи.
+# pl_tcp_wait(fd, events): общий epoll-reactor + проверка cancel-флага.
 .p2align 4
 .global pl_tcp_wait
 pl_tcp_wait:
@@ -4203,31 +4420,85 @@ pl_tcp_wait:
     mov [rsp], rdi
     mov [rsp+8], rsi
     mov [rsp+16], r8
+    mov rax, [r8+8]
+    mov [rsp+32], rax
+    mov r9, qword ptr [EPOLL_FD]
+    test r9, r9
+    jnz .tcp_wait_have_epoll
     xor edi, edi
     mov eax, 291
     syscall
     test rax, rax
     js .tcp_wait_fallback
-    mov [rsp+24], rax
-    mov rdi, rax
+    mov qword ptr [EPOLL_FD], rax
+    mov qword ptr [EPOLL_CACHED_FD], -1
+    mov r9, rax
+    mov rdx, [rsp+32]
+    test rdx, rdx
+    jz .tcp_wait_have_epoll
+    mov rdi, r9
     mov esi, 1
-    mov rdx, [rsp]
-    lea r10, [rsp+48]
-    mov eax, [rsp+8]
-    mov [r10], eax
-    mov qword ptr [r10+4], 1
+    lea r10, [rsp+96]
+    mov dword ptr [r10], 1
+    mov qword ptr [r10+4], 0
     mov eax, 233
     syscall
     test rax, rax
-    js .tcp_wait_close_fallback
+    jns .tcp_wait_have_epoll
+    mov r8, [rsp+16]
+    mov qword ptr [r8+8], 0
+    mov qword ptr [rsp+32], 0
+.tcp_wait_have_epoll:
+    mov [rsp+24], r9
+    mov eax, [rsp+8]
+    mov [rsp+48], eax
+    mov rdi, [rsp]
+    mov [rsp+52], rdi
+    cmp qword ptr [EPOLL_CACHED_FD], -1
+    je .tcp_wait_add
+    mov rdi, [rsp+24]
+    mov esi, 3
+    mov rdx, [rsp]
+    lea r10, [rsp+48]
+    mov eax, 233
+    syscall
+    test rax, rax
+    jns .tcp_wait_registered
+.tcp_wait_add:
+    cmp qword ptr [EPOLL_CACHED_FD], -1
+    je .tcp_wait_do_add
+    mov rdi, [rsp+24]
+    mov esi, 2
+    mov rdx, qword ptr [EPOLL_CACHED_FD]
+    xor r10d, r10d
+    mov eax, 233
+    syscall
+.tcp_wait_do_add:
+    mov rdi, [rsp+24]
+    mov esi, 1
+    mov rdx, [rsp]
+    lea r10, [rsp+48]
+    mov eax, 233
+    syscall
+    test rax, rax
+    js .tcp_wait_fallback
+.tcp_wait_registered:
+    mov rax, [rsp]
+    mov qword ptr [EPOLL_CACHED_FD], rax
+    mov eax, [rsp+8]
+    mov qword ptr [EPOLL_CACHED_EVENTS], rax
 .tcp_wait_loop:
     mov r8, [rsp+16]
     cmp qword ptr [r8], 0
     jne .tcp_wait_cancel
     mov rdi, [rsp+24]
     lea rsi, [rsp+64]
-    mov edx, 1
+    mov edx, 2
+    mov r10d, 1000
+    cmp qword ptr [rsp+32], 0
+    jne .tcp_wait_timeout
     mov r10d, 5
+.tcp_wait_timeout:
     mov eax, 232
     syscall
     test rax, rax
@@ -4239,25 +4510,23 @@ pl_tcp_wait:
     je .tcp_wait_loop
     jmp .tcp_wait_ready
 .tcp_wait_ready:
-    mov rdi, [rsp+24]
-    mov eax, 3
-    syscall
+    cmp qword ptr [rsp+68], 0
+    jne .tcp_wait_return
+    mov r8, [rsp+16]
+    cmp qword ptr [r8], 0
+    jne .tcp_wait_cancel
+    jmp .tcp_wait_loop
+.tcp_wait_return:
     add rsp, 128
 .tcp_wait_ok:
     xor eax, eax
     ret
-.tcp_wait_close_fallback:
-    mov rdi, [rsp+24]
-    mov eax, 3
-    syscall
 .tcp_wait_fallback:
     add rsp, 128
     xor eax, eax
     ret
 .tcp_wait_cancel:
-    mov rdi, [rsp+24]
-    mov eax, 3
-    syscall
+    add rsp, 128
 .tcp_wait_cancel_direct:
     xor edi, edi
     mov eax, 60

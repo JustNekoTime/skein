@@ -41,17 +41,22 @@
   освобождают старое значение; list-builtins освобождают/клонируют
   элементы, `ListConcat`/`StrConcat` освобождают временные
   контейнеры/строки; boxed-локали функций с refs освобождаются.
-  Native TCP использует `epoll_wait` с 5 ms timeout и per-task
-  cancel-флаг; `cancel` даёт 20 ms на кооперативный выход, затем
-  SIGTERM; блокирующие fs-вызовы отменяются тем же SIGTERM.
+  Native TCP использует общий epoll-fd с cached registration и
+  eventfd-пробуждение при `cancel`; без eventfd остаётся 5 ms
+  polling, с ним — 1 s fallback. `cancel` даёт 20 ms на
+  кооперативный выход, затем SIGTERM; блокирующие fs-вызовы
+  отменяются тем же SIGTERM.
   `&temp` Ref-боксы верхнего уровня и immutable Ref в агрегатах/
   возвратах освобождаются; валидные borrowed `&mut` в агрегатах/
   возвратах работают, owned `&mut temp` там же отвергается.
   Borrowed-source list pipelines поддержаны; exotic fold views — нет.
-- **TCP:** блокирующий API; native использует epoll-wait и per-task
-  cancel-флаг, fs-вызовы не прерываются.
-- **Allocator:** per-process 16 MiB heap с first-fit free-list, top-rewind
-  и слиянием верхнего блока; shared arena 64 MiB с chunk free-list.
+- **TCP:** блокирующий API; native использует общий epoll reactor,
+  cached registration и eventfd-отмену; fs-вызовы не прерываются.
+- **Allocator:** main-процесс 8 MiB, каждая fork-задача 4 MiB из
+  shared arena 64 MiB. Process heap: per-task magazine ≤256 B +
+  address-ordered first-fit free-list с two-sided coalescing и
+  top-rewind; shared arena: sorted free-list с coalescing и
+  top-rewind.
 - **ELF:** ELF64 little-endian, таблица секций; нет program headers/reлокаций
   в API stdlib.
 - **M5:** delta-таблицация со стратификацией негации, канонизацией и
@@ -62,7 +67,7 @@
 
 ## M10 — прогресс
 
-M10a–f.44 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.45 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;

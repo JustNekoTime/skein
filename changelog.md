@@ -33,6 +33,19 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 14:07–14:42 — allocator magazine/coalescing и общий epoll reactor.**
+  Per-task magazine (16 size-class bins × 4 блока) для мелких
+  выделений; process heap переведён на address-ordered free-list с
+  two-sided coalescing, top-rewind и сбросом magazine при
+  освобождении верхнего блока. Shared arena получила sorted free-list,
+  coalescing и top-rewind. Native TCP использует один epoll-fd на
+  процесс, cached registration (MOD с fallback DEL+ADD) и eventfd-
+  пробуждение при `cancel`; без eventfd остаётся 5 ms polling, с ним —
+  1 s fallback. Добавлены тесты `runs_native_allocator_reuse`,
+  двух подключений в `runs_native_tcp` и отмены TCP с клонированным
+  listener. Дало: 289 тестов, clippy/fmt чисто, все примеры native
+  x86-64/ARM64. Зачем: убрать O(n) поиск, фрагментацию, epoll-create
+  на каждый wait и 5 ms busy-poll при отмене.
 - **2026-12-06 13:40–13:43 — mutable refs, borrowed pipelines, answer subsumption.**
   Валидные borrowed `&mut` в агрегатах/возвратах работают, owned
   временная `&mut temp` там же отвергается диагностикой. Pipeline-

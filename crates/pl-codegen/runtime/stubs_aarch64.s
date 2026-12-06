@@ -3578,6 +3578,14 @@ pl_spawn_begin:
     ldr x30, [sp, #48]
     str xzr, [x0]
     str x0, [sp, #40]
+    mov x0, #0
+    mov x1, #0
+    mov x8, #19
+    svc #0
+    cmp x0, #0
+    b.lt .spawn_err_a
+    ldr x9, [sp, #40]
+    str x0, [x9, #8]
     mov x0, #17
     mov x1, #0
     mov x2, #0
@@ -3799,6 +3807,15 @@ pl_task_cancel:
     cbz x9, .task_cancel_kill_a
     mov x10, #1
     stlr x10, [x9]
+    ldr x0, [x9, #8]
+    cbz x0, .task_cancel_poll_start_a
+    mov x10, #1
+    str x10, [sp, #32]
+    add x1, sp, #32
+    mov x2, #8
+    mov x8, #64
+    svc #0
+.task_cancel_poll_start_a:
     mov x20, #20
 .task_cancel_poll_a:
     ldr x0, [x19]
@@ -3866,8 +3883,14 @@ pl_task_release:
     stlxr w12, x9, [x8]
     cbnz w12, .task_release_retry_a
 .task_release_done_a:
+    ldr x9, [x19, #24]
+    cbz x9, .task_release_slot_a
+    ldr x0, [x9, #8]
+    cbz x0, .task_release_free_block_a
+    mov x8, #57
+    svc #0
+.task_release_free_block_a:
     ldr x0, [x19, #24]
-    cbz x0, .task_release_slot_a
     mov x1, #16
     bl .Larena_free_a
 .task_release_slot_a:
@@ -4513,7 +4536,7 @@ pl_tcp_listen:
     add sp, sp, #64
     ret
 
-# pl_tcp_wait(fd, events): epoll-wait с проверкой cancel-флага задачи.
+# pl_tcp_wait(fd, events): общий epoll-reactor + eventfd + cancel-флаг.
 .balign 4
 .global pl_tcp_wait
 pl_tcp_wait:
@@ -4530,32 +4553,104 @@ pl_tcp_wait:
     str x0, [sp]
     str x1, [sp, #8]
     str x9, [sp, #16]
+    ldr x10, [x9, #8]
+    str x10, [sp, #32]
+    movz x9, #0x0100, lsl #16
+    movk x9, #0xe100
+    ldr x10, [x9]
+    cbnz x10, .tcp_wait_have_epoll_a
     mov x0, #0
     mov x8, #20
     svc #0
     cmp x0, #0
     b.lt .tcp_wait_fallback_a
-    str x0, [sp, #24]
-    ldr x0, [sp, #24]
-    ldr x2, [sp]
-    add x3, sp, #48
-    ldr w4, [sp, #8]
-    str w4, [x3]
-    mov x5, #1
-    str x5, [x3, #4]
+    mov x10, x0
+    movz x9, #0x0100, lsl #16
+    movk x9, #0xe100
+    str x10, [x9]
+    movk x9, #0xe108
+    movn x11, #0
+    str x11, [x9]
+    ldr x2, [sp, #32]
+    cbz x2, .tcp_wait_have_epoll_a
+    mov x0, x10
     mov x1, #1
+    add x3, sp, #96
+    mov w4, #1
+    str w4, [x3]
+    str xzr, [x3, #4]
     mov x8, #21
     svc #0
     cmp x0, #0
-    b.lt .tcp_wait_close_fallback_a
+    b.ge .tcp_wait_have_epoll_a
+    ldr x9, [sp, #16]
+    str xzr, [x9, #8]
+    str xzr, [sp, #32]
+.tcp_wait_have_epoll_a:
+    movz x9, #0x0100, lsl #16
+    movk x9, #0xe100
+    ldr x10, [x9]
+    str x10, [sp, #24]
+    ldr w11, [sp, #8]
+    str w11, [sp, #48]
+    mov x12, #1
+    str x12, [sp, #52]
+    movz x9, #0x0100, lsl #16
+    movk x9, #0xe108
+    ldr x13, [x9]
+    cmn x13, #1
+    b.eq .tcp_wait_add_a
+    mov x0, x10
+    mov x1, #3
+    ldr x2, [sp]
+    add x3, sp, #48
+    mov x8, #21
+    svc #0
+    cmp x0, #0
+    b.ge .tcp_wait_registered_a
+.tcp_wait_add_a:
+    movz x9, #0x0100, lsl #16
+    movk x9, #0xe108
+    ldr x13, [x9]
+    cmn x13, #1
+    b.eq .tcp_wait_do_add_a
+    ldr x0, [sp, #24]
+    mov x1, #2
+    mov x2, x13
+    mov x3, #0
+    mov x8, #21
+    svc #0
+.tcp_wait_do_add_a:
+    ldr x0, [sp, #24]
+    mov x1, #1
+    ldr x2, [sp]
+    add x3, sp, #48
+    mov x8, #21
+    svc #0
+    cmp x0, #0
+    b.lt .tcp_wait_fallback_a
+.tcp_wait_registered_a:
+    movz x9, #0x0100, lsl #16
+    movk x9, #0xe108
+    ldr x10, [sp]
+    str x10, [x9]
+    movk x9, #0xe110
+    ldr w10, [sp, #8]
+    str x10, [x9]
 .tcp_wait_loop_a:
     ldr x9, [sp, #16]
     ldar x10, [x9]
     cbnz x10, .tcp_wait_cancel_a
     ldr x0, [sp, #24]
     add x1, sp, #64
-    mov x2, #1
+    mov x2, #2
+    mov x3, #1000
+    ldr x9, [sp, #32]
+    cbnz x9, .tcp_wait_timeout_a
     mov x3, #5
+.tcp_wait_timeout_a:
+    mov x4, #0
+    mov x5, #8
     mov x8, #22
     svc #0
     cmp x0, #0
@@ -4567,25 +4662,23 @@ pl_tcp_wait:
     b.eq .tcp_wait_loop_a
     b .tcp_wait_ready_a
 .tcp_wait_ready_a:
-    ldr x0, [sp, #24]
-    mov x8, #57
-    svc #0
+    ldr x9, [sp, #68]
+    cbnz x9, .tcp_wait_return_a
+    ldr x9, [sp, #16]
+    ldr x10, [x9]
+    cbnz x10, .tcp_wait_cancel_a
+    b .tcp_wait_loop_a
+.tcp_wait_return_a:
     add sp, sp, #128
 .tcp_wait_ok_a:
     mov x0, #0
     ret
-.tcp_wait_close_fallback_a:
-    ldr x0, [sp, #24]
-    mov x8, #57
-    svc #0
 .tcp_wait_fallback_a:
     add sp, sp, #128
     mov x0, #0
     ret
 .tcp_wait_cancel_a:
-    ldr x0, [sp, #24]
-    mov x8, #57
-    svc #0
+    add sp, sp, #128
 .tcp_wait_cancel_direct_a:
     mov x0, #0
     mov x8, #93

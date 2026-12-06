@@ -327,3 +327,21 @@ answer subsumption/restraint, borrowed-source pipelines.
 **Что дало:** answer subsumption завершён compaction'ом таблиц после
 fixpoint; 287 тестов, clippy чист, все примеры native x86-64/ARM64.
 Перечисленные остатки закрыты.
+
+## 2026-12-06 14:07–14:42 — Allocator magazine/coalescing и общий epoll reactor
+
+**Что:** process heap получил per-task magazine (16 bins × 4) для
+блоков ≤256 B и address-ordered free-list с two-sided coalescing,
+top-rewind и flush magazine при освобождении верхнего блока. Shared
+arena переведена на sorted free-list с coalescing и top-rewind.
+Native TCP использует один epoll-fd на процесс, cached registration
+(MOD с fallback DEL+ADD) и eventfd-пробуждение при `cancel`; 1 s
+fallback timeout, 5 ms polling остаётся только без eventfd.
+Добавлены тесты `runs_native_allocator_reuse`, двух TCP-подключений
+и отмены TCP с клонированным listener.
+
+**Зачем:** убрать O(n) поиск и фрагментацию, epoll-create на каждый
+wait и 5 ms busy-poll при отмене.
+
+**Что дало:** 289 тестов, clippy/fmt чисто, все примеры native
+x86-64/ARM64. Следующее — true SLG restraint/suspension.

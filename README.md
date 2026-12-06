@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation, allocator magazine/coalescing, shared epoll reactor/eventfd); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -28,7 +28,7 @@ cargo build --release --locked -p pl-cli
 
 Подробности, версионирование, состав артефактов и release-чеклист:
 [docs/release.md](docs/release.md). Полная проверка: `./scripts/verify.sh`
-(287 тестов, clippy, все примеры native x86-64/ARM64).
+(289 тестов, clippy, все примеры native x86-64/ARM64).
 
 M4a добавляет core IR (`pl-ir`), Cranelift-кодогенерацию (`pl-codegen`)
 и собственный минимальный ELF-линкер: `pl build` собирает статический
@@ -89,7 +89,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — общие ограничения (UTF-8/allocator/ELF) и новые фичи.
+Дальше — общие ограничения (UTF-8/ELF) и новые фичи.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)
@@ -384,9 +384,12 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 - Модульная видимость enforced для функций, типов, типажей и вариантов;
   методы типажей остаются глобальными именами.
-- `cancel` прерывает blocking TCP через epoll reactor/eventfd и
-  blocking fs-вызовы через blocking pool (сам fs-поток доигрывает).
-  Native TCP использует epoll-wait с per-task cancel-флагом.
+- `cancel` прерывает blocking TCP через общий epoll reactor и
+  eventfd; blocking fs-вызовы отменяются через blocking pool/SIGTERM
+  (сам fs-поток доигрывает).
+  Native TCP держит один epoll-fd на процесс, cached registration
+  (MOD → DEL+ADD) и eventfd-пробуждение; без eventfd остаётся
+  5 ms polling, с ним — 1 s fallback.
 - `tcp_accept_opt`/`tcp_read_opt` — nonblocking-примитивы; общий
   epoll reactor используется в blocking-вариантах.
 - DWARF размечает начала функций, а не каждую инструкцию; variable
@@ -403,11 +406,13 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   getters копируют в heap, set/write/recv/update освобождают старое
   arena-значение; list-builtins освобождают/клонируют элементы;
   `ListConcat`/`StrConcat` освобождают временные контейнеры/строки.
-  Native TCP использует
-  `epoll_wait` с 5 ms timeout и per-task cancel-флаг; `cancel` даёт
-  задаче до 20 ms на кооперативный выход, затем SIGTERM; fs-вызовы
-  по-прежнему не прерываются. Пользовательские `&temp` Ref-боксы и
-  borrowed-source pipelines пока могут утекать.
+  Native TCP использует общий epoll-fd с cached registration и
+  eventfd-пробуждение при `cancel`; без eventfd — 5 ms polling,
+  с ним — 1 s fallback. `cancel` даёт задаче до 20 ms на
+  кооперативный выход, затем SIGTERM; fs-вызовы по-прежнему не
+  прерываются. Allocator: per-task magazine ≤256 B и
+  address-ordered free-list с two-sided coalescing/top-rewind;
+  shared arena — sorted free-list с coalescing.
 - Native text: `slice` проверяет UTF-8 boundaries, `trim` и
   `split_whitespace` понимают Unicode whitespace; `split("")` и
   `replace("", ...)` совпадают с Rust.

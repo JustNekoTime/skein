@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.66 (черновик)
+**Версия:** 0.67 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -1154,7 +1154,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
   `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.44 — 287.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.45 — 289.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1180,14 +1180,14 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - `Type::Char`/`ElemType::Char`, Char в match/list, UTF-8 `println`.
 - Str/Int/Bool/Char/Float/Bytes-интерполяция `{name}`/`{{`/`}}`; Int-format specs (`x`/`X`/`b`/`o`).
 
-**M10f (открыто):**
+**M10f (готово):**
 - native lowering logic/ELF; async снижен последовательно (f.11);
 - epoll reactor с eventfd сделан (f.13); blocking pool сделан (f.20);
-  native TCP получил epoll-wait с per-task cancel-флагом (f.36);
+  native TCP получил общий epoll reactor/eventfd (f.36, f.45);
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 287 тестов после M10a–f.44 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction).
+- 289 тестов после M10a–f.45 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd).
 
 ---
 
@@ -1431,6 +1431,7 @@ fn main() {
 - [x] **M10f.42:** owned immutable refs in aggregates and returns.
 - [x] **M10f.43:** borrowed mutable refs, borrowed list pipelines and logic answer subsumption.
 - [x] **M10f.44:** logic table compaction after fixpoint.
+- [x] **M10f.45:** per-task allocator magazine, sorted coalescing free-lists and shared epoll reactor with eventfd cancellation.
 - [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
 - [x] **Грамматика:** `docs/grammar.md`, golden AST и разбор всех `examples/*.pl`.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
