@@ -311,3 +311,19 @@ owned. Mutable Ref остаётся transfer/leak.
 **Что дало:** 300k циклов `&temp` в списке/записи и `identity_ref` без
 OOM; тест `runs_native_ref_ownership` расширен. Осталось: mutable Ref,
 answer subsumption/restraint, borrowed-source pipelines.
+
+## 2026-12-06 13:40–13:43 — Mutable refs, borrowed pipelines, answer subsumption
+
+**Что:** валидные borrowed `&mut` в агрегатах/возвратах (`[&mut x]`,
+`identity_mut`) работают; owned временная `&mut temp` в агрегате или
+возврате отвергается диагностикой. Borrowed-source pipelines
+поддержаны для `map`/`where`/`head`/`last`/`reverse`/`take`/`drop`/
+`push`/`join`; добавлены pipeline-стадии `take(2)`/`drop(1)`/`push(x)`/
+`join(sep)`. `pl-logic` получил answer subsumption: новая строка не
+добавляется, если её покрывает существующая более общая.
+
+**Зачем:** закрыть последние memory/pipeline/logic residuals.
+
+**Что дало:** 286 тестов, clippy чист, все примеры native
+x86-64/ARM64. Осталось: удаление/restraint уже добавленных более
+специфичных logic-строк и exotic borrowed fold views.

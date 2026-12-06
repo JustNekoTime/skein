@@ -2495,6 +2495,12 @@ impl<'a> FunctionLowerer<'a> {
                         }
                         lowered = copied;
                     } else if let Some(reg) = lowered.reg {
+                        if self.owned_refs.contains_key(&reg) {
+                            return Err(LowerError::new(
+                                "временную `&mut`-ссылку нельзя возвращать",
+                                *span,
+                            ));
+                        }
                         self.owned_refs.remove(&reg);
                         self.claimed_refs.remove(&reg);
                     }
@@ -4766,9 +4772,17 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn list_elem_type(&self, ty: Type) -> Option<ElemType> {
+        match ty {
+            Type::List(elem) => Some(elem),
+            Type::NestedList(id) => Some(self.layouts.list_elems[id as usize]),
+            _ => None,
+        }
+    }
+
     fn lower_list_arg(&mut self, expr: &Expr) -> Result<(Reg, ElemType), LowerError> {
         let value = self.lower_expr(expr)?;
-        let Type::List(elem) = value.ty else {
+        let Some(elem) = self.list_elem_type(value.ty) else {
             return Err(LowerError::new(
                 format!("ожидался список, получено {}", value.ty.name()),
                 expr.span(),
@@ -4995,6 +5009,50 @@ impl<'a> FunctionLowerer<'a> {
                             .pop()
                             .ok_or_else(|| LowerError::new("fold без значения", span))?;
                         stack.push(self.lower_fold(previous, args, span)?);
+                    }
+                    "take" | "drop" => {
+                        if args.len() != 1 {
+                            return Err(LowerError::new(
+                                format!("{name} в пайплайне ожидает один аргумент"),
+                                span,
+                            ));
+                        }
+                        let previous = stack
+                            .pop()
+                            .ok_or_else(|| LowerError::new(format!("{name} без значения"), span))?;
+                        let count = self.lower_expr(&args[0])?;
+                        stack.push(self.lower_list_take_drop_values(
+                            previous,
+                            count,
+                            name == "take",
+                            span,
+                        )?);
+                    }
+                    "push" => {
+                        if args.len() != 1 {
+                            return Err(LowerError::new(
+                                "push в пайплайне ожидает один аргумент",
+                                span,
+                            ));
+                        }
+                        let previous = stack
+                            .pop()
+                            .ok_or_else(|| LowerError::new("push без значения", span))?;
+                        let value = self.lower_expr(&args[0])?;
+                        stack.push(self.lower_list_push_values(previous, value, span)?);
+                    }
+                    "join" => {
+                        if args.len() != 1 {
+                            return Err(LowerError::new(
+                                "join в пайплайне ожидает разделитель",
+                                span,
+                            ));
+                        }
+                        let previous = stack
+                            .pop()
+                            .ok_or_else(|| LowerError::new("join без значения", span))?;
+                        let separator = self.lower_expr(&args[0])?;
+                        stack.push(self.lower_list_join_values(previous, separator, span)?);
                     }
                     _ => self.lower_stack_call(&name, args, stack, span)?,
                 }
@@ -5513,25 +5571,33 @@ impl<'a> FunctionLowerer<'a> {
                 )),
             },
             "reverse" => {
-                let Type::List(elem) = value.ty else {
+                let Some(elem) = self.list_elem_type(value.ty) else {
                     return Err(LowerError::new("reverse ожидает список", span));
                 };
                 let Some(src) = value.reg else {
                     return Err(LowerError::new("список без регистра", span));
                 };
+                let borrowed = self.borrowed_regs.contains(&src);
                 let ty = Type::List(elem);
                 let dst = self.alloc_reg(ty);
                 self.emit(Inst::ListReverse { dst, src });
+                let result = Value::scalar(ty, dst);
+                if borrowed {
+                    let copied = self.deep_copy_to_heap(result, 0, span)?;
+                    self.shallow_free_list(dst)?;
+                    return Ok(copied);
+                }
                 self.shallow_free_list(src)?;
-                Ok(Value::scalar(ty, dst))
+                Ok(result)
             }
             "head" | "last" => {
-                let Type::List(elem) = value.ty else {
+                let Some(elem) = self.list_elem_type(value.ty) else {
                     return Err(LowerError::new(format!("{name} ожидает список"), span));
                 };
                 let Some(list) = value.reg else {
                     return Err(LowerError::new("список без регистра", span));
                 };
+                let borrowed = self.borrowed_regs.contains(&list);
                 let index = if name == "head" {
                     let reg = self.alloc_reg(Type::Int);
                     self.emit(Inst::ConstInt { dst: reg, value: 0 });
@@ -5561,6 +5627,16 @@ impl<'a> FunctionLowerer<'a> {
                     index,
                     elem,
                 });
+                if borrowed {
+                    let result = Value::scalar(ty, dst);
+                    let result = if Self::owns_memory(ty) {
+                        self.deep_copy_to_heap(result, 0, span)?
+                    } else {
+                        result
+                    };
+                    self.claim_value(result);
+                    return Ok(result);
+                }
                 if name == "head" {
                     let one = self.const_int(1);
                     self.free_list_dropped(list, elem, one, false)?;
@@ -5568,7 +5644,9 @@ impl<'a> FunctionLowerer<'a> {
                     self.free_list_dropped(list, elem, index, true)?;
                 }
                 self.shallow_free_list(list)?;
-                Ok(Value::scalar(ty, dst))
+                let result = Value::scalar(ty, dst);
+                self.claim_value(result);
+                Ok(result)
             }
             "sum" => {
                 let Type::List(elem) = value.ty else {
@@ -5849,7 +5927,7 @@ impl<'a> FunctionLowerer<'a> {
         if args.len() != 1 {
             return Err(LowerError::new("map ожидает лямбду", span));
         }
-        let Type::List(elem) = previous.ty else {
+        let Some(elem) = self.list_elem_type(previous.ty) else {
             return Err(LowerError::new("map ожидает список", span));
         };
         let Some(list) = previous.reg else {
@@ -5875,9 +5953,7 @@ impl<'a> FunctionLowerer<'a> {
             Type::Bytes => ElemType::Bytes,
             Type::Adt(id) => ElemType::Adt(id),
             Type::Record(id) => ElemType::Record(id),
-            Type::List(_) => {
-                return Err(LowerError::new("map: список списков не поддержан", span));
-            }
+            Type::List(inner) => ElemType::List(self.layouts.intern_list_elem(inner)),
             Type::NestedList(id) => ElemType::List(id),
             Type::Ref(_) => {
                 return Err(LowerError::new("map: ссылки в списке не поддержаны", span));
@@ -5955,7 +6031,7 @@ impl<'a> FunctionLowerer<'a> {
         if args.len() != 1 {
             return Err(LowerError::new("each ожидает лямбду", span));
         }
-        let Type::List(elem) = previous.ty else {
+        let Some(elem) = self.list_elem_type(previous.ty) else {
             return Err(LowerError::new("each ожидает список", span));
         };
         let Some(list) = previous.reg else {
@@ -6020,7 +6096,7 @@ impl<'a> FunctionLowerer<'a> {
         if args.len() != 1 {
             return Err(LowerError::new("where ожидает предикат", span));
         }
-        let Type::List(elem) = previous.ty else {
+        let Some(elem) = self.list_elem_type(previous.ty) else {
             return Err(LowerError::new("where ожидает список", span));
         };
         let Some(list) = previous.reg else {
@@ -6121,7 +6197,7 @@ impl<'a> FunctionLowerer<'a> {
         if args.len() != 2 {
             return Err(LowerError::new("fold ожидает init и лямбду", span));
         }
-        let Type::List(elem) = previous.ty else {
+        let Some(elem) = self.list_elem_type(previous.ty) else {
             return Err(LowerError::new("fold ожидает список", span));
         };
         let Some(list) = previous.reg else {
@@ -6213,6 +6289,122 @@ impl<'a> FunctionLowerer<'a> {
         Ok(Value::scalar(init.ty, acc))
     }
 
+    fn lower_list_take_drop_values(
+        &mut self,
+        previous: Value,
+        count: Value,
+        take: bool,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let Some(elem) = self.list_elem_type(previous.ty) else {
+            return Err(LowerError::new("take/drop ожидает список", span));
+        };
+        let Some(list) = previous.reg else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        if count.ty != Type::Int {
+            return Err(LowerError::new("take/drop ожидает Int", span));
+        }
+        let Some(count_reg) = count.reg else {
+            return Err(LowerError::new("счётчик без регистра", span));
+        };
+        let borrowed = self.borrowed_regs.contains(&list);
+        let ty = Type::List(elem);
+        let dst = self.alloc_reg(ty);
+        if take {
+            self.emit(Inst::ListTake {
+                dst,
+                src: list,
+                count: count_reg,
+            });
+        } else {
+            self.emit(Inst::ListDrop {
+                dst,
+                src: list,
+                count: count_reg,
+            });
+        }
+        let value = Value::scalar(ty, dst);
+        if borrowed {
+            let copied = self.deep_copy_to_heap(value, 0, span)?;
+            self.shallow_free_list(dst)?;
+            return Ok(copied);
+        }
+        self.free_list_dropped(list, elem, count_reg, !take)?;
+        self.shallow_free_list(list)?;
+        Ok(value)
+    }
+
+    fn lower_list_push_values(
+        &mut self,
+        previous: Value,
+        value: Value,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let Some(elem) = self.list_elem_type(previous.ty) else {
+            return Err(LowerError::new("push ожидает список", span));
+        };
+        let Some(list) = previous.reg else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        let value_elem = self.elem_type(value.ty, span)?;
+        if !self.elem_compatible(elem, value_elem) {
+            return Err(LowerError::new(
+                format!("push ожидает {}", elem.name()),
+                span,
+            ));
+        }
+        let value = self.aggregate_value_reg(value, None, span)?;
+        let borrowed = self.borrowed_regs.contains(&list);
+        let ty = Type::List(elem);
+        let dst = self.alloc_reg(ty);
+        self.emit(Inst::ListPush {
+            dst,
+            list,
+            value,
+            elem,
+        });
+        let result = Value::scalar(ty, dst);
+        if borrowed {
+            let copied = self.deep_copy_to_heap(result, 0, span)?;
+            self.shallow_free_list(dst)?;
+            return Ok(copied);
+        }
+        self.shallow_free_list(list)?;
+        Ok(result)
+    }
+
+    fn lower_list_join_values(
+        &mut self,
+        previous: Value,
+        separator: Value,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let Some(elem) = self.list_elem_type(previous.ty) else {
+            return Err(LowerError::new("join ожидает список", span));
+        };
+        if elem != ElemType::Str || separator.ty != Type::Str {
+            return Err(LowerError::new("join ожидает [Str] и Str", span));
+        }
+        let Some(list) = previous.reg else {
+            return Err(LowerError::new("список без регистра", span));
+        };
+        let Some(separator) = separator.reg else {
+            return Err(LowerError::new("разделитель без регистра", span));
+        };
+        let borrowed = self.borrowed_regs.contains(&list);
+        let dst = self.alloc_reg(Type::Str);
+        self.emit(Inst::StrJoin {
+            dst,
+            list,
+            separator,
+        });
+        if !borrowed {
+            self.deep_free(Value::scalar(Type::List(ElemType::Str), list), 0, false)?;
+        }
+        Ok(Value::scalar(Type::Str, dst))
+    }
+
     fn lower_stdlib_builtin(
         &mut self,
         name: &str,
@@ -6236,6 +6428,7 @@ impl<'a> FunctionLowerer<'a> {
             "head" | "last" => {
                 arity(1)?;
                 let (list, elem) = self.lower_list_arg(&args[0])?;
+                let borrowed = self.borrowed_regs.contains(&list);
                 let index = if name == "head" {
                     let reg = self.alloc_reg(Type::Int);
                     self.emit(Inst::ConstInt { dst: reg, value: 0 });
@@ -6265,6 +6458,16 @@ impl<'a> FunctionLowerer<'a> {
                     index,
                     elem,
                 });
+                if borrowed {
+                    let value = Value::scalar(ty, dst);
+                    let value = if Self::owns_memory(ty) {
+                        self.deep_copy_to_heap(value, 0, span)?
+                    } else {
+                        value
+                    };
+                    self.claim_value(value);
+                    return Ok(Some(value));
+                }
                 if name == "head" {
                     let one = self.const_int(1);
                     self.free_list_dropped(list, elem, one, false)?;
@@ -6279,15 +6482,23 @@ impl<'a> FunctionLowerer<'a> {
             "reverse" => {
                 arity(1)?;
                 let (list, elem) = self.lower_list_arg(&args[0])?;
+                let borrowed = self.borrowed_regs.contains(&list);
                 let ty = Type::List(elem);
                 let dst = self.alloc_reg(ty);
                 self.emit(Inst::ListReverse { dst, src: list });
+                let value = Value::scalar(ty, dst);
+                if borrowed {
+                    let copied = self.deep_copy_to_heap(value, 0, span)?;
+                    self.shallow_free_list(dst)?;
+                    return Ok(Some(copied));
+                }
                 self.shallow_free_list(list)?;
-                Ok(Some(Value::scalar(ty, dst)))
+                Ok(Some(value))
             }
             "take" | "drop" => {
                 arity(2)?;
                 let (list, elem) = self.lower_list_arg(&args[0])?;
+                let borrowed = self.borrowed_regs.contains(&list);
                 let count = self.lower_expr(&args[1])?;
                 if count.ty != Type::Int {
                     return Err(LowerError::new(
@@ -6306,23 +6517,34 @@ impl<'a> FunctionLowerer<'a> {
                         src: list,
                         count,
                     });
-                    self.free_list_dropped(list, elem, count, false)?;
                 } else {
                     self.emit(Inst::ListDrop {
                         dst,
                         src: list,
                         count,
                     });
+                }
+                let value = Value::scalar(ty, dst);
+                if borrowed {
+                    let copied = self.deep_copy_to_heap(value, 0, span)?;
+                    self.shallow_free_list(dst)?;
+                    return Ok(Some(copied));
+                }
+                if name == "take" {
+                    self.free_list_dropped(list, elem, count, false)?;
+                } else {
                     self.free_list_dropped(list, elem, count, true)?;
                 }
                 self.shallow_free_list(list)?;
-                Ok(Some(Value::scalar(ty, dst)))
+                Ok(Some(value))
             }
             "push" => {
                 arity(2)?;
                 let (list, elem) = self.lower_list_arg(&args[0])?;
+                let borrowed = self.borrowed_regs.contains(&list);
                 let value = self.lower_expr(&args[1])?;
-                if value.ty != elem.ty() {
+                let value_elem = self.elem_type(value.ty, args[1].span())?;
+                if !self.elem_compatible(elem, value_elem) {
                     return Err(LowerError::new(
                         format!("push ожидает {}", elem.name()),
                         args[1].span(),
@@ -6337,8 +6559,14 @@ impl<'a> FunctionLowerer<'a> {
                     value,
                     elem,
                 });
+                let value = Value::scalar(ty, dst);
+                if borrowed {
+                    let copied = self.deep_copy_to_heap(value, 0, span)?;
+                    self.shallow_free_list(dst)?;
+                    return Ok(Some(copied));
+                }
                 self.shallow_free_list(list)?;
-                Ok(Some(Value::scalar(ty, dst)))
+                Ok(Some(value))
             }
             "range" => {
                 arity(2)?;
@@ -8936,6 +9164,15 @@ impl<'a> FunctionLowerer<'a> {
         let borrowed = self.borrowed_regs.contains(&reg);
         if let Type::Ref(id) = value.ty {
             let info = self.layouts.refs[id.0 as usize];
+            if info.mutable {
+                if self.owned_refs.contains_key(&reg) {
+                    return Err(LowerError::new(
+                        "временную `&mut`-ссылку нельзя сохранять в агрегате",
+                        span,
+                    ));
+                }
+                return Ok(reg);
+            }
             if !info.mutable {
                 let copied = self.deep_copy_to_heap(value, 0, span)?;
                 if let Some((inner, owns_inner)) = self.owned_refs.remove(&reg) {
@@ -10520,7 +10757,9 @@ impl<'a> FunctionLowerer<'a> {
         right: Value,
         span: Span,
     ) -> Result<Value, LowerError> {
-        let (Type::List(left_elem), Type::List(right_elem)) = (left.ty, right.ty) else {
+        let (Some(left_elem), Some(right_elem)) =
+            (self.list_elem_type(left.ty), self.list_elem_type(right.ty))
+        else {
             return Err(LowerError::new("оба операнда должны быть списками", span));
         };
         if left_elem != right_elem {

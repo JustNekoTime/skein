@@ -45,8 +45,9 @@
   cancel-флаг; `cancel` даёт 20 ms на кооперативный выход, затем
   SIGTERM; блокирующие fs-вызовы отменяются тем же SIGTERM.
   `&temp` Ref-боксы верхнего уровня и immutable Ref в агрегатах/
-  возвратах освобождаются; mutable Ref в агрегатах/возвратах и
-  borrowed-source pipelines пока могут утекать.
+  возвратах освобождаются; валидные borrowed `&mut` в агрегатах/
+  возвратах работают, owned `&mut temp` там же отвергается.
+  Borrowed-source list pipelines поддержаны; exotic fold views — нет.
 - **TCP:** блокирующий API; native использует epoll-wait и per-task
   cancel-флаг, fs-вызовы не прерываются.
 - **Allocator:** per-process 16 MiB heap с first-fit free-list, top-rewind
@@ -55,12 +56,14 @@
   в API stdlib.
 - **M5:** delta-таблицация со стратификацией негации, канонизацией и
   freshening негрунтовых answer-таблиц; suspension/resume и non-ground
-  `not` покрыты тестами. Нет answer subsumption/restraint.
+  `not` покрыты тестами. Answer subsumption пропускает новые строки,
+  покрытые более общей; удаление/restraint уже добавленных
+  специфичных строк не реализованы.
 - **Диагностика:** один span/ошибка за запуск; multi-error не собирается.
 
 ## M10 — прогресс
 
-M10a–f.42 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.43 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -78,10 +81,10 @@ M10a–f.42 закрыты (см. [m10-log.md](m10-log.md)):
   nested/recursive generic ADTs/functions, traits, modules, open records,
   stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/
   borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/
-  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answer tables, grammar/linker docs, owned aggregate/return refs.
+  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answer tables, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption.
 
-M10f закрыт. Остаточные ограничения: mutable Ref в агрегатах/
-возвратах, borrowed-source pipelines и answer subsumption/restraint.
+M10f закрыт. Остаточные ограничения: удаление/restraint уже
+добавленных logic-строк и exotic borrowed fold views.
 
 ## Итог
 

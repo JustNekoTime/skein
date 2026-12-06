@@ -6208,6 +6208,79 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_mutable_ref_aggregates_and_returns() {
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let output = run_elf(&elf);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n");
+            assert_eq!(output.status.code(), Some(0));
+        }
+
+        let source = "fn identity_mut(x: &mut Int) -> &mut Int { x }\n\
+             fn main() {\n\
+             \x20 let mut x = 1\n\
+             \x20 let r = identity_mut(&mut x)\n\
+             \x20 *r := 2\n\
+             \x20 let rec = %{r: &mut x}\n\
+             \x20 *rec.r := 3\n\
+             \x20 println(*rec.r)\n\
+             }";
+        exercise(source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(source, Target::Aarch64);
+        }
+    }
+
+    #[test]
+    fn runs_native_borrowed_pipelines() {
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let output = run_elf(&elf);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "3\n2\n3\n1\n3\n2\n2\n4\n3\na,b\n2\n"
+            );
+            assert_eq!(output.status.code(), Some(0));
+        }
+
+        let source = "fn main() {\n\
+             \x20 let r = %{xs: [1, 2, 3]}\n\
+             \x20 let mapped = r.xs | map (x -> x + 1)\n\
+             \x20 println(len(mapped))\n\
+             \x20 let kept = r.xs | where (x -> x > 1)\n\
+             \x20 println(len(kept))\n\
+             \x20 let rev = r.xs | reverse\n\
+             \x20 println(head(rev))\n\
+             \x20 let h = r.xs | head\n\
+             \x20 println(h)\n\
+             \x20 let l = r.xs | last\n\
+             \x20 println(l)\n\
+             \x20 let t = r.xs | take(2)\n\
+             \x20 println(len(t))\n\
+             \x20 let d = r.xs | drop(1)\n\
+             \x20 println(len(d))\n\
+             \x20 let p = r.xs | push(4)\n\
+             \x20 println(len(p))\n\
+             \x20 println(len(r.xs))\n\
+             \x20 let strs = %{xs: [\"a\", \"b\"]}\n\
+             \x20 println(strs.xs | join(\",\"))\n\
+             \x20 println(len(strs.xs))\n\
+             }";
+        exercise(source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(source, Target::Aarch64);
+        }
+    }
+
+    #[test]
     fn runs_native_handle_copy_semantics() {
         fn exercise(source: &str, target: Target) {
             let elf = compile_src_with(source, target);

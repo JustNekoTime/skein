@@ -518,7 +518,10 @@ impl<'a> Solver<'a> {
                 .collect();
             let row = canonicalize_terms(&row);
             let table = self.tables.get_mut(name).expect("table");
-            if !table.iter().any(|existing| existing == &row) {
+            if !table
+                .iter()
+                .any(|existing| existing == &row || row_subsumes(existing, &row))
+            {
                 table.push(row);
                 changed = true;
             }
@@ -909,6 +912,62 @@ fn freshen_term(term: &LogicTerm, call: usize) -> LogicTerm {
     }
 }
 
+fn row_subsumes(general: &[LogicTerm], specific: &[LogicTerm]) -> bool {
+    if general.len() != specific.len() {
+        return false;
+    }
+    let mut bindings = HashMap::new();
+    general
+        .iter()
+        .zip(specific.iter())
+        .all(|(general, specific)| term_subsumes(general, specific, &mut bindings))
+}
+
+fn term_subsumes(
+    general: &LogicTerm,
+    specific: &LogicTerm,
+    bindings: &mut HashMap<String, LogicTerm>,
+) -> bool {
+    match general {
+        LogicTerm::Var { name, .. } => {
+            if let Some(bound) = bindings.get(name) {
+                return bound == specific;
+            }
+            bindings.insert(name.clone(), specific.clone());
+            true
+        }
+        LogicTerm::List { items, .. } => match specific {
+            LogicTerm::List {
+                items: specific_items,
+                ..
+            } => {
+                items.len() == specific_items.len()
+                    && items
+                        .iter()
+                        .zip(specific_items.iter())
+                        .all(|(general, specific)| term_subsumes(general, specific, bindings))
+            }
+            _ => false,
+        },
+        LogicTerm::Record { fields, .. } => match specific {
+            LogicTerm::Record {
+                fields: specific_fields,
+                ..
+            } => {
+                fields.len() == specific_fields.len()
+                    && fields.iter().all(|(name, general)| {
+                        specific_fields
+                            .iter()
+                            .find(|(other, _)| other == name)
+                            .is_some_and(|(_, specific)| term_subsumes(general, specific, bindings))
+                    })
+            }
+            _ => false,
+        },
+        _ => general == specific,
+    }
+}
+
 fn term_key(term: &LogicTerm) -> String {
     match term {
         LogicTerm::Var { .. } => "?".into(),
@@ -1120,4 +1179,32 @@ fn rename_expr(expr: &Expr, suffix: &str) -> Box<Expr> {
         other => other.clone(),
     };
     Box::new(cloned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn var(name: &str) -> LogicTerm {
+        LogicTerm::Var {
+            name: name.into(),
+            query: false,
+            span: default_span(),
+        }
+    }
+
+    fn int(value: i64) -> LogicTerm {
+        LogicTerm::Int {
+            value,
+            span: default_span(),
+        }
+    }
+
+    #[test]
+    fn subsumption_prefers_general_answers() {
+        assert!(row_subsumes(&[var("X")], &[int(1)]));
+        assert!(!row_subsumes(&[int(1)], &[var("X")]));
+        assert!(row_subsumes(&[var("X"), var("X")], &[int(1), int(1)]));
+        assert!(!row_subsumes(&[var("X"), var("X")], &[int(1), int(2)]));
+    }
 }

@@ -5,6 +5,21 @@
 
 ## 2026-12-06
 
+### 13:40–13:43 — mutable refs, borrowed pipelines, answer subsumption
+- Mutable `&mut` в агрегатах/возвратах: валидные borrowed-алиасы
+  (`[&mut x]`, `identity_mut`) работают; owned временная `&mut temp`
+  в агрегате/возврате отвергается диагностикой вместо утечки.
+- Borrowed-source pipelines: `map`/`where`/`head`/`last`/`reverse`/
+  `take`/`drop`/`push`/`join` работают от полей-списков, не освобождая
+  чужой контейнер; добавлены pipeline-стадии `take(2)`/`drop(1)`/
+  `push(x)`/`join(sep)`.
+- `pl-logic`: answer subsumption — новые строки, покрытые существующей
+  более общей строкой, не добавляются; добавлен unit-тест
+  `subsumption_prefers_general_answers`.
+- Дало: 286 тестов, clippy чист, все примеры native x86-64/ARM64.
+- Осталось: удаление/restraint уже добавленных более специфичных
+  logic-строк и exotic borrowed fold views.
+
 ### 13:25–13:40 — owned Ref в агрегатах и возвратах
 - Immutable `&T` в списках/записях/ADT deep-copy'ится в owned Ref-box;
   `deep_free` освобождает inner и box. Return immutable Ref возвращает
