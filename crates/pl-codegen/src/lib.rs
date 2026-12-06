@@ -108,7 +108,8 @@ fn cl_type(ty: Type) -> Option<cl::Type> {
         | Type::NestedList(_)
         | Type::Record(_)
         | Type::Adt(_)
-        | Type::Ref(_) => Some(cl::I64),
+        | Type::Ref(_)
+        | Type::Function(_) => Some(cl::I64),
         Type::Float => Some(cl::F64),
         Type::Bool => Some(cl::I8),
         Type::Unit => None,
@@ -1412,7 +1413,7 @@ fn compile_function(
                 };
                 let kind = match ty {
                     Type::Unit => 0,
-                    Type::Int | Type::Bool | Type::Char | Type::Ref(_) => 1,
+                    Type::Int | Type::Bool | Type::Char | Type::Ref(_) | Type::Function(_) => 1,
                     Type::Float => 2,
                     Type::Str
                     | Type::Bytes
@@ -2389,6 +2390,37 @@ fn compile_function(
                 let src = builder.use_var(variables[src.0 as usize]);
                 let value = builder.ins().load(cl::I64, MemFlags::new(), src, 0);
                 builder.def_var(variables[dst.0 as usize], value);
+            }
+            Inst::FuncAddr { dst, function } => {
+                let id = *compiled.func_ids.get(function).ok_or_else(|| {
+                    CodegenError::new(format!("неизвестная функция `{function}` в IR"))
+                })?;
+                let callee = compiled.module.declare_func_in_func(id, builder.func);
+                let addr = builder.ins().func_addr(cl::I64, callee);
+                builder.def_var(variables[dst.0 as usize], addr);
+            }
+            Inst::CallIndirect {
+                dst,
+                callee,
+                params,
+                ret,
+                args,
+            } => {
+                let callee = builder.use_var(variables[callee.0 as usize]);
+                let args: Vec<Value> = args
+                    .iter()
+                    .map(|reg| builder.use_var(variables[reg.0 as usize]))
+                    .collect();
+                let sig = signature(params, *ret);
+                let sig = builder.import_signature(sig);
+                let call = builder.ins().call_indirect(sig, callee, &args);
+                if let Some(dst) = dst {
+                    let result =
+                        builder.inst_results(call).first().copied().ok_or_else(|| {
+                            CodegenError::new("indirect-функция не вернула значение")
+                        })?;
+                    builder.def_var(variables[dst.0 as usize], result);
+                }
             }
             Inst::Call {
                 dst,
@@ -6318,6 +6350,40 @@ mod tests {
              \x20 let strs = %{xs: [\"a\", \"b\"]}\n\
              \x20 println(strs.xs | join(\",\"))\n\
              \x20 println(len(strs.xs))\n\
+             }";
+        exercise(source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(source, Target::Aarch64);
+        }
+    }
+
+    #[test]
+    fn runs_native_function_pointers_and_namespace_aliases() {
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let output = run_elf(&elf);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n2\n11\n6\n");
+            assert_eq!(output.status.code(), Some(0));
+        }
+
+        let source = "mod m {\n\
+             \x20 pub fn f() -> Int { 1 }\n\
+             \x20 pub fn g() -> Int { 2 }\n\
+             }\n\
+             use m::{f as one, g}\n\
+             fn inc(x: Int) -> Int { x + 1 }\n\
+             fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }\n\
+             fn apply2(f: fn(Int) -> Int, x: Int) -> Int { apply(f, x) }\n\
+             fn get() -> fn(Int) -> Int { inc }\n\
+             fn main() {\n\
+             \x20 println(one() + g())\n\
+             \x20 println(apply(inc, 1))\n\
+             \x20 println(apply2(inc, 10))\n\
+             \x20 println(get()(5))\n\
              }";
         exercise(source, Target::X86_64);
         if Command::new("qemu-aarch64-static")

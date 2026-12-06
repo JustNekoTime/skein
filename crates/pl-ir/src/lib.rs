@@ -50,6 +50,15 @@ impl ElemType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FunctionSigId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionSig {
+    pub params: Vec<Type>,
+    pub ret: Type,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RecordId(pub u32);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +113,7 @@ pub enum Type {
     Adt(AdtId),
     NestedList(u32),
     Ref(RefId),
+    Function(FunctionSigId),
 }
 
 impl Type {
@@ -121,6 +131,7 @@ impl Type {
             Type::Adt(id) => format!("adt#{}", id.0),
             Type::NestedList(_) => "list".to_string(),
             Type::Ref(_) => "Ref".to_string(),
+            Type::Function(_) => "fn".to_string(),
         }
     }
 }
@@ -685,6 +696,17 @@ pub enum Inst {
         function: String,
         args: Vec<Reg>,
     },
+    FuncAddr {
+        dst: Reg,
+        function: String,
+    },
+    CallIndirect {
+        dst: Option<Reg>,
+        callee: Reg,
+        params: Vec<Type>,
+        ret: Type,
+        args: Vec<Reg>,
+    },
     /// Напечатать строку как есть (обычно уже с `\n`).
     PrintStr(String),
     /// Напечатать Int и перевод строки.
@@ -774,6 +796,7 @@ struct Layouts {
     record_aliases: HashMap<String, TypeExpr>,
     generic_constructors: HashMap<String, GenericConstructor>,
     constructors: HashMap<String, ConstructorInfo>,
+    function_sigs: Vec<FunctionSig>,
 }
 
 #[derive(Clone, Debug)]
@@ -791,6 +814,19 @@ struct ConstructorInfo {
 }
 
 impl Layouts {
+    fn intern_function_sig(&mut self, params: Vec<Type>, ret: Type) -> FunctionSigId {
+        if let Some(index) = self
+            .function_sigs
+            .iter()
+            .position(|sig| sig.params == params && sig.ret == ret)
+        {
+            return FunctionSigId(index as u32);
+        }
+        let id = FunctionSigId(self.function_sigs.len() as u32);
+        self.function_sigs.push(FunctionSig { params, ret });
+        id
+    }
+
     fn intern_record(&mut self, mut fields: Vec<(String, ElemType)>) -> RecordId {
         let display_order: Vec<String> = fields.iter().map(|(name, _)| name.clone()).collect();
         fields.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1126,6 +1162,8 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
         }
     }
 
+    let mut aliases = HashMap::new();
+    collect_use_aliases(&program.items, &mut aliases);
     let mut generic = Monomorph::new();
     for item in &items {
         match item {
@@ -1209,6 +1247,7 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
             function.name.name.clone(),
             HashMap::new(),
             &signatures,
+            &aliases,
             &mut layouts,
             &logic,
             &mut generic,
@@ -1222,6 +1261,7 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
             instance.name.clone(),
             instance.subst,
             &signatures,
+            &aliases,
             &mut layouts,
             &logic,
             &mut generic,
@@ -1242,12 +1282,14 @@ fn lower_function(
     name: String,
     type_subst: HashMap<String, Type>,
     signatures: &HashMap<String, Signature>,
+    aliases: &HashMap<String, String>,
     layouts: &mut Layouts,
     logic: &pl_logic::LogicProgram,
     generic: &mut Monomorph,
 ) -> Result<Function, LowerError> {
     let mut lowerer = FunctionLowerer {
         signatures,
+        aliases,
         layouts,
         logic,
         function: Function {
@@ -1337,6 +1379,7 @@ fn lower_function(
                         dst: reg,
                         value: false,
                     }),
+                    Type::Function(_) => lowerer.emit(Inst::ConstInt { dst: reg, value: 0 }),
                     Type::Str => lowerer.emit(Inst::ConstStr {
                         dst: reg,
                         value: String::new(),
@@ -1371,6 +1414,27 @@ fn lower_function(
     lowerer.emit(Inst::Return(returns));
 
     Ok(lowerer.function)
+}
+
+fn collect_use_aliases(items: &[Item], out: &mut HashMap<String, String>) {
+    for item in items {
+        match item {
+            Item::Use(decl) => {
+                if let (Some(alias), Some(original)) = (&decl.alias, decl.path.last()) {
+                    out.insert(alias.name.clone(), original.name.clone());
+                }
+            }
+            Item::UseGroup(decls) => {
+                for decl in decls {
+                    if let (Some(alias), Some(original)) = (&decl.alias, decl.path.last()) {
+                        out.insert(alias.name.clone(), original.name.clone());
+                    }
+                }
+            }
+            Item::Mod(module) => collect_use_aliases(&module.items, out),
+            _ => {}
+        }
+    }
 }
 
 fn flatten_items<'a>(items: &'a [Item], out: &mut Vec<&'a Item>) {
@@ -1607,6 +1671,18 @@ fn type_to_expr(ty: Type, layouts: &Layouts) -> TypeExpr {
                 }
             }
         }
+        Type::Function(id) => {
+            let sig = &layouts.function_sigs[id.0 as usize];
+            TypeExpr::Function {
+                params: sig
+                    .params
+                    .iter()
+                    .map(|ty| type_to_expr(*ty, layouts))
+                    .collect(),
+                ret: Box::new(type_to_expr(sig.ret, layouts)),
+                span,
+            }
+        }
         Type::Ref(id) => {
             let info = layouts.refs[id.0 as usize];
             TypeExpr::Ref {
@@ -1643,6 +1719,14 @@ fn substitute_type_expr(
     layouts: &Layouts,
 ) -> TypeExpr {
     match ty {
+        TypeExpr::Function { params, ret, span } => TypeExpr::Function {
+            params: params
+                .iter()
+                .map(|param| substitute_type_expr(param, subst, layouts))
+                .collect(),
+            ret: Box::new(substitute_type_expr(ret, subst, layouts)),
+            span: *span,
+        },
         TypeExpr::Named { path, args, span } => {
             if args.is_empty() && path.len() == 1 {
                 if let Some(ty) = subst.get(&path[0].name) {
@@ -1740,6 +1824,14 @@ fn type_from_expr_subst(
 
 fn type_from_expr(ty: &TypeExpr, layouts: &mut Layouts) -> Result<Type, LowerError> {
     match ty {
+        TypeExpr::Function { params, ret, .. } => {
+            let params = params
+                .iter()
+                .map(|param| type_from_expr(param, layouts))
+                .collect::<Result<Vec<_>, _>>()?;
+            let ret = type_from_expr(ret, layouts)?;
+            Ok(Type::Function(layouts.intern_function_sig(params, ret)))
+        }
         TypeExpr::Ref { mutable, inner, .. } => {
             let inner = type_from_expr(inner, layouts)?;
             Ok(Type::Ref(layouts.intern_ref(*mutable, inner)))
@@ -2095,6 +2187,7 @@ fn flatten_or_pattern(pattern: &Pattern, out: &mut Vec<Pattern>) {
 
 struct FunctionLowerer<'a> {
     signatures: &'a HashMap<String, Signature>,
+    aliases: &'a HashMap<String, String>,
     layouts: &'a mut Layouts,
     logic: &'a pl_logic::LogicProgram,
     function: Function,
@@ -2147,6 +2240,11 @@ impl<'a> FunctionLowerer<'a> {
             Inst::Call { args, .. } => {
                 escapes.extend(args.iter().copied());
             }
+            Inst::CallIndirect { callee, args, .. } => {
+                escapes.push(*callee);
+                escapes.extend(args.iter().copied());
+            }
+            Inst::FuncAddr { dst, .. } => escapes.push(*dst),
             Inst::HandleNew { value, .. } => escapes.extend(value.iter().copied()),
             Inst::HandleSet { value, .. } | Inst::HandleWriteRaw { value, .. } => {
                 escapes.push(*value);
@@ -2746,6 +2844,23 @@ impl<'a> FunctionLowerer<'a> {
                         return self.lower_constructor(&info, &[], ident.span);
                     }
                 }
+                let name = self
+                    .aliases
+                    .get(&ident.name)
+                    .cloned()
+                    .unwrap_or_else(|| ident.name.clone());
+                if let Some(signature) = self.signatures.get(&name).cloned() {
+                    let sig = self
+                        .layouts
+                        .intern_function_sig(signature.params, signature.ret);
+                    let ty = Type::Function(sig);
+                    let dst = self.alloc_reg(ty);
+                    self.emit(Inst::FuncAddr {
+                        dst,
+                        function: name,
+                    });
+                    return Ok(Value::scalar(ty, dst));
+                }
                 Err(LowerError::new(
                     format!("нативный бэкенд: неизвестное имя `{}`", ident.name),
                     ident.span,
@@ -2829,6 +2944,14 @@ impl<'a> FunctionLowerer<'a> {
                 span,
             } => self.lower_if(cond, then_block, else_branch.as_deref(), *span),
             Expr::Call { callee, args, span } => {
+                if let Expr::Ident(ident) = callee.as_ref() {
+                    if let Some(value) = self.try_lookup(&ident.name) {
+                        let loaded = self.load_local(value)?;
+                        if matches!(loaded.ty, Type::Function(_)) {
+                            return self.lower_indirect_call(loaded, args, *span);
+                        }
+                    }
+                }
                 let (name, name_span) = match callee.as_ref() {
                     Expr::Ident(ident) => (ident.name.clone(), ident.span),
                     Expr::Path { segments, span } => {
@@ -2838,12 +2961,11 @@ impl<'a> FunctionLowerer<'a> {
                         (last.name.clone(), *span)
                     }
                     _ => {
-                        return Err(LowerError::new(
-                            "нативный бэкенд поддерживает только прямые вызовы функций",
-                            *span,
-                        ));
+                        let callee_value = self.lower_expr(callee)?;
+                        return self.lower_indirect_call(callee_value, args, *span);
                     }
                 };
+                let name = self.aliases.get(&name).cloned().unwrap_or(name);
                 if let Some(value) = self.lower_handle_builtin(&name, args, *span)? {
                     return Ok(value);
                 }
@@ -5262,6 +5384,7 @@ impl<'a> FunctionLowerer<'a> {
                     };
                     (
                         pl_ast::FnDecl {
+                            attributes: Vec::new(),
                             is_pub: false,
                             is_async: false,
                             name: trait_method.name.clone(),
@@ -5491,6 +5614,58 @@ impl<'a> FunctionLowerer<'a> {
             regs.push(reg);
         }
         Ok(regs)
+    }
+
+    fn lower_indirect_call(
+        &mut self,
+        callee: Value,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let Type::Function(id) = callee.ty else {
+            return Err(LowerError::new("indirect-вызов не функции", span));
+        };
+        let signature = self.layouts.function_sigs[id.0 as usize].clone();
+        if args.len() != signature.params.len() {
+            return Err(LowerError::new(
+                format!(
+                    "indirect-функция ожидает {} аргументов, получено {}",
+                    signature.params.len(),
+                    args.len()
+                ),
+                span,
+            ));
+        }
+        let mut values = Vec::new();
+        for (arg, expected) in args.iter().zip(signature.params.iter()) {
+            values.push(self.lower_expr_expected(arg, *expected)?);
+        }
+        let regs = self.prepare_user_call_args("fn", &signature.params, values, span)?;
+        let Some(callee) = callee.reg else {
+            return Err(LowerError::new("indirect-вызов без регистра", span));
+        };
+        let dst = if signature.ret == Type::Unit {
+            None
+        } else {
+            Some(self.alloc_reg(signature.ret))
+        };
+        if let (Some(dst), Type::Ref(id)) = (dst, signature.ret) {
+            let info = self.layouts.refs[id.0 as usize];
+            if !info.mutable {
+                self.owned_refs.insert(dst, (info.inner, true));
+            }
+        }
+        self.emit(Inst::CallIndirect {
+            dst,
+            callee,
+            params: signature.params,
+            ret: signature.ret,
+            args: regs,
+        });
+        Ok(match dst {
+            Some(reg) => Value::scalar(signature.ret, reg),
+            None => Value::unit(),
+        })
     }
 
     fn lower_user_call_values(
@@ -5957,6 +6132,12 @@ impl<'a> FunctionLowerer<'a> {
             Type::NestedList(id) => ElemType::List(id),
             Type::Ref(_) => {
                 return Err(LowerError::new("map: ссылки в списке не поддержаны", span));
+            }
+            Type::Function(_) => {
+                return Err(LowerError::new(
+                    "map: function-типы в списке не поддержаны",
+                    span,
+                ));
             }
             Type::Unit => return Err(LowerError::new("map: лямбда вернула Unit", span)),
         };
@@ -7970,7 +8151,9 @@ impl<'a> FunctionLowerer<'a> {
             return self.clone_handle_value(value, arena);
         }
         match value.ty {
-            Type::Int | Type::Float | Type::Bool | Type::Char | Type::Unit => Ok(value),
+            Type::Int | Type::Float | Type::Bool | Type::Char | Type::Unit | Type::Function(_) => {
+                Ok(value)
+            }
             Type::Str | Type::Bytes => {
                 let Some(src) = value.reg else {
                     return Err(LowerError::new("значение без регистра", span));
@@ -9276,6 +9459,7 @@ impl<'a> FunctionLowerer<'a> {
                 dst,
                 value: Vec::new(),
             }),
+            Type::Function(_) => self.emit(Inst::ConstInt { dst, value: 0 }),
             Type::List(elem) => self.emit(Inst::ListMake {
                 dst,
                 elem,

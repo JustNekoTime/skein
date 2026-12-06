@@ -374,3 +374,21 @@ codegen). `pl parse` показывает частичный AST и все ош�
 независимые проблемы.
 
 **Что дало:** 294 теста, clippy/fmt чисто, примеры native x86-64/ARM64.
+
+## 2026-12-06 15:00–15:27 — `@send`/`@sync`, function-типы и namespaces
+
+**Что:** `@send`/`@sync` разбираются для функций, методов и типов.
+Type checker проверяет параметры/возврат функций и поля типов; для
+не-generic типов генерируется маркерный impl. Function-типы
+`fn(T, ...) -> R` разбираются, проверяются и работают в интерпретаторе;
+native получил `Inst::FuncAddr`/`Inst::CallIndirect` и поддерживает
+именованные function pointers, higher-order функции и возврат функций
+на x86-64/ARM64. Namespaces получили групповые импорты
+`use m::{a, b}`, алиасы `use m::f as g`, вложенные модули и
+qualified-имена; алиасы разрешаются в интерпретаторе и IR.
+
+**Зачем:** закрыть language polish: атрибуты, function-типы и
+namespaces.
+
+**Что дало:** 302 теста, clippy/fmt чисто, примеры native x86-64/ARM64.
+Native lambdas/closures как first-class значения остаются ограничением.

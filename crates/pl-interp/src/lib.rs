@@ -28,6 +28,7 @@ use logic::LogicProgram;
 
 use pl_ast::{
     BinOp, Block, Expr, Item, Literal, LogicTerm, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp,
+    UseDecl,
 };
 use pl_lexer::Span;
 
@@ -386,6 +387,7 @@ impl Interpreter {
             &mut self.generic_impls,
         );
         define_functions(&program.items, &self.global);
+        define_use_aliases(&program.items, &self.global);
         Ok(())
     }
 
@@ -4093,6 +4095,7 @@ fn define_constructors(items: &[Item], global: &Env, variant_to_adt: &mut HashMa
             }
             Item::Mod(module) => define_constructors(&module.items, global, variant_to_adt),
             Item::Use(_)
+            | Item::UseGroup(_)
             | Item::Fn(_)
             | Item::Trait(_)
             | Item::Impl(_)
@@ -4215,6 +4218,7 @@ fn type_expr_key(expr: &TypeExpr) -> String {
         TypeExpr::Ref { .. } => "Ref".into(),
         TypeExpr::Unit { .. } => "Unit".into(),
         TypeExpr::Sum { .. } => "Variant".into(),
+        TypeExpr::Function { .. } => "Function".into(),
     }
 }
 
@@ -4238,6 +4242,10 @@ fn type_pattern_matches(
         TypeExpr::Tuple { .. } => matches!(value, Value::Tuple(_)),
         TypeExpr::Record { .. } => matches!(value, Value::Record(_)),
         TypeExpr::Ref { .. } => matches!(value, Value::Ref { .. }),
+        TypeExpr::Function { .. } => matches!(
+            value,
+            Value::Function(_) | Value::Builtin(_) | Value::Section(_)
+        ),
         TypeExpr::Unit { .. } => matches!(value, Value::Unit),
         TypeExpr::Sum { .. } => true,
     }
@@ -4360,12 +4368,40 @@ fn define_functions(items: &[Item], global: &Env) {
             Item::Mod(module) => define_functions(&module.items, global),
             Item::Type(_)
             | Item::Use(_)
+            | Item::UseGroup(_)
             | Item::Trait(_)
             | Item::Impl(_)
             | Item::Rel(_)
             | Item::Fact(_)
             | Item::Table(_) => {}
         }
+    }
+}
+
+fn define_use_aliases(items: &[Item], global: &Env) {
+    for item in items {
+        match item {
+            Item::Use(decl) => define_use_alias(decl, global),
+            Item::UseGroup(decls) => {
+                for decl in decls {
+                    define_use_alias(decl, global);
+                }
+            }
+            Item::Mod(module) => define_use_aliases(&module.items, global),
+            _ => {}
+        }
+    }
+}
+
+fn define_use_alias(decl: &UseDecl, global: &Env) {
+    let Some(alias) = &decl.alias else {
+        return;
+    };
+    let Some(original) = decl.path.last() else {
+        return;
+    };
+    if let Some(value) = global.get(&original.name) {
+        global.define(alias.name.clone(), value);
     }
 }
 
@@ -5122,6 +5158,24 @@ fn main() { println(len(solve a(?x))) }"#,
         )
         .unwrap();
         assert_eq!(output, "1\n");
+    }
+
+    #[test]
+    fn runs_function_values_and_namespace_aliases() {
+        let output = run_src(
+            r#"mod m {
+  pub fn f() -> Int { 1 }
+  pub fn g() -> Int { 2 }
+}
+use m::{f as one, g}
+fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
+fn main() {
+  println(one() + g())
+  println(apply((y -> y + 1), 1))
+}"#,
+        )
+        .unwrap();
+        assert_eq!(output, "3\n2\n");
     }
 
     #[test]

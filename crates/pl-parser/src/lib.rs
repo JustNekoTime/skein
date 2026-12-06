@@ -240,6 +240,17 @@ impl Parser {
         )
     }
 
+    fn parse_attributes(&mut self) -> Result<Vec<Attribute>, ParseError> {
+        let mut attributes = Vec::new();
+        while self.eat(&TokenKind::At).is_some() {
+            let name = self.expect_ident("имя атрибута после `@`")?;
+            let span = name.span;
+            attributes.push(Attribute { name, span });
+            self.skip_newlines();
+        }
+        Ok(attributes)
+    }
+
     fn parse_program(&mut self) -> Result<Program, ParseError> {
         let start = self.peek_span().start;
         let mut items = Vec::new();
@@ -268,29 +279,41 @@ impl Parser {
 
     fn parse_item(&mut self) -> Result<Item, ParseError> {
         let start = self.peek_span().start;
+        let mut attributes = self.parse_attributes()?;
         let is_pub = self.eat(&TokenKind::Pub).is_some();
         if is_pub {
             self.skip_newlines();
+            attributes.extend(self.parse_attributes()?);
+        }
+        if !attributes.is_empty()
+            && !matches!(
+                self.peek(),
+                TokenKind::Fn | TokenKind::Async | TokenKind::Type | TokenKind::Linear
+            )
+        {
+            return Err(
+                self.error("атрибуты `@send`/`@sync` поддерживаются только для функций и типов")
+            );
         }
 
         if self.eat(&TokenKind::Linear).is_some() {
             if !self.check(&TokenKind::Type) {
                 return Err(self.error("`linear` допустим только перед `type`"));
             }
-            return self.parse_type_decl(start, is_pub, true);
+            return self.parse_type_decl(start, is_pub, true, attributes);
         }
 
         match self.peek() {
-            TokenKind::Fn => self.parse_fn(start, is_pub, false),
+            TokenKind::Fn => self.parse_fn(start, is_pub, false, attributes),
             TokenKind::Async => {
                 self.bump();
                 self.skip_newlines();
                 if !self.check(&TokenKind::Fn) {
                     return Err(self.error("`async` допустим только перед `fn`"));
                 }
-                self.parse_fn(start, is_pub, true)
+                self.parse_fn(start, is_pub, true, attributes)
             }
-            TokenKind::Type => self.parse_type_decl(start, is_pub, false),
+            TokenKind::Type => self.parse_type_decl(start, is_pub, false, attributes),
             TokenKind::Trait => self.parse_trait(start, is_pub),
             TokenKind::Impl => self.parse_impl(start),
             TokenKind::Mod => self.parse_mod(start, is_pub),
@@ -891,7 +914,13 @@ impl Parser {
         Ok(type_params)
     }
 
-    fn parse_fn(&mut self, start: usize, is_pub: bool, is_async: bool) -> Result<Item, ParseError> {
+    fn parse_fn(
+        &mut self,
+        start: usize,
+        is_pub: bool,
+        is_async: bool,
+        attributes: Vec<Attribute>,
+    ) -> Result<Item, ParseError> {
         self.expect(&TokenKind::Fn, "`fn`")?;
         let name = self.expect_ident("имя функции")?;
 
@@ -960,6 +989,7 @@ impl Parser {
         let span = Span::new(start, body.span.end);
 
         Ok(Item::Fn(FnDecl {
+            attributes,
             is_pub,
             is_async,
             name,
@@ -977,6 +1007,7 @@ impl Parser {
         start: usize,
         is_pub: bool,
         is_linear: bool,
+        attributes: Vec<Attribute>,
     ) -> Result<Item, ParseError> {
         self.expect(&TokenKind::Type, "`type`")?;
         let name = self.expect_ident("имя типа")?;
@@ -1008,6 +1039,7 @@ impl Parser {
         let span = Span::new(start, value.span().end);
 
         Ok(Item::Type(TypeDecl {
+            attributes,
             is_pub,
             is_linear,
             name,
@@ -1141,7 +1173,8 @@ impl Parser {
             }
 
             let method_start = self.peek_span().start;
-            match self.parse_fn(method_start, false, false)? {
+            let attributes = self.parse_attributes()?;
+            match self.parse_fn(method_start, false, false, attributes)? {
                 Item::Fn(function) => methods.push(function),
                 _ => unreachable!("parse_fn вернул не функцию"),
             }
@@ -1200,21 +1233,66 @@ impl Parser {
     fn parse_use(&mut self, start: usize) -> Result<Item, ParseError> {
         self.expect(&TokenKind::Use, "`use`")?;
         let mut path = vec![self.expect_ident("путь импорта")?];
-        let mut glob = false;
 
         loop {
             if self.eat(&TokenKind::ColonColon).is_none() {
                 break;
             }
             if self.eat(&TokenKind::Star).is_some() {
-                glob = true;
-                break;
+                let span = Span::new(start, self.peek_span().start);
+                return Ok(Item::Use(UseDecl {
+                    path,
+                    glob: true,
+                    alias: None,
+                    span,
+                }));
+            }
+            if self.eat(&TokenKind::LBrace).is_some() {
+                let mut items = Vec::new();
+                loop {
+                    self.skip_newlines();
+                    let name = self.expect_ident("имя в групповом импорте")?;
+                    let alias = if self.eat(&TokenKind::As).is_some() {
+                        Some(self.expect_ident("алиас импорта")?)
+                    } else {
+                        None
+                    };
+                    let mut item_path = path.clone();
+                    item_path.push(name);
+                    let span = Span::new(start, self.peek_span().start);
+                    items.push(UseDecl {
+                        path: item_path,
+                        glob: false,
+                        alias,
+                        span,
+                    });
+                    self.skip_newlines();
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    self.skip_newlines();
+                    if self.check(&TokenKind::RBrace) {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RBrace, "`}` в групповом импорте")?;
+                return Ok(Item::UseGroup(items));
             }
             path.push(self.expect_ident("сегмент пути импорта")?);
         }
 
+        let alias = if self.eat(&TokenKind::As).is_some() {
+            Some(self.expect_ident("алиас импорта")?)
+        } else {
+            None
+        };
         let span = Span::new(start, self.peek_span().start);
-        Ok(Item::Use(UseDecl { path, glob, span }))
+        Ok(Item::Use(UseDecl {
+            path,
+            glob: false,
+            alias,
+            span,
+        }))
     }
 
     // ------------------------------------------------------------------
@@ -2433,6 +2511,34 @@ impl Parser {
         let token = self.tokens[self.pos].clone();
 
         match token.kind {
+            TokenKind::Fn => {
+                self.bump();
+                self.skip_newlines();
+                self.expect(&TokenKind::LParen, "`(` после `fn` в типе функции")?;
+                self.skip_newlines();
+                let mut params = Vec::new();
+                if !self.check(&TokenKind::RParen) {
+                    loop {
+                        params.push(self.parse_type()?);
+                        self.skip_newlines();
+                        if self.eat(&TokenKind::Comma).is_none() {
+                            break;
+                        }
+                        self.skip_newlines();
+                    }
+                }
+                self.expect(&TokenKind::RParen, "`)` в типе функции")?;
+                self.skip_newlines();
+                self.expect(&TokenKind::Arrow, "`->` в типе функции")?;
+                self.skip_newlines();
+                let ret = self.parse_type()?;
+                let span = Span::new(token.span.start, ret.span().end);
+                Ok(TypeExpr::Function {
+                    params,
+                    ret: Box::new(ret),
+                    span,
+                })
+            }
             TokenKind::LBracket => {
                 self.bump();
                 self.skip_newlines();
@@ -2905,6 +3011,37 @@ mod tests {
             &function.body.stmts[2],
             Stmt::Expr(Expr::Index { .. })
         ));
+    }
+
+    #[test]
+    fn parses_type_attributes() {
+        let program = parse_source("@send type Job = %{ id: Int }").expect("parse");
+        let Item::Type(decl) = &program.items[0] else {
+            panic!("expected type");
+        };
+        assert_eq!(decl.attributes.len(), 1);
+        assert_eq!(decl.attributes[0].name.name, "send");
+    }
+
+    #[test]
+    fn parses_function_types() {
+        let program =
+            parse_source("fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }").expect("parse");
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("expected function");
+        };
+        assert!(matches!(function.params[0].ty, TypeExpr::Function { .. }));
+    }
+
+    #[test]
+    fn parses_function_attributes() {
+        let program = parse_source("@send @sync fn f(x: Int) -> Int { x }").expect("parse");
+        let Item::Fn(function) = &program.items[0] else {
+            panic!("expected function");
+        };
+        assert_eq!(function.attributes.len(), 2);
+        assert_eq!(function.attributes[0].name.name, "send");
+        assert_eq!(function.attributes[1].name.name, "sync");
     }
 
     #[test]

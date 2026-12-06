@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use pl_ast::{
-    BinOp, Block, Expr, FnDecl, Item, Literal, LogicGoal, LogicTerm, MatchArm, Pattern, Program,
-    Stmt, TypeExpr, UnOp,
+    Attribute, BinOp, Block, Expr, FnDecl, Item, Literal, LogicGoal, LogicTerm, MatchArm, Pattern,
+    Program, Stmt, TypeExpr, UnOp,
 };
 use pl_lexer::{IntSuffix, Span};
 
@@ -327,6 +327,7 @@ struct TypeDef {
     kind: TypeKind,
     body: TypeBody,
     expr: Option<TypeExpr>,
+    attributes: Vec<Attribute>,
 }
 
 #[derive(Clone)]
@@ -539,6 +540,7 @@ impl Checker {
         }
         phase!(self.collect_type_defs(program));
         phase!(self.resolve_all_type_defs());
+        self.check_type_attributes(&mut errors);
         self.install_builtins();
         phase!(self.install_constructors());
         phase!(self.collect_traits(program));
@@ -747,6 +749,7 @@ impl Checker {
                     kind,
                     body: TypeBody::Pending,
                     expr: Some(decl.value.clone()),
+                    attributes: decl.attributes.clone(),
                 },
             );
             let qualified = if module.is_empty() {
@@ -829,7 +832,12 @@ impl Checker {
                         use_decl.span,
                     ));
                 }
-                imports.insert(name.clone(), qualified);
+                let local = use_decl
+                    .alias
+                    .as_ref()
+                    .map(|alias| alias.name.clone())
+                    .unwrap_or_else(|| name.clone());
+                imports.insert(local, qualified);
             }
             self.module_type_imports.insert(module, imports);
         }
@@ -1044,6 +1052,18 @@ impl Checker {
         params: &HashMap<String, TypeVar>,
     ) -> Result<Type, TypeError> {
         match expr {
+            TypeExpr::Function {
+                params: fn_params,
+                ret,
+                ..
+            } => {
+                let param_types = fn_params
+                    .iter()
+                    .map(|param| self.resolve_type_expr(param, params))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ret = self.resolve_type_expr(ret, params)?;
+                Ok(Type::Function(param_types, Box::new(ret)))
+            }
             TypeExpr::Named { path, args, span } => {
                 let Some(name) = path.last().map(|p| p.name.clone()) else {
                     return Err(TypeError::new("пустое имя типа", *span));
@@ -2066,7 +2086,12 @@ impl Checker {
                         use_decl.span,
                     ));
                 }
-                imports.insert(name.clone(), qualified);
+                let local = use_decl
+                    .alias
+                    .as_ref()
+                    .map(|alias| alias.name.clone())
+                    .unwrap_or_else(|| name.clone());
+                imports.insert(local, qualified);
             }
             self.module_trait_imports.insert(module, imports);
         }
@@ -2828,7 +2853,12 @@ impl Checker {
                         use_decl.span,
                     ));
                 }
-                imports.insert(name.clone(), qualified);
+                let local = use_decl
+                    .alias
+                    .as_ref()
+                    .map(|alias| alias.name.clone())
+                    .unwrap_or_else(|| name.clone());
+                imports.insert(local, qualified);
             }
             self.module_imports.insert(module, imports);
         }
@@ -2854,6 +2884,109 @@ impl Checker {
                     .values()
                     .any(|qualified| qualified == &visibility.qualified)
             })
+    }
+
+    fn check_type_attributes(&mut self, errors: &mut Vec<TypeError>) {
+        let defs: Vec<(String, TypeDef)> = self
+            .type_defs
+            .iter()
+            .map(|(name, def)| (name.clone(), def.clone()))
+            .collect();
+        for (name, def) in defs {
+            if def.attributes.is_empty() {
+                continue;
+            }
+            let Some(expr) = &def.expr else {
+                continue;
+            };
+            let param_map: HashMap<String, TypeVar> = def
+                .param_names
+                .iter()
+                .cloned()
+                .zip(def.params.iter().copied())
+                .collect();
+            let ty = match self.resolve_type_expr(expr, &param_map) {
+                Ok(ty) => ty,
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+            };
+            for attribute in &def.attributes {
+                let name_attr = attribute.name.name.as_str();
+                let trait_name = match name_attr {
+                    "send" => "Send",
+                    "sync" => "Sync",
+                    other => {
+                        errors.push(
+                            TypeError::new(
+                                format!("неизвестный атрибут `@{other}`"),
+                                attribute.span,
+                            )
+                            .with_code("PL0105"),
+                        );
+                        continue;
+                    }
+                };
+                if !def.params.is_empty() {
+                    errors.push(
+                        TypeError::new(
+                            format!(
+                                "`@{name_attr}` на generic-типе `{name}` пока не поддерживается"
+                            ),
+                            attribute.span,
+                        )
+                        .with_code("PL0107"),
+                    );
+                    continue;
+                }
+                if !self.type_decl_supports_trait(&ty, trait_name) {
+                    errors.push(
+                        TypeError::new(
+                            format!(
+                                "`@{name_attr}`: тип `{name}` содержит поля, не реализующие {trait_name}"
+                            ),
+                            attribute.span,
+                        )
+                        .with_code("PL0106"),
+                    );
+                    continue;
+                }
+                self.impls.push(ImplDef {
+                    trait_name: trait_name.to_string(),
+                    ty: ty.clone(),
+                    type_vars: Vec::new(),
+                    bounds: Vec::new(),
+                });
+            }
+        }
+    }
+
+    fn type_decl_supports_trait(&self, ty: &Type, trait_name: &str) -> bool {
+        match ty {
+            Type::Adt(name, args) if args.is_empty() => {
+                if let Some(def) = self.type_defs.get(name) {
+                    if let TypeBody::Adt(variants) = &def.body {
+                        return variants.iter().all(|variant| {
+                            variant
+                                .fields
+                                .iter()
+                                .all(|field| self.type_decl_supports_trait(field, trait_name))
+                        });
+                    }
+                }
+                self.type_supports_trait(ty, trait_name)
+            }
+            Type::Record { fields, .. } => fields
+                .iter()
+                .all(|(_, field)| self.type_decl_supports_trait(field, trait_name)),
+            Type::Tuple(items) => items
+                .iter()
+                .all(|item| self.type_decl_supports_trait(item, trait_name)),
+            Type::List(inner) => self.type_decl_supports_trait(inner, trait_name),
+            Type::Var(_) => false,
+            _ => self.type_supports_trait(ty, trait_name),
+        }
     }
 
     fn check_functions(&mut self, errors: &mut Vec<TypeError>) {
@@ -2887,6 +3020,50 @@ impl Checker {
                         .or_default()
                         .extend(traits.iter().cloned());
                 }
+            }
+
+            for attribute in &function.decl.attributes {
+                let name = attribute.name.name.as_str();
+                let trait_name = match name {
+                    "send" => "Send",
+                    "sync" => "Sync",
+                    other => {
+                        errors.push(
+                            TypeError::new(
+                                format!("неизвестный атрибут `@{other}`"),
+                                attribute.span,
+                            )
+                            .with_code("PL0105"),
+                        );
+                        continue;
+                    }
+                };
+                let mut all_ok = true;
+                for param in &function.params {
+                    let ty = self.resolve(param);
+                    if !self.type_satisfies_attribute(&ty, trait_name) {
+                        errors.push(
+                            TypeError::new(
+                                format!("`@{name}`: тип {ty} не {trait_name}"),
+                                attribute.span,
+                            )
+                            .with_code("PL0106"),
+                        );
+                        all_ok = false;
+                    }
+                }
+                let ret = self.resolve(&function.ret);
+                if !self.type_satisfies_attribute(&ret, trait_name) {
+                    errors.push(
+                        TypeError::new(
+                            format!("`@{name}`: возвращаемый тип {ret} не {trait_name}"),
+                            attribute.span,
+                        )
+                        .with_code("PL0106"),
+                    );
+                    all_ok = false;
+                }
+                let _ = all_ok;
             }
 
             let ref_params: Vec<RefParam> = function
@@ -3696,6 +3873,19 @@ impl Checker {
                 return Some(scheme.clone());
             }
         }
+        if let Some(imports) = self.module_imports.get(&self.current_module) {
+            if let Some(qualified) = imports.get(name) {
+                let bare = qualified.rsplit("::").next().unwrap_or(qualified);
+                if let Some(scheme) = self.globals.get(bare) {
+                    return Some(scheme.clone());
+                }
+            }
+        }
+        if let Some((_, bare)) = name.rsplit_once("::") {
+            if let Some(scheme) = self.globals.get(bare) {
+                return Some(scheme.clone());
+            }
+        }
         self.globals.get(name).cloned()
     }
 
@@ -3726,6 +3916,16 @@ impl Checker {
 
     fn type_supports_trait(&self, ty: &Type, trait_name: &str) -> bool {
         self.type_supports_trait_depth(ty, trait_name, 0)
+    }
+
+    fn type_satisfies_attribute(&self, ty: &Type, trait_name: &str) -> bool {
+        match ty {
+            Type::Var(var) => self
+                .var_bounds
+                .get(var)
+                .is_some_and(|bounds| bounds.contains(trait_name)),
+            _ => self.type_supports_trait(ty, trait_name),
+        }
     }
 
     fn type_supports_trait_depth(&self, ty: &Type, trait_name: &str, depth: usize) -> bool {
@@ -5547,6 +5747,10 @@ fn collect_use_decls(
                 .entry(module.clone())
                 .or_default()
                 .push(use_decl.clone()),
+            Item::UseGroup(use_decls) => out
+                .entry(module.clone())
+                .or_default()
+                .extend(use_decls.iter().cloned()),
             Item::Mod(decl) => {
                 module.push(decl.name.name.clone());
                 collect_use_decls(&decl.items, module, out);
@@ -6221,6 +6425,74 @@ mod tests {
     fn checks_hello() {
         let output = expect_ok("fn main() {\n  println(\"hello\")\n}");
         assert_eq!(output.functions[0].0, "main");
+    }
+
+    #[test]
+    fn checks_type_attributes() {
+        let program = parse_source(
+            "@send type Job = %{ id: Int }\n\
+             @send type Bad = %{ r: &Int }\n\
+             @send type Generic[T] = %{ x: T }\n\
+             fn main() {}",
+        )
+        .expect("parse");
+        let report = check_all(&program);
+        assert_eq!(report.errors.len(), 2, "{:?}", report.errors);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.code == "PL0106" && error.message.contains("Bad"))
+        );
+        assert!(report.errors.iter().any(|error| error.code == "PL0107"));
+    }
+
+    #[test]
+    fn checks_function_types() {
+        let output = expect_ok(
+            "fn inc(x: Int) -> Int { x + 1 }\n\
+             fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }\n\
+             fn main() { println(apply(inc, 1)) }",
+        );
+        assert_eq!(output.functions[1].1, "((Int) -> Int, Int) -> Int");
+
+        let error = check_src(
+            "fn inc(x: Int) -> Int { x + 1 }\n\
+             fn main() { let f: fn(Int, Int) -> Int = inc }",
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("тип") || error.message.contains("функц"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn checks_send_sync_attributes() {
+        let program = parse_source(
+            "@send fn bad(x: &Int) -> Int { *x }\n\
+             @sync fn bad2(x: &mut Int) -> Int { *x }\n\
+             @foo fn nope() {}\n\
+             fn main() {}",
+        )
+        .expect("parse");
+        let report = check_all(&program);
+        assert_eq!(report.errors.len(), 3, "{:?}", report.errors);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.code == "PL0106" && error.message.contains("&Int"))
+        );
+        assert!(report.errors.iter().any(|error| error.code == "PL0105"));
+
+        let ok = parse_source(
+            "@send fn good(x: Int) -> Int { x }\n\
+             @send fn generic[T: Send](x: T) -> T { x }\n\
+             fn main() {}",
+        )
+        .expect("parse");
+        assert!(check_all(&ok).errors.is_empty());
     }
 
     #[test]

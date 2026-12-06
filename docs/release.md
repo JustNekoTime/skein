@@ -109,7 +109,7 @@ make verify
 - native build/run всех примеров на x86-64 и, если доступен
   `qemu-aarch64-static`, на ARM64.
 
-Текущий gate: **294 теста**, clippy чист, все примеры native
+Текущий gate: **302 теста**, clippy чист, все примеры native
 x86-64/ARM64 проходят.
 
 ## Что входит в 0.1.0
@@ -142,10 +142,12 @@ x86-64/ARM64 проходят.
 - TCP API блокирующий (есть nonblocking-примитивы); fs-отмена через
   SIGTERM после grace, не кооперативная.
 - Diagnostics: multi-error по независимым объявлениям/функциям и стабильные коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0200/PL0300/PL0301`; внутри одной функции — первая ошибка.
-- Модули: видимость `mod`/`use`/`pub` есть, пространство имён плоское
-  (qualified-имена).
-- `@send`/`@sync` и function-типы/замыкания поддержаны не во всех
-  формах native backend.
+- Модули: `mod`/`use`/`pub`, групповые импорты/алиасы и qualified-имена;
+  runtime-объектов модулей нет.
+- `@send`/`@sync` проверяют функции и не-generic типы; generic-маркеры
+  пока отвергаются.
+- Function-типы `fn(T) -> R`: именованные function pointers в native;
+  lambdas/closures как first-class native-значения не поддержаны.
 - Нет package manager/`pl.toml`, REPL и LSP.
 
 ## Чек-лист релиза

@@ -35,6 +35,7 @@ pub enum Item {
     Table(TableDecl),
     Mod(ModDecl),
     Use(UseDecl),
+    UseGroup(Vec<UseDecl>),
 }
 
 impl Item {
@@ -49,6 +50,7 @@ impl Item {
             Item::Table(item) => item.span,
             Item::Mod(item) => item.span,
             Item::Use(item) => item.span,
+            Item::UseGroup(items) => items.first().map(|item| item.span).unwrap_or_default(),
         }
     }
 }
@@ -89,7 +91,14 @@ pub struct TypeParam {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Attribute {
+    pub name: Ident,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct FnDecl {
+    pub attributes: Vec<Attribute>,
     pub is_pub: bool,
     pub is_async: bool,
     pub name: Ident,
@@ -110,6 +119,7 @@ pub struct Param {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDecl {
+    pub attributes: Vec<Attribute>,
     pub is_pub: bool,
     pub is_linear: bool,
     pub name: Ident,
@@ -130,6 +140,7 @@ pub struct ModDecl {
 pub struct UseDecl {
     pub path: Vec<Ident>,
     pub glob: bool,
+    pub alias: Option<Ident>,
     pub span: Span,
 }
 
@@ -300,6 +311,11 @@ pub enum TypeExpr {
         variants: Vec<TypeExpr>,
         span: Span,
     },
+    Function {
+        params: Vec<TypeExpr>,
+        ret: Box<TypeExpr>,
+        span: Span,
+    },
 }
 
 impl TypeExpr {
@@ -311,7 +327,8 @@ impl TypeExpr {
             | TypeExpr::Record { span, .. }
             | TypeExpr::Tuple { span, .. }
             | TypeExpr::Unit { span }
-            | TypeExpr::Sum { span, .. } => *span,
+            | TypeExpr::Sum { span, .. }
+            | TypeExpr::Function { span, .. } => *span,
         }
     }
 }

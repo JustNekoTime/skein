@@ -33,6 +33,17 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 15:00–15:27 — `@send`/`@sync`, function-типы и namespaces.**
+  `@send`/`@sync` разбираются для функций, методов и типов; type checker
+  проверяет параметры/возврат функций и поля типов, для не-generic
+  типов генерируется маркерный impl. Function-типы `fn(T, ...) -> R`
+  разбираются, проверяются и работают в интерпретаторе; native получил
+  `FuncAddr`/`CallIndirect`, поэтому именованные функции можно
+  передавать, возвращать и вызывать косвенно на x86-64/ARM64.
+  Namespaces: `use m::{a, b}`, `use m::f as g`, вложенные модули и
+  qualified-имена; алиасы разрешаются в интерпретаторе и IR. Native
+  lambdas/closures как first-class значения пока не поддержаны.
+  Дало: 302 теста, clippy/fmt чисто, примеры native x86-64/ARM64.
 - **2026-12-06 14:51–15:00 — multi-error diagnostics и коды ошибок.**
   `pl-types::check_all` собирает ошибки независимых функций в
   `CheckReport`, `pl-parser::parse_source_all` восстанавливается на

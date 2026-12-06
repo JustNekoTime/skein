@@ -5,6 +5,18 @@
 
 ## 2026-12-06
 
+### 15:00–15:27 — `@send`/`@sync`, function-типы, namespaces
+- `@send`/`@sync` на функциях/методах и не-generic типах: проверка
+  параметров/возврата/полей и маркерный impl.
+- Function-типы `fn(T) -> R`: parser, type checker, интерпретатор;
+  native `FuncAddr`/`CallIndirect` — именованные функции можно
+  передавать/возвращать/вызывать косвенно на x86-64 и ARM64.
+- Namespaces: `use m::{a, b}`, `use m::f as g`, вложенные модули,
+  qualified-имена; алиасы работают в interp и IR.
+- Native lambdas/closures как first-class значения — ограничение.
+- Дало: 302 теста, clippy/fmt чисто, примеры native x86-64/ARM64.
+- Все пять пунктов закрыты.
+
 ### 14:51–15:00 — multi-error diagnostics и коды ошибок
 - `pl-types::check_all` + `CheckReport`: ошибки независимых функций
   собираются, а не обрывают проверку на первой.
@@ -17,7 +29,7 @@
   `pl parse` — частичный AST и все ошибки.
 - Дало: 294 теста, clippy/fmt чисто, примеры native x86-64/ARM64.
 - Следующее: language polish (`@send`/`@sync`, function-типы,
-  namespaces).
+  namespaces) — закрыто следующим блоком.
 
 ### 14:42–14:51 — SLG answer restraint и suspension/resumption
 - `add_rows` немедленно удаляет строки, покрытые новой более общей

@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation, allocator magazine/coalescing, shared epoll reactor/eventfd, multi-error diagnostics/error codes); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation, allocator magazine/coalescing, shared epoll reactor/eventfd, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -28,7 +28,7 @@ cargo build --release --locked -p pl-cli
 
 Подробности, версионирование, состав артефактов и release-чеклист:
 [docs/release.md](docs/release.md). Полная проверка: `./scripts/verify.sh`
-(294 теста, clippy, все примеры native x86-64/ARM64).
+(302 теста, clippy, все примеры native x86-64/ARM64).
 
 M4a добавляет core IR (`pl-ir`), Cranelift-кодогенерацию (`pl-codegen`)
 и собственный минимальный ELF-линкер: `pl build` собирает статический
@@ -338,7 +338,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 ## Ограничения M7
 
 - Stdlib реализован встроенными функциями интерпретатора, а не модулями
-  `pl-std`; namespaces и `use` всё ещё не имеют видимости.
+  `pl-std`; namespaces поддерживают `mod`/`use`/`pub`, групповые
+  импорты и алиасы, но без runtime-объектов модулей.
 - `Bytes` — аффинный тип: читающие функции принимают `&Bytes`, а
   преобразующие (`bytes_patch`, `write_u32_le`, ...) возвращают новый
   `Bytes`; это копия, а не in-place мутация.
@@ -496,7 +497,7 @@ crates/pl-parser/tests/
 - [x] M2d: пользовательские `trait`/`impl` с динамической диспетчеризацией.
 - [x] M2e: row-полиморфные стек-эффекты, generic impl/default-методы,
   перегрузка sum/abs/int/float.
-- [x] M2e-polish: видимость `mod`/`use` (M10d); namespaces — qualified-имена в плоском пространстве.
+- [x] M2e-polish: видимость `mod`/`use` (M10d); namespaces — qualified-имена, групповые импорты и алиасы.
 - [x] M3a: move-семантика, `&`/`&mut`/`*`, linear ADT, borrow checker.
 - [x] M3b: мерж веток, запись через `&mut`, linear-записи.
 - [x] M3c: возврат ссылок из ref-параметров (elided lifetimes).
