@@ -428,7 +428,15 @@ impl<'a> Solver<'a> {
         for names in groups.values() {
             self.compute_group(names)?;
         }
+        self.compact_tables();
         Ok(())
+    }
+
+    fn compact_tables(&mut self) {
+        for rows in self.tables.values_mut() {
+            let compacted = compact_rows(std::mem::take(rows));
+            *rows = compacted;
+        }
     }
 
     /// Полу-наивный fixpoint для одного stratum: сначала базовые ответы,
@@ -912,6 +920,21 @@ fn freshen_term(term: &LogicTerm, call: usize) -> LogicTerm {
     }
 }
 
+fn compact_rows(rows: Vec<Vec<LogicTerm>>) -> Vec<Vec<LogicTerm>> {
+    let mut kept: Vec<Vec<LogicTerm>> = Vec::new();
+    for row in rows {
+        if kept
+            .iter()
+            .any(|existing| existing == &row || row_subsumes(existing, &row))
+        {
+            continue;
+        }
+        kept.retain(|existing| !row_subsumes(&row, existing));
+        kept.push(row);
+    }
+    kept
+}
+
 fn row_subsumes(general: &[LogicTerm], specific: &[LogicTerm]) -> bool {
     if general.len() != specific.len() {
         return false;
@@ -1206,5 +1229,12 @@ mod tests {
         assert!(!row_subsumes(&[int(1)], &[var("X")]));
         assert!(row_subsumes(&[var("X"), var("X")], &[int(1), int(1)]));
         assert!(!row_subsumes(&[var("X"), var("X")], &[int(1), int(2)]));
+    }
+
+    #[test]
+    fn compaction_keeps_most_general_rows() {
+        let rows = vec![vec![int(1)], vec![var("X")], vec![int(2)]];
+        let compacted = compact_rows(rows);
+        assert_eq!(compacted, vec![vec![var("X")]]);
     }
 }

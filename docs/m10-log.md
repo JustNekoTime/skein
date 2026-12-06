@@ -324,6 +324,6 @@ answer subsumption/restraint, borrowed-source pipelines.
 
 **Зачем:** закрыть последние memory/pipeline/logic residuals.
 
-**Что дало:** 286 тестов, clippy чист, все примеры native
-x86-64/ARM64. Осталось: удаление/restraint уже добавленных более
-специфичных logic-строк и exotic borrowed fold views.
+**Что дало:** answer subsumption завершён compaction'ом таблиц после
+fixpoint; 287 тестов, clippy чист, все примеры native x86-64/ARM64.
+Перечисленные остатки закрыты.

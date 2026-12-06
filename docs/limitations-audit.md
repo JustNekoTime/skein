@@ -57,13 +57,12 @@
 - **M5:** delta-таблицация со стратификацией негации, канонизацией и
   freshening негрунтовых answer-таблиц; suspension/resume и non-ground
   `not` покрыты тестами. Answer subsumption пропускает новые строки,
-  покрытые более общей; удаление/restraint уже добавленных
-  специфичных строк не реализованы.
+  покрытые более общей, и компактит таблицы после fixpoint.
 - **Диагностика:** один span/ошибка за запуск; multi-error не собирается.
 
 ## M10 — прогресс
 
-M10a–f.43 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.44 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -81,10 +80,10 @@ M10a–f.43 закрыты (см. [m10-log.md](m10-log.md)):
   nested/recursive generic ADTs/functions, traits, modules, open records,
   stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/
   borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/
-  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answer tables, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption.
+  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answer tables, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction.
 
-M10f закрыт. Остаточные ограничения: удаление/restraint уже
-добавленных logic-строк и exotic borrowed fold views.
+M10f закрыт. Перечисленные memory/pipeline/logic остатки закрыты;
+общие ограничения перечислены выше.
 
 ## Итог
 

@@ -39,9 +39,9 @@
   стадии `take`/`drop`/`push`/`join` и borrowed-списки из полей
   поддержаны для list-builtins. `pl-logic` не добавляет новую
   answer-строку, если её покрывает более общая существующая
-  (answer subsumption). Дало: 286 тестов, все примеры native
-  x86-64/ARM64. Осталось: удаление/restraint уже добавленных
-  специфичных строк и exotic borrowed fold views.
+  (answer subsumption); после fixpoint таблицы компактятся, удаляя
+  строки, покрытые более общей. Дало: 287 тестов, все примеры native
+  x86-64/ARM64. Перечисленные остатки закрыты.
 - **2026-12-06 13:25–13:40 — owned Ref в агрегатах и возвратах.**
   Immutable `&T` в списках/записях/ADT deep-copy'ится в owned Ref-box,
   `deep_free` освобождает inner и box; Return immutable Ref возвращает

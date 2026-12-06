@@ -16,9 +16,10 @@
 - `pl-logic`: answer subsumption — новые строки, покрытые существующей
   более общей строкой, не добавляются; добавлен unit-тест
   `subsumption_prefers_general_answers`.
-- Дало: 286 тестов, clippy чист, все примеры native x86-64/ARM64.
-- Осталось: удаление/restraint уже добавленных более специфичных
-  logic-строк и exotic borrowed fold views.
+- Answer subsumption завершён compaction'ом: после fixpoint таблицы
+  удаляют строки, покрытые более общей; добавлен unit-тест.
+- Дало: 287 тестов, clippy чист, все примеры native x86-64/ARM64.
+- Перечисленные остатки закрыты.
 
 ### 13:25–13:40 — owned Ref в агрегатах и возвратах
 - Immutable `&T` в списках/записях/ADT deep-copy'ится в owned Ref-box;
