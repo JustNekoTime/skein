@@ -298,3 +298,16 @@ non-ground answers в интерпретаторе и native logic. Создан
 **Что дало:** 283 теста, clippy чист. M5-polish, грамматика и линкер
 отмечены закрытыми; остаётся answer subsumption/restraint и owned Ref
 в агрегатах/возвратах.
+
+## 2026-12-06 13:25–13:40 — Owned Ref в агрегатах и возвратах
+
+**Что:** immutable `&T` при упаковке в список/запись/ADT deep-copy'ится
+в owned Ref-box; `deep_free` для immutable Ref освобождает inner и box.
+Return immutable Ref возвращает owned-копию, caller помечает Call dst
+owned. Mutable Ref остаётся transfer/leak.
+
+**Зачем:** закрыть owned Ref внутри агрегатов и возвратов.
+
+**Что дало:** 300k циклов `&temp` в списке/записи и `identity_ref` без
+OOM; тест `runs_native_ref_ownership` расширен. Осталось: mutable Ref,
+answer subsumption/restraint, borrowed-source pipelines.

@@ -6172,7 +6172,8 @@ mod tests {
             assert_eq!(output.status.code(), Some(0));
         }
 
-        let source = "fn main() {\n\
+        let sources = [
+            "fn main() {\n\
              \x20 let mut i = 0\n\
              \x20 while i < 300000 {\n\
              \x20   let r = &(\"a\" + \"b\")\n\
@@ -6180,14 +6181,29 @@ mod tests {
              \x20   i := i + 1\n\
              \x20 }\n\
              \x20 println(\"done\")\n\
-             }";
-        exercise(source, Target::X86_64);
-        if Command::new("qemu-aarch64-static")
-            .arg("--version")
-            .output()
-            .is_ok()
-        {
-            exercise(source, Target::Aarch64);
+             }",
+            "fn identity_ref(x: &Int) -> &Int { x }\n\
+             fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 300000 {\n\
+             \x20   let x = i\n\
+             \x20   let r = identity_ref(&x)\n\
+             \x20   let xs = [&(\"a\" + \"b\")]\n\
+             \x20   let rec = %{r: &(\"c\" + \"d\")}\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }",
+        ];
+        for source in sources {
+            exercise(source, Target::X86_64);
+            if Command::new("qemu-aarch64-static")
+                .arg("--version")
+                .output()
+                .is_ok()
+            {
+                exercise(source, Target::Aarch64);
+            }
         }
     }
 

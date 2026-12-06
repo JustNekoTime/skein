@@ -72,7 +72,7 @@ M10 добавляет module visibility для функций, типов, ти
 `Chan[T]`, `Mutex`/`RwLock`/`Shared`, TCP echo и stdlib для fs/bytes/
 ELF/text/fmt, release-polish, ELF-символы, native backtrace, модули функций,
 отмена, nonblocking TCP и DWARF уже работают.
-Дальше — owned Ref в агрегатах/возвратах, borrowed-source pipelines и answer subsumption/restraint в logic.
+Дальше — mutable Ref в агрегатах/возвратах, borrowed-source pipelines и answer subsumption/restraint в logic.
 
 - Дизайн: [docs/design.md](docs/design.md)
 - Релиз: [docs/release.md](docs/release.md)

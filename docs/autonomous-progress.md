@@ -5,6 +5,16 @@
 
 ## 2026-12-06
 
+### 13:25–13:40 — owned Ref в агрегатах и возвратах
+- Immutable `&T` в списках/записях/ADT deep-copy'ится в owned Ref-box;
+  `deep_free` освобождает inner и box. Return immutable Ref возвращает
+  owned-копию, caller помечает Call dst owned. Mutable Ref остаётся
+  transfer/leak.
+- Дало: 300k циклов `&temp` в списке/записи и `identity_ref` без OOM;
+  тест `runs_native_ref_ownership` расширен.
+- Осталось: mutable Ref в агрегатах/возвратах, answer
+  subsumption/restraint, borrowed-source pipelines.
+
 ### 13:06–13:25 — logic non-ground answers, grammar и linker docs
 - `pl-logic`: answer-таблицы хранят негрунтовые строки с канонизацией
   переменных и freshening при lookup; `add_rows` больше не отбрасывает

@@ -33,6 +33,12 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 13:25–13:40 — owned Ref в агрегатах и возвратах.**
+  Immutable `&T` в списках/записях/ADT deep-copy'ится в owned Ref-box,
+  `deep_free` освобождает inner и box; Return immutable Ref возвращает
+  owned-копию, caller помечает Call dst owned. Mutable Ref остаётся
+  transfer/leak. Дало: 300k циклов `&temp` в агрегате и `identity_ref`
+  без OOM; тест расширен.
 - **2026-12-06 13:06–13:25 — logic non-ground answers, grammar и linker docs.**
   `pl-logic` хранит негрунтовые answer-строки с канонизацией переменных
   и freshening при lookup; добавлены тесты `query`/modules/non-ground

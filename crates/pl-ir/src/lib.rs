@@ -2483,8 +2483,18 @@ impl<'a> FunctionLowerer<'a> {
                 {
                     lowered = self.clone_handle_value(lowered, false)?;
                 }
-                if matches!(lowered.ty, Type::Ref(_)) {
-                    if let Some(reg) = lowered.reg {
+                if let Type::Ref(id) = lowered.ty {
+                    let info = self.layouts.refs[id.0 as usize];
+                    if !info.mutable {
+                        let copied = self.deep_copy_to_heap(lowered, 0, *span)?;
+                        if let Some(reg) = lowered.reg {
+                            if let Some((inner, owns_inner)) = self.owned_refs.remove(&reg) {
+                                self.claimed_refs.remove(&reg);
+                                self.free_owned_ref(reg, inner, owns_inner)?;
+                            }
+                        }
+                        lowered = copied;
+                    } else if let Some(reg) = lowered.reg {
                         self.owned_refs.remove(&reg);
                         self.claimed_refs.remove(&reg);
                     }
@@ -3530,7 +3540,7 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn is_capture_copyable(&self, ty: Type) -> bool {
-        if !Self::owns_memory(ty) {
+        if !Self::owns_memory(ty) || matches!(ty, Type::Ref(_)) {
             return false;
         }
         if let Type::Adt(id) = ty {
@@ -5445,6 +5455,12 @@ impl<'a> FunctionLowerer<'a> {
                 }
             }
         }
+        if let (Some(dst), Type::Ref(id)) = (dst, signature.ret) {
+            let info = self.layouts.refs[id.0 as usize];
+            if !info.mutable {
+                self.owned_refs.insert(dst, (info.inner, true));
+            }
+        }
         self.emit(Inst::Call {
             dst,
             function: name.to_string(),
@@ -7089,7 +7105,7 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn release_handles_only(&mut self, value: Value, depth: usize) -> Result<(), LowerError> {
-        if depth > 16 || !Self::owns_memory(value.ty) {
+        if depth > 16 || (!Self::owns_memory(value.ty) && !matches!(value.ty, Type::Ref(_))) {
             return Ok(());
         }
         let Some(src) = value.reg else {
@@ -7338,7 +7354,7 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn deep_free(&mut self, value: Value, depth: usize, arena: bool) -> Result<(), LowerError> {
-        if depth > 16 || !Self::owns_memory(value.ty) {
+        if depth > 16 || (!Self::owns_memory(value.ty) && !matches!(value.ty, Type::Ref(_))) {
             return Ok(());
         }
         let Some(src) = value.reg else {
@@ -7346,6 +7362,26 @@ impl<'a> FunctionLowerer<'a> {
         };
         if self.is_handle_type(value.ty) {
             return self.free_handle_value(src, value.ty, arena);
+        }
+        if let Type::Ref(id) = value.ty {
+            let info = self.layouts.refs[id.0 as usize];
+            if info.mutable {
+                return Ok(());
+            }
+            let inner = self.alloc_reg(info.inner);
+            self.emit(Inst::LoadRef {
+                dst: inner,
+                ptr: src,
+                ty: info.inner,
+            });
+            self.deep_free(Value::scalar(info.inner, inner), depth + 1, arena)?;
+            let size = self.const_int(8);
+            if arena {
+                self.emit(Inst::ArenaFree { ptr: src, size });
+            } else {
+                self.emit(Inst::Free { ptr: src, size });
+            }
+            return Ok(());
         }
         match value.ty {
             Type::Str | Type::Bytes => {
@@ -8898,6 +8934,19 @@ impl<'a> FunctionLowerer<'a> {
         };
         let owned = self.owned_regs.contains_key(&reg);
         let borrowed = self.borrowed_regs.contains(&reg);
+        if let Type::Ref(id) = value.ty {
+            let info = self.layouts.refs[id.0 as usize];
+            if !info.mutable {
+                let copied = self.deep_copy_to_heap(value, 0, span)?;
+                if let Some((inner, owns_inner)) = self.owned_refs.remove(&reg) {
+                    self.claimed_refs.remove(&reg);
+                    self.free_owned_ref(reg, inner, owns_inner)?;
+                }
+                return copied
+                    .reg
+                    .ok_or_else(|| LowerError::new("копия ссылки без регистра", span));
+            }
+        }
         if borrowed && Self::owns_memory(value.ty) {
             let copied = self.deep_copy_to_heap(value, 0, span)?;
             return copied
