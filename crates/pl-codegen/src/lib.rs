@@ -6362,6 +6362,27 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_non_capturing_lambdas() {
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let output = run_elf(&elf);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+            assert_eq!(output.status.code(), Some(0));
+        }
+
+        let source = "fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }\n\
+             fn main() { println(apply((y -> y + 1), 1)) }";
+        exercise(source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(source, Target::Aarch64);
+        }
+    }
+
+    #[test]
     fn runs_native_function_pointers_and_namespace_aliases() {
         fn exercise(source: &str, target: Target) {
             let elf = compile_src_with(source, target);

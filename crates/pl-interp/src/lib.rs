@@ -5179,6 +5179,29 @@ fn main() {
     }
 
     #[test]
+    fn runs_logic_direct_left_recursion() {
+        let output = run_src(
+            r#"rel base(Int)
+fact base(1)
+fact base(2)
+rel loop_a(X: Int) { loop_a(X) or base(X) }
+table loop_a/1
+fn main() {
+  println(len(solve loop_a(?x)))
+  solve loop_a(?x) | each (sol -> println(sol.x))
+}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "2
+1
+2
+"
+        );
+    }
+
+    #[test]
     fn runs_logic_suspension_three_cycle() {
         let output = run_src(
             r#"rel base(Int)

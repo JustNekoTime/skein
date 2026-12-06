@@ -181,3 +181,22 @@ fn reports_multiple_parse_errors_with_codes() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches("error[PL0002]:").count(), 2, "{stderr}");
 }
+
+#[test]
+fn reports_multiple_statement_errors_with_codes() {
+    let path = std::env::temp_dir().join(format!("pl_cli_stmt_multi_{}.pl", std::process::id()));
+    fs::write(
+        &path,
+        "fn main() {\n  let a: Int = \"x\"\n  let b: Bool = 1\n  let c: Str = 2\n}\n",
+    )
+    .expect("write program");
+    let output = Command::new(pl_binary())
+        .args(["check", path.to_str().expect("path")])
+        .output()
+        .expect("run pl check");
+    let _ = fs::remove_file(&path);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("error[PL0100]:").count(), 3, "{stderr}");
+}

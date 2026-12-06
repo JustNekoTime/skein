@@ -4,7 +4,7 @@
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
 
-**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation, allocator magazine/coalescing, shared epoll reactor/eventfd, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
+**Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation, allocator magazine/coalescing, shared epoll reactor/eventfd, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, non-capturing native lambdas); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
 ADT-конструкторы, `Result`/`Option` с `?`, записи, лямбды, секции,
 числовые суффиксы, generic-функции, пользовательские `trait`/`impl`,
@@ -28,7 +28,7 @@ cargo build --release --locked -p pl-cli
 
 Подробности, версионирование, состав артефактов и release-чеклист:
 [docs/release.md](docs/release.md). Полная проверка: `./scripts/verify.sh`
-(302 теста, clippy, все примеры native x86-64/ARM64).
+(307 тестов, clippy, все примеры native x86-64/ARM64).
 
 M4a добавляет core IR (`pl-ir`), Cranelift-кодогенерацию (`pl-codegen`)
 и собственный минимальный ELF-линкер: `pl build` собирает статический
@@ -312,9 +312,10 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
 
 ## Ограничения M5
 
-- Табилизация — fixpoint по answer tables с SCC-level
-  suspension/resumption и answer restraint; полный top-down per-call
-  SLG не заявляется. Для `ancestor` и грамматик этого достаточно.
+- Позитивные страты таблизации используют top-down SLG с
+  suspension/resumption и answer restraint; страты с `cut`/`not`
+  остаются на SCC-level bottom-up fallback. Для `ancestor` и грамматик
+  этого достаточно.
 - `query goal` работает как алиас `solve goal`.
 - Trailing `?`-переменные типизируются как поля решения; unbound
   query-переменные отфильтровываются.
@@ -365,8 +366,8 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   точную инструкцию.
 - Диагностика собирает несколько независимых ошибок за `pl check`
   (по объявлениям/функциям), печатает span/suggestion и стабильные
-  коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0200/PL0300/PL0301`;
-  внутри одной функции останавливается на первой ошибке.
+  коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0105/PL0106/PL0107/PL0200/PL0300/PL0301`;
+  внутри функции собирает ошибки на statement-уровне.
 - Модульная видимость enforced с M10d.
 - Native ELF/text/logic lowering'ятся; async fork-based, blocking pool
   реализован.

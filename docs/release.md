@@ -29,14 +29,16 @@ dist/
     SHA256SUMS
     share/doc/pl/*.md
     share/examples/pl/examples/*.pl
+    share/man/man1/pl.1
   pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz
   pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 Тарбол детерминирован настолько, насколько позволяет toolchain:
 сортировка файлов, `--mtime` из последнего git-коммита, owner/group 0.
-Бинарник strip'ится, если доступен `strip`. Подпись GPG пока не
-делается; публикуется SHA-256.
+Бинарник strip'ится, если доступен `strip`. Публикуется SHA-256;
+если задан `PL_GPG_KEY`, `package.sh` дополнительно делает
+detached ASCII-armored подпись `*.tar.gz.asc`.
 
 ## Сборка из исходников
 
@@ -67,6 +69,7 @@ $PREFIX/share/doc/pl/*.md
 ```
 
 Флаги: `--prefix DIR`, `--skip-build`, `--uninstall`.
+Устанавливается и man-страница `share/man/man1/pl.1`.
 
 Из тарбола:
 
@@ -109,7 +112,7 @@ make verify
 - native build/run всех примеров на x86-64 и, если доступен
   `qemu-aarch64-static`, на ARM64.
 
-Текущий gate: **302 теста**, clippy чист, все примеры native
+Текущий gate: **307 тестов**, clippy чист, все примеры native
 x86-64/ARM64 проходят.
 
 ## Что входит в 0.1.0
@@ -141,13 +144,13 @@ x86-64/ARM64 проходят.
   program headers/релокаций в API.
 - TCP API блокирующий (есть nonblocking-примитивы); fs-отмена через
   SIGTERM после grace, не кооперативная.
-- Diagnostics: multi-error по независимым объявлениям/функциям и стабильные коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0200/PL0300/PL0301`; внутри одной функции — первая ошибка.
+- Diagnostics: multi-error по независимым объявлениям/функциям и statement-уровню внутри функции; стабильные коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0105/PL0106/PL0107/PL0200/PL0300/PL0301`.
 - Модули: `mod`/`use`/`pub`, групповые импорты/алиасы и qualified-имена;
   runtime-объектов модулей нет.
-- `@send`/`@sync` проверяют функции и не-generic типы; generic-маркеры
-  пока отвергаются.
-- Function-типы `fn(T) -> R`: именованные function pointers в native;
-  lambdas/closures как first-class native-значения не поддержаны.
+- `@send`/`@sync` проверяют функции и типы; для generic-типов
+  генерируется условный маркерный impl.
+- Function-типы `fn(T) -> R`: именованные function pointers и
+  non-capturing lambdas в native; capturing closures не поддержаны.
 - Нет package manager/`pl.toml`, REPL и LSP.
 
 ## Чек-лист релиза

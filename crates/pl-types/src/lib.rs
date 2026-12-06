@@ -2928,18 +2928,6 @@ impl Checker {
                         continue;
                     }
                 };
-                if !def.params.is_empty() {
-                    errors.push(
-                        TypeError::new(
-                            format!(
-                                "`@{name_attr}` на generic-типе `{name}` пока не поддерживается"
-                            ),
-                            attribute.span,
-                        )
-                        .with_code("PL0107"),
-                    );
-                    continue;
-                }
                 if !self.type_decl_supports_trait(&ty, trait_name) {
                     errors.push(
                         TypeError::new(
@@ -2952,11 +2940,17 @@ impl Checker {
                     );
                     continue;
                 }
+                let bounds = def
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| (index, vec![trait_name.to_string()]))
+                    .collect();
                 self.impls.push(ImplDef {
                     trait_name: trait_name.to_string(),
                     ty: ty.clone(),
-                    type_vars: Vec::new(),
-                    bounds: Vec::new(),
+                    type_vars: def.params.clone(),
+                    bounds,
                 });
             }
         }
@@ -2984,7 +2978,7 @@ impl Checker {
                 .iter()
                 .all(|item| self.type_decl_supports_trait(item, trait_name)),
             Type::List(inner) => self.type_decl_supports_trait(inner, trait_name),
-            Type::Var(_) => false,
+            Type::Var(_) => true,
             _ => self.type_supports_trait(ty, trait_name),
         }
     }
@@ -3090,12 +3084,15 @@ impl Checker {
             self.current_return.push(function.ret.clone());
             self.current_ref_params.push(ref_params);
 
-            let body_ty = self.infer_block(&function.decl.body);
-            let result = match body_ty {
-                Ok(ty) => self.unify_or(&ty, &function.ret, function.decl.body.span),
-                Err(error) => Err(error),
+            let body_errors_start = errors.len();
+            let body_ty = self.infer_block_collect(&function.decl.body, errors);
+            let body_clean = errors.len() == body_errors_start;
+            let result = if body_clean {
+                self.unify_or(&body_ty, &function.ret, function.decl.body.span)
+            } else {
+                Ok(())
             };
-            let ref_result = if contains_ref(&self.resolve(&function.ret)) {
+            let ref_result = if body_clean && contains_ref(&self.resolve(&function.ret)) {
                 self.check_ref_return_block(&function.decl.body)
             } else {
                 Ok(())
@@ -4341,6 +4338,47 @@ impl Checker {
             (None, Err(error)) => Err(error),
             (None, Ok(())) => Ok(last),
         }
+    }
+
+    fn infer_block_collect(&mut self, block: &Block, errors: &mut Vec<TypeError>) -> Type {
+        self.push_scope();
+        let scope_index = self.owners.len() - 1;
+        let mut last = Type::Unit;
+        let mut had_error = false;
+
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            let saved_tail = std::mem::replace(
+                &mut self.current_block_tail,
+                block.stmts[index + 1..].to_vec(),
+            );
+            let saved_index = self.current_stmt_index;
+            self.current_stmt_index = index;
+            let result = self.infer_stmt(stmt);
+            self.current_block_tail = saved_tail;
+            self.current_stmt_index = saved_index;
+            self.release_due_in_scope(scope_index, index);
+            self.release_temporary_borrows();
+            match result {
+                Ok(ty) => last = ty,
+                Err(error) => {
+                    errors.push(error);
+                    had_error = true;
+                    if let Stmt::Let { name, ty, .. } = stmt {
+                        let binding = ty
+                            .as_ref()
+                            .and_then(|ty| self.resolve_type_expr(ty, &HashMap::new()).ok())
+                            .unwrap_or_else(|| self.fresh());
+                        self.insert_local(name.name.clone(), Scheme::mono(binding));
+                    }
+                    last = Type::Unit;
+                }
+            }
+        }
+
+        if let Err(error) = self.pop_scope() {
+            errors.push(error);
+        }
+        if had_error { Type::Unit } else { last }
     }
 
     fn infer_stmt(&mut self, stmt: &Stmt) -> Result<Type, TypeError> {
@@ -6437,14 +6475,37 @@ mod tests {
         )
         .expect("parse");
         let report = check_all(&program);
-        assert_eq!(report.errors.len(), 2, "{:?}", report.errors);
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
         assert!(
             report
                 .errors
                 .iter()
                 .any(|error| error.code == "PL0106" && error.message.contains("Bad"))
         );
-        assert!(report.errors.iter().any(|error| error.code == "PL0107"));
+
+        let positive =
+            parse_source("@send type Box[T] = %{ value: T }\nfn main() {}").expect("parse");
+        assert!(check_all(&positive).errors.is_empty());
+
+        let negative = parse_source(
+            "@send type Box[T] = %{ value: T }\n\
+             fn need_send[T: Send](x: T) -> T { x }\n\
+             fn main() {\n\
+             \x20 let x = 1\n\
+             \x20 let b: Box[&Int] = %{ value: &x }\n\
+             \x20 need_send(b)\n\
+             }",
+        )
+        .expect("parse");
+        let report = check_all(&negative);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.message.contains("Send")),
+            "{:?}",
+            report.errors
+        );
     }
 
     #[test]
@@ -6493,6 +6554,21 @@ mod tests {
         )
         .expect("parse");
         assert!(check_all(&ok).errors.is_empty());
+    }
+
+    #[test]
+    fn collects_multiple_statement_errors() {
+        let program = parse_source(
+            "fn main() {\n\
+             \x20 let a: Int = \"x\"\n\
+             \x20 let b: Bool = 1\n\
+             \x20 let c: Str = 2\n\
+             }",
+        )
+        .expect("parse");
+        let report = check_all(&program);
+        assert_eq!(report.errors.len(), 3, "{:?}", report.errors);
+        assert!(report.errors.iter().all(|error| error.code == "PL0100"));
     }
 
     #[test]

@@ -33,6 +33,18 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 15:27–15:47 — остатки лимитов: SLG, diagnostics, lambdas, release.**
+  Таблицация позитивных страт переведена на top-down SLG с per-relation
+  таблицами, приостановкой продолжений и возобновлением на каждом новом
+  ответе; страты с cut/not остаются на SCC-фallback. Type checker теперь
+  собирает несколько ошибок внутри одной функции по statement-уровню.
+  `@send`/`@sync` на generic-типах дают условный маркерный impl (все
+  параметры должны быть Send/Sync). Native получил non-capturing lambdas:
+  лямбда лифтится в синтетическую функцию и вызывается через function
+  pointer; capturing lambdas дают явную диагностику. Release: man-страница
+  `docs/pl.1`, установка в `share/man/man1`, опциональная GPG-подпись
+  `PL_GPG_KEY`. Дало: 307 тестов, clippy/fmt чисто, примеры native
+  x86-64/ARM64.
 - **2026-12-06 15:00–15:27 — `@send`/`@sync`, function-типы и namespaces.**
   `@send`/`@sync` разбираются для функций, методов и типов; type checker
   проверяет параметры/возврат функций и поля типов, для не-generic

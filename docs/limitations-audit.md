@@ -59,26 +59,27 @@
   top-rewind.
 - **ELF:** ELF64 little-endian, таблица секций; нет program headers/reлокаций
   в API stdlib.
-- **M5:** delta-таблицация со стратификацией негации, канонизацией и
-  freshening негрунтовых answer-таблиц; suspension/resume и non-ground
-  `not` покрыты тестами. Answer subsumption немедленно применяет
-  restraint (новая общая строка удаляет специфичные) и компактит
-  таблицы после fixpoint. Таблицация использует SCC-level
-  suspension/resumption; полный top-down per-call SLG не заявляется.
-- **Диагностика:** стабильные коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0105/PL0106/PL0107/PL0200/PL0300/PL0301`; multi-error собирается по независимым объявлениям/функциям. Внутри одной функции проверка по-прежнему останавливается на первой ошибке.
+- **M5:** позитивные страты используют top-down SLG: per-relation
+  таблицы, приостановка продолжений и возобновление на каждом новом
+  ответе. Страты с `cut`/`not` остаются на SCC-level bottom-up
+  fallback. Answer subsumption немедленно применяет restraint и
+  компактит таблицы после fixpoint.
+- **Диагностика:** стабильные коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0105/PL0106/PL0107/PL0200/PL0300/PL0301`; multi-error собирается по независимым объявлениям/функциям и по statement-уровню внутри функции. Ошибки внутри одного выражения по-прежнему дают первую диагностику.
 - **`@send`/`@sync`:** проверяются параметры/возврат функций и поля
-  не-generic типов, генерируется маркерный impl; generic-типы с
-  атрибутом пока отвергаются.
-- **Function-типы:** `fn(T) -> R` работают в интерпретаторе; native
-  поддерживает именованные function pointers (включая higher-order и
-  возврат функций). Lambdas/closures как first-class native-значения
-  не поддержаны.
+  типов; для generic-типов генерируется условный маркерный impl
+  (все параметры должны быть Send/Sync). Явного синтаксиса bounds у
+  параметров типа пока нет.
+- **Function-типы:** `fn(T) -> R` работают в интерпретаторе и native;
+  именованные function pointers и non-capturing lambdas поддержаны.
+  Capturing closures в native дают явную диагностику.
 - **Namespaces:** `mod`/`use`/`pub`, групповые импорты и алиасы;
   runtime-объектов модулей нет, пространство имён остаётся плоским.
+- **Release:** man-страница и опциональная GPG-подпись есть; package
+  manager/`pl.toml` и LSP по-прежнему отсутствуют.
 
 ## M10 — прогресс
 
-M10a–f.48 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.49 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;

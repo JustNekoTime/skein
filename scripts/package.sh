@@ -26,7 +26,7 @@ BIN="$ROOT/target/release/pl"
 [ -x "$BIN" ] || { echo "missing $BIN (run without --skip-build)" >&2; exit 1; }
 
 rm -rf "$STAGE"
-mkdir -p "$STAGE/bin" "$STAGE/share/doc/pl" "$STAGE/share/examples/pl"
+mkdir -p "$STAGE/bin" "$STAGE/share/doc/pl" "$STAGE/share/examples/pl" "$STAGE/share/man/man1"
 
 install -m 755 "$BIN" "$STAGE/bin/pl"
 if command -v strip >/dev/null 2>&1; then
@@ -35,6 +35,7 @@ fi
 
 install -m 644 README.md changelog.md LICENSE-MIT LICENSE-APACHE "$STAGE/"
 install -m 644 docs/*.md "$STAGE/share/doc/pl/"
+install -m 644 docs/pl.1 "$STAGE/share/man/man1/pl.1"
 cp -R examples "$STAGE/share/examples/pl/"
 
 # Stable tar metadata when git is available.
@@ -57,6 +58,12 @@ tar --sort=name --owner=0 --group=0 --numeric-owner \
     cd "$DIST"
     sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
 )
+
+if [ -n "${PL_GPG_KEY:-}" ]; then
+    gpg --batch --yes --local-user "$PL_GPG_KEY" \
+        --detach-sign --armor "$TARBALL"
+    echo "signature: $TARBALL.asc"
+fi
 
 echo "package: $TARBALL"
 echo "checksum: $TARBALL.sha256"

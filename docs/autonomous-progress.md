@@ -5,6 +5,17 @@
 
 ## 2026-12-06
 
+### 15:27–15:47 — остатки лимитов: SLG, diagnostics, lambdas, release
+- Top-down SLG для позитивных страт: per-relation таблицы, suspension
+  продолжений, resumption на каждом новом ответе; cut/not — fallback.
+- Multi-error внутри одной функции по statement-уровню.
+- `@send`/`@sync` на generic-типах — условный маркерный impl.
+- Native non-capturing lambdas через лифтинг в синтетическую функцию;
+  capturing lambdas — явная диагностика.
+- Release: man-страница `pl.1`, установка в `share/man/man1`,
+  опциональная GPG-подпись.
+- Дало: 307 тестов, clippy/fmt чисто, примеры native x86-64/ARM64.
+
 ### 15:00–15:27 — `@send`/`@sync`, function-типы, namespaces
 - `@send`/`@sync` на функциях/методах и не-generic типах: проверка
   параметров/возврата/полей и маркерный impl.

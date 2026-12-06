@@ -1,0 +1,48 @@
+.TH PL 1 "2026-12-06" "PL 0.1.0" "PL manual"
+.SH NAME
+pl \- native PL language compiler and interpreter
+.SH SYNOPSIS
+.B pl
+.I command
+.RI [ options ]
+.RI [ file ]
+.SH DESCRIPTION
+.B pl
+is the command-line entry point for PL, an experimental statically typed
+language with a tree-walking interpreter and a native x86-64/ARM64 backend.
+.SH COMMANDS
+.TP
+.B lex \fIfile\fR
+Print lexer tokens with spans.
+.TP
+.B parse \fIfile\fR
+Print the AST and any parser diagnostics.
+.TP
+.B check \fIfile\fR [\fB--effects\fR]
+Type-check the program and optionally print stack effects.
+.TP
+.B run \fIfile\fR [\fB--check\fR|\fB--no-check\fR] [\fB--threads\fR N] [args...]
+Run the program in the interpreter.
+.TP
+.B build \fIfile\fR [\fB-o\fR path] [\fB--release\fR] [\fB--target\fR x86_64|aarch64]
+Compile a native ELF binary.
+.TP
+.B --version\fR, \fBversion
+Print the PL version.
+.SH ENVIRONMENT
+.TP
+.B PL_GPG_KEY
+Optional GPG key id used by \fBscripts/package.sh\fR to sign release tarballs.
+.SH FILES
+.TP
+.I $PREFIX/bin/pl
+Installed binary.
+.TP
+.I $PREFIX/share/doc/pl/
+Installed documentation.
+.TP
+.I $PREFIX/share/man/man1/pl.1
+This manual page.
+.SH SEE ALSO
+.BR README.md ,
+.BR docs/release.md .

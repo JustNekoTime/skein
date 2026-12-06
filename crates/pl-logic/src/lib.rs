@@ -391,6 +391,330 @@ fn collect_positive_tabled_atoms(
     }
 }
 
+#[derive(Clone)]
+enum SlgTask {
+    Goal(LogicGoal),
+    AddAnswer { table: String, head: Vec<LogicTerm> },
+}
+
+#[derive(Clone)]
+struct SlgFrame {
+    tasks: Vec<SlgTask>,
+    subst: Subst,
+    depth: usize,
+}
+
+#[derive(Clone)]
+struct SlgWaiter {
+    args: Vec<LogicTerm>,
+    tasks: Vec<SlgTask>,
+    subst: Subst,
+    depth: usize,
+}
+
+struct SlgRelation {
+    answers: Vec<Vec<LogicTerm>>,
+    complete: bool,
+    waiters: Vec<SlgWaiter>,
+}
+
+/// Top-down SLG для позитивных страт: таблизация по отношению,
+/// приостановка продолжений на рекурсивных подцелях и возобновление
+/// при каждом новом ответе. Cut/not сюда не попадают (fallback ниже).
+struct SlgEngine<'a> {
+    relations: &'a HashMap<String, Relation>,
+    tables: &'a mut HashMap<String, Vec<Vec<LogicTerm>>>,
+    subgoals: HashMap<String, SlgRelation>,
+    frames: Vec<SlgFrame>,
+    steps: usize,
+    calls: usize,
+}
+
+impl<'a> SlgEngine<'a> {
+    fn new(
+        relations: &'a HashMap<String, Relation>,
+        tables: &'a mut HashMap<String, Vec<Vec<LogicTerm>>>,
+    ) -> Self {
+        Self {
+            relations,
+            tables,
+            subgoals: HashMap::new(),
+            frames: Vec::new(),
+            steps: 0,
+            calls: 0,
+        }
+    }
+
+    fn compute(&mut self, names: &[String]) -> Result<(), String> {
+        for name in names {
+            self.ensure_subgoal(name)?;
+        }
+        while let Some(mut frame) = self.frames.pop() {
+            self.steps += 1;
+            if self.steps > 5_000_000 {
+                return Err("слишком большой логический поиск (лимит шагов)".into());
+            }
+            if frame.tasks.is_empty() {
+                continue;
+            }
+            let task = frame.tasks.remove(0);
+            match task {
+                SlgTask::Goal(goal) => {
+                    self.step_goal(goal, frame.tasks, frame.subst, frame.depth)?;
+                }
+                SlgTask::AddAnswer { table, head } => {
+                    self.step_add_answer(&table, &head, &frame.subst)?;
+                }
+            }
+        }
+        for name in names {
+            if let Some(relation) = self.subgoals.get_mut(name) {
+                relation.complete = true;
+                relation.answers.sort_by(|left, right| {
+                    let left: Vec<String> = left.iter().map(term_key).collect();
+                    let right: Vec<String> = right.iter().map(term_key).collect();
+                    left.cmp(&right)
+                });
+                self.tables.insert(name.clone(), relation.answers.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn push_frame(&mut self, tasks: Vec<SlgTask>, subst: Subst, depth: usize) {
+        self.frames.push(SlgFrame {
+            tasks,
+            subst,
+            depth,
+        });
+    }
+
+    fn ensure_subgoal(&mut self, name: &str) -> Result<(), String> {
+        if self.subgoals.contains_key(name) {
+            return Ok(());
+        }
+        let relation = self
+            .relations
+            .get(name)
+            .ok_or_else(|| format!("неизвестное отношение `{name}`"))?
+            .clone();
+        let args: Vec<LogicTerm> = (0..relation.arity)
+            .map(|index| LogicTerm::Var {
+                name: format!("__slg{index}"),
+                query: false,
+                span: default_span(),
+            })
+            .collect();
+        self.subgoals.insert(
+            name.to_string(),
+            SlgRelation {
+                answers: Vec::new(),
+                complete: false,
+                waiters: Vec::new(),
+            },
+        );
+        let mut frames = Vec::new();
+        for clause in &relation.clauses {
+            let (head, body) = rename_clause(&clause.head, &clause.body, self.calls);
+            self.calls += 1;
+            let mut subst = Subst::default();
+            if head
+                .iter()
+                .zip(args.iter())
+                .all(|(head, arg)| unify(head, arg, &mut subst))
+            {
+                frames.push(SlgFrame {
+                    tasks: vec![
+                        SlgTask::Goal(body),
+                        SlgTask::AddAnswer {
+                            table: name.to_string(),
+                            head,
+                        },
+                    ],
+                    subst,
+                    depth: 0,
+                });
+            }
+        }
+        for frame in frames.into_iter().rev() {
+            self.frames.push(frame);
+        }
+        Ok(())
+    }
+
+    fn step_goal(
+        &mut self,
+        goal: LogicGoal,
+        rest: Vec<SlgTask>,
+        subst: Subst,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 512 {
+            return Err("слишком глубокая логическая резолюция".into());
+        }
+        match goal {
+            LogicGoal::True { .. } => {
+                if !rest.is_empty() {
+                    self.push_frame(rest, subst, depth);
+                }
+            }
+            LogicGoal::And { goals, .. } => {
+                let mut tasks: Vec<SlgTask> = goals.into_iter().map(SlgTask::Goal).collect();
+                tasks.extend(rest);
+                self.push_frame(tasks, subst, depth);
+            }
+            LogicGoal::Or { goals, .. } => {
+                for branch in goals.into_iter().rev() {
+                    let mut tasks = vec![SlgTask::Goal(branch)];
+                    tasks.extend(rest.clone());
+                    self.push_frame(tasks, subst.clone(), depth);
+                }
+            }
+            LogicGoal::Is { target, expr, span } => {
+                let value = eval_arith(&expr, &subst)
+                    .map_err(|error| format!("{error} (строка {})", span.start))?;
+                let mut subst = subst;
+                if unify(&target, &value, &mut subst) {
+                    self.push_frame(rest, subst, depth);
+                }
+            }
+            LogicGoal::Atom { name, args, span } => {
+                let relation = self.relations.get(&name).ok_or_else(|| {
+                    format!("неизвестное отношение `{name}` (строка {})", span.start)
+                })?;
+                if relation.arity != args.len() {
+                    return Err(format!(
+                        "отношение `{name}` ожидает {} аргументов, получено {} (строка {})",
+                        relation.arity,
+                        args.len(),
+                        span.start
+                    ));
+                }
+                if relation.tabled {
+                    self.step_tabled_atom(&name, args, rest, subst, depth)?;
+                } else {
+                    self.step_plain_atom(&name, &args, rest, subst, depth)?;
+                }
+            }
+            LogicGoal::Cut { .. } | LogicGoal::Not { .. } => {
+                return Err("SLG-движок не поддерживает cut/not".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn step_tabled_atom(
+        &mut self,
+        name: &str,
+        args: Vec<LogicTerm>,
+        rest: Vec<SlgTask>,
+        subst: Subst,
+        depth: usize,
+    ) -> Result<(), String> {
+        self.ensure_subgoal(name)?;
+        let answers = self
+            .subgoals
+            .get(name)
+            .map(|relation| relation.answers.clone())
+            .unwrap_or_default();
+        for row in answers {
+            let row = freshen_terms(&row, self.calls);
+            self.calls += 1;
+            let mut subst = subst.clone();
+            if row
+                .iter()
+                .zip(args.iter())
+                .all(|(row, arg)| unify(row, arg, &mut subst))
+            {
+                self.push_frame(rest.clone(), subst, depth + 1);
+            }
+        }
+        let complete = self
+            .subgoals
+            .get(name)
+            .is_some_and(|relation| relation.complete);
+        if !complete {
+            self.subgoals
+                .get_mut(name)
+                .expect("subgoal")
+                .waiters
+                .push(SlgWaiter {
+                    args,
+                    tasks: rest,
+                    subst,
+                    depth: depth + 1,
+                });
+        }
+        Ok(())
+    }
+
+    fn step_plain_atom(
+        &mut self,
+        name: &str,
+        args: &[LogicTerm],
+        rest: Vec<SlgTask>,
+        subst: Subst,
+        depth: usize,
+    ) -> Result<(), String> {
+        let relation = self.relations.get(name).expect("relation").clone();
+        for clause in relation.clauses.iter().rev() {
+            let (head, body) = rename_clause(&clause.head, &clause.body, self.calls);
+            self.calls += 1;
+            let mut subst = subst.clone();
+            if head
+                .iter()
+                .zip(args.iter())
+                .all(|(head, arg)| unify(head, arg, &mut subst))
+            {
+                let mut tasks = vec![SlgTask::Goal(body)];
+                tasks.extend(rest.clone());
+                self.push_frame(tasks, subst, depth + 1);
+            }
+        }
+        Ok(())
+    }
+
+    fn step_add_answer(
+        &mut self,
+        table: &str,
+        head: &[LogicTerm],
+        subst: &Subst,
+    ) -> Result<(), String> {
+        let row: Vec<LogicTerm> = head.iter().map(|term| resolve_term(term, subst)).collect();
+        let row = canonicalize_terms(&row);
+        let waiters = {
+            let Some(relation) = self.subgoals.get_mut(table) else {
+                return Ok(());
+            };
+            if relation
+                .answers
+                .iter()
+                .any(|existing| existing == &row || row_subsumes(existing, &row))
+            {
+                return Ok(());
+            }
+            relation
+                .answers
+                .retain(|existing| !row_subsumes(&row, existing));
+            relation.answers.push(row.clone());
+            relation.waiters.clone()
+        };
+        for waiter in waiters {
+            let row = freshen_terms(&row, self.calls);
+            self.calls += 1;
+            let mut subst = waiter.subst.clone();
+            if row
+                .iter()
+                .zip(waiter.args.iter())
+                .all(|(row, arg)| unify(row, arg, &mut subst))
+            {
+                self.push_frame(waiter.tasks, subst, waiter.depth);
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Solver<'a> {
     relations: &'a HashMap<String, Relation>,
     tables: HashMap<String, Vec<Vec<LogicTerm>>>,
@@ -444,6 +768,12 @@ impl<'a> Solver<'a> {
     /// выбрана как «дельта»-вхождение; это SLG-подобная инкрементальная
     /// достройка вместо повторного полного перебора.
     fn compute_group(&mut self, names: &[String]) -> Result<(), String> {
+        if self.stratum_is_slg_eligible(names) {
+            let mut engine = SlgEngine::new(self.relations, &mut self.tables);
+            engine.compute(names)?;
+            self.steps += engine.steps;
+            return Ok(());
+        }
         let stratum: HashSet<String> = names.iter().cloned().collect();
         let mut delta: HashMap<String, Vec<Vec<LogicTerm>>> = HashMap::new();
         for name in names {
@@ -498,6 +828,36 @@ impl<'a> Solver<'a> {
             delta = next_delta;
         }
         Ok(())
+    }
+
+    fn stratum_is_slg_eligible(&self, names: &[String]) -> bool {
+        let mut visited = HashSet::new();
+        names
+            .iter()
+            .all(|name| !self.relation_has_control(name, &mut visited))
+    }
+
+    fn relation_has_control(&self, name: &str, visited: &mut HashSet<String>) -> bool {
+        if !visited.insert(name.to_string()) {
+            return false;
+        }
+        self.relations.get(name).is_some_and(|relation| {
+            relation
+                .clauses
+                .iter()
+                .any(|clause| self.goal_has_control(&clause.body, visited))
+        })
+    }
+
+    fn goal_has_control(&self, goal: &LogicGoal, visited: &mut HashSet<String>) -> bool {
+        match goal {
+            LogicGoal::Not { .. } | LogicGoal::Cut { .. } => true,
+            LogicGoal::Atom { name, .. } => self.relation_has_control(name, visited),
+            LogicGoal::And { goals, .. } | LogicGoal::Or { goals, .. } => goals
+                .iter()
+                .any(|goal| self.goal_has_control(goal, visited)),
+            LogicGoal::Is { .. } | LogicGoal::True { .. } => false,
+        }
     }
 
     fn add_rows(&mut self, name: &str, clause: &Clause, results: &[Subst]) -> Vec<Vec<LogicTerm>> {

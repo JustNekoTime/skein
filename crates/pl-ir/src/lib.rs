@@ -8,8 +8,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use pl_ast::{
-    BinOp as AstBinOp, Block, Expr, Item, Literal, LogicTerm, MatchArm, Pattern, Program, Stmt,
-    TypeExpr, UnOp,
+    BinOp as AstBinOp, Block, Expr, FnDecl, Ident, Item, Literal, LogicTerm, MatchArm, Param,
+    Pattern, Program, Stmt, TypeExpr, UnOp,
 };
 use pl_lexer::Span;
 
@@ -1109,12 +1109,18 @@ struct ImplInfo {
     methods: HashMap<String, pl_ast::FnDecl>,
 }
 
+struct LiftedFunction {
+    decl: FnDecl,
+    signature: Signature,
+}
+
 struct Monomorph {
     functions: HashMap<String, pl_ast::FnDecl>,
     traits: HashMap<String, TraitInfo>,
     impls: Vec<ImplInfo>,
     cache: HashMap<(String, Vec<Type>), String>,
     queue: Vec<GenericInstance>,
+    lifted: Vec<LiftedFunction>,
     next: u32,
 }
 
@@ -1126,6 +1132,7 @@ impl Monomorph {
             impls: Vec::new(),
             cache: HashMap::new(),
             queue: Vec::new(),
+            lifted: Vec::new(),
             next: 0,
         }
     }
@@ -1253,19 +1260,50 @@ pub fn lower(program: &Program) -> Result<Module, LowerError> {
             &mut generic,
         )?);
     }
-    while let Some(instance) = generic.queue.pop() {
-        signatures.insert(instance.name.clone(), instance.signature.clone());
-        functions.push(lower_function(
-            &instance.decl,
-            instance.signature.clone(),
-            instance.name.clone(),
-            instance.subst,
+    loop {
+        if let Some(instance) = generic.queue.pop() {
+            signatures.insert(instance.name.clone(), instance.signature.clone());
+            functions.push(lower_function(
+                &instance.decl,
+                instance.signature.clone(),
+                instance.name.clone(),
+                instance.subst,
+                &signatures,
+                &aliases,
+                &mut layouts,
+                &logic,
+                &mut generic,
+            )?);
+            continue;
+        }
+        let Some(lifted) = generic.lifted.pop() else {
+            break;
+        };
+        signatures.insert(lifted.decl.name.name.clone(), lifted.signature.clone());
+        let name = lifted.decl.name.name.clone();
+        match lower_function(
+            &lifted.decl,
+            lifted.signature,
+            name,
+            HashMap::new(),
             &signatures,
             &aliases,
             &mut layouts,
             &logic,
             &mut generic,
-        )?);
+        ) {
+            Ok(function) => functions.push(function),
+            Err(error) if error.message.contains("неизвестное имя") => {
+                return Err(LowerError::new(
+                    format!(
+                        "native: лямбда захватывает внешнюю переменную; capturing lambdas не поддержаны ({})",
+                        error.message
+                    ),
+                    error.span,
+                ));
+            }
+            Err(error) => return Err(error),
+        }
     }
 
     Ok(Module {
@@ -10492,11 +10530,77 @@ impl<'a> FunctionLowerer<'a> {
         Ok(Value::scalar(ty, dst))
     }
 
+    fn lower_lambda_value(
+        &mut self,
+        params: &[Ident],
+        body: &Expr,
+        id: FunctionSigId,
+        span: Span,
+    ) -> Result<Value, LowerError> {
+        let signature = self.layouts.function_sigs[id.0 as usize].clone();
+        if params.len() != signature.params.len() {
+            return Err(LowerError::new(
+                format!(
+                    "лямбда ожидает {} аргументов, получено {}",
+                    signature.params.len(),
+                    params.len()
+                ),
+                span,
+            ));
+        }
+        let name = format!("__lambda{}", self.generic.next);
+        self.generic.next += 1;
+        let params: Vec<Param> = params
+            .iter()
+            .zip(signature.params.iter())
+            .map(|(param, ty)| Param {
+                name: param.clone(),
+                ty: type_to_expr(*ty, self.layouts),
+                span: param.span,
+            })
+            .collect();
+        let block = Block {
+            stmts: vec![Stmt::Expr(body.clone())],
+            span: body.span(),
+        };
+        let decl = FnDecl {
+            attributes: Vec::new(),
+            is_pub: false,
+            is_async: false,
+            name: Ident::new(name.clone(), span),
+            lifetimes: Vec::new(),
+            type_params: Vec::new(),
+            params,
+            ret: Some(type_to_expr(signature.ret, self.layouts)),
+            body: block,
+            span,
+        };
+        self.generic.lifted.push(LiftedFunction {
+            decl,
+            signature: Signature {
+                params: signature.params,
+                ret: signature.ret,
+                is_async: false,
+            },
+        });
+        let dst = self.alloc_reg(Type::Function(id));
+        self.emit(Inst::FuncAddr {
+            dst,
+            function: name,
+        });
+        Ok(Value::scalar(Type::Function(id), dst))
+    }
+
     fn lower_expr_expected(&mut self, expr: &Expr, expected: Type) -> Result<Value, LowerError> {
         let expected = match expected {
             Type::NestedList(id) => Type::List(self.layouts.list_elems[id as usize]),
             other => other,
         };
+        if let Expr::Lambda { params, body, span } = expr {
+            if let Type::Function(id) = expected {
+                return self.lower_lambda_value(params, body, id, *span);
+            }
+        }
         if let Expr::Block(block) = expr {
             return self.lower_block_expected(block, Some(expected));
         }
@@ -11706,5 +11810,24 @@ mod tests {
                 .iter()
                 .any(|inst| matches!(inst, Inst::ListIndex { .. }))
         );
+    }
+}
+
+#[cfg(test)]
+mod lambda_tests {
+    use pl_parser::parse_source;
+
+    #[test]
+    fn rejects_capturing_lambdas() {
+        let program = parse_source(
+            "fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }\n\
+             fn main() {\n\
+             \x20 let n = 2\n\
+             \x20 println(apply((y -> y + n), 1))\n\
+             }",
+        )
+        .expect("parse");
+        let error = super::lower(&program).expect_err("capturing lambda must fail");
+        assert!(error.message.contains("capturing lambdas"), "{error:?}");
     }
 }
