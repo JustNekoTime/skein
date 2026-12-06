@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.65 (черновик)
+**Версия:** 0.66 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -876,7 +876,7 @@ pl repl
 ### M0 — Дизайн (текущий)
 
 - [x] Интервью и фиксация решений.
-- [x] Дизайн-док v0.60 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.39).
+- [x] Дизайн-док v0.60 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.40).
 - [x] Ответы на фундаментальные вопросы §12.
 - [ ] Грамматика и примеры кода (расширить).
 
@@ -1187,7 +1187,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 278 тестов после M10a–f.39 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership).
+- 280 тестов после M10a–f.40 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs).
 
 ---
 
@@ -1426,6 +1426,7 @@ fn main() {
 - [x] **M10f.37:** refcounted handle arguments for user functions.
 - [x] **M10f.38:** refcounted handle returns with escape clone.
 - [x] **M10f.39:** full native ownership: aggregates, containers, spawn, list builtins, boxed locals and text temporaries.
+- [x] **M10f.40:** owned temporary refs and native fs-cancellation coverage.
 - [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
 - [ ] **Грамматика:** вынести §4.9 в `docs/grammar.md`, добавить golden-тесты.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,

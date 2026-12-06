@@ -263,3 +263,20 @@ unbox → deep_free → free box, с `moved_boxed`; `&`-аргументы не
 
 **Ограничение:** пользовательские `&temp` Ref-боксы, fs-отмена и
 borrowed-source edge cases в pipeline пока не покрыты.
+
+## 2026-12-06 12:45–13:06 — Owned temporary refs и fs-отмена
+
+**Что:** `&temp` Ref-боксы получили владение: `owned_refs`,
+`owned_boxed_refs`, `claimed_refs`; Drop освобождает inner-значение и
+box, alias не приводит к double-free, `&local` остаётся
+заимствованным. Временные owned refs, переданные в пользовательскую
+функцию, освобождаются после statement; `Return` передаёт владение.
+Добавлен native-тест `cancels_native_blocking_file_io` для
+`read_file`/`write_file` на FIFO.
+
+**Зачем:** закрыть утечку Ref-боксов от `&temp` и зафиксировать
+отмену блокирующего fs.
+
+**Что дало:** 280 тестов, clippy чист, все примеры native
+x86-64/ARM64. Осталось: owned Ref внутри агрегатов/возвратов,
+borrowed-source pipelines, M5-polish/грамматика/линкер.

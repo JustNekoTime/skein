@@ -33,6 +33,15 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 12:45–13:06 — owned temporary refs и fs-отмена.**
+  `&temp` Ref-боксы получили владение (`owned_refs`/`owned_boxed_refs`/
+  `claimed_refs`); Drop освобождает inner и box, alias не даёт
+  double-free, `&local` остаётся заимствованным; временные owned refs
+  в вызовах освобождаются после statement, Return передаёт владение.
+  Добавлен native-тест отмены `read_file`/`write_file` на FIFO.
+  Дало: 280 тестов, все примеры native x86-64/ARM64. Осталось:
+  owned Ref в агрегатах/возвратах, borrowed-source pipelines, M5-polish,
+  грамматика, линкер.
 - **19:18–21:51 — full native ownership.** handle-обёртки вынесены в
   arena (`HandleWrap`), `deep_copy`/`deep_free` клонируют/освобождают
   refcount; пользовательские агрегаты клонируют handle-поля,

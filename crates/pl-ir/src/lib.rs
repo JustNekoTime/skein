@@ -1265,6 +1265,10 @@ fn lower_function(
         box_locals: block_has_ref(&decl.body),
         boxed_regs: HashMap::new(),
         moved_boxed: HashSet::new(),
+        owned_refs: HashMap::new(),
+        owned_boxed_refs: HashMap::new(),
+        claimed_refs: HashSet::new(),
+        pending_owned_refs: Vec::new(),
         owned_regs: HashMap::new(),
         moved_regs: HashSet::new(),
         escaped_regs: HashSet::new(),
@@ -2102,6 +2106,10 @@ struct FunctionLowerer<'a> {
     box_locals: bool,
     boxed_regs: HashMap<Reg, Type>,
     moved_boxed: HashSet<Reg>,
+    owned_refs: HashMap<Reg, (Type, bool)>,
+    owned_boxed_refs: HashMap<Reg, (Type, bool)>,
+    claimed_refs: HashSet<Reg>,
+    pending_owned_refs: Vec<(Reg, Type, bool)>,
     owned_regs: HashMap<Reg, Type>,
     moved_regs: HashSet<Reg>,
     escaped_regs: HashSet<Reg>,
@@ -2214,6 +2222,15 @@ impl<'a> FunctionLowerer<'a> {
                 });
                 self.boxed_regs.insert(box_reg, value.ty);
                 self.moved_boxed.remove(&box_reg);
+                if matches!(value.ty, Type::Ref(_)) {
+                    if let Some(reg) = value.reg {
+                        if let Some((inner, owns_inner)) = self.owned_refs.get(&reg).copied() {
+                            if self.claimed_refs.insert(reg) {
+                                self.owned_boxed_refs.insert(box_reg, (inner, owns_inner));
+                            }
+                        }
+                    }
+                }
                 self.locals
                     .last_mut()
                     .expect("local scope")
@@ -2419,7 +2436,7 @@ impl<'a> FunctionLowerer<'a> {
                         });
                     }
                     Expr::Field { .. } | Expr::Index { .. } => {
-                        let (ptr, ty) = self.lower_lvalue(target, true, *span)?;
+                        let (ptr, ty, _, _) = self.lower_lvalue(target, true, *span)?;
                         let value = self.lower_expr(value)?;
                         if !self.types_compatible(ty, value.ty) {
                             return Err(LowerError::new(
@@ -2465,6 +2482,12 @@ impl<'a> FunctionLowerer<'a> {
                         .is_some_and(|reg| self.escaped_regs.contains(&reg))
                 {
                     lowered = self.clone_handle_value(lowered, false)?;
+                }
+                if matches!(lowered.ty, Type::Ref(_)) {
+                    if let Some(reg) = lowered.reg {
+                        self.owned_refs.remove(&reg);
+                        self.claimed_refs.remove(&reg);
+                    }
                 }
                 match (self.function.ret, lowered.reg) {
                     (Type::Unit, _) => self.emit(Inst::Return(None)),
@@ -2669,7 +2692,11 @@ impl<'a> FunctionLowerer<'a> {
                 expr,
                 span,
             } => {
-                let (ptr, inner) = self.lower_lvalue(expr, *mutable, *span)?;
+                let (ptr, inner, owns_box, owns_inner) =
+                    self.lower_lvalue(expr, *mutable, *span)?;
+                if owns_box {
+                    self.owned_refs.insert(ptr, (inner, owns_inner));
+                }
                 let id = self.layouts.intern_ref(*mutable, inner);
                 Ok(Value::scalar(Type::Ref(id), ptr))
             }
@@ -2690,7 +2717,9 @@ impl<'a> FunctionLowerer<'a> {
                         .filter(|reg| self.box_locals && self.boxed_regs.contains_key(reg));
                     let loaded = self.load_local(value)?;
                     if let Some(box_reg) = box_reg {
-                        self.moved_boxed.insert(box_reg);
+                        if !matches!(loaded.ty, Type::Ref(_)) {
+                            self.moved_boxed.insert(box_reg);
+                        }
                     } else {
                         self.mark_moved(loaded);
                     }
@@ -3498,6 +3527,21 @@ impl<'a> FunctionLowerer<'a> {
 
     fn is_handle_type(&self, ty: Type) -> bool {
         self.handle_info(ty).is_some()
+    }
+
+    fn is_capture_copyable(&self, ty: Type) -> bool {
+        if !Self::owns_memory(ty) {
+            return false;
+        }
+        if let Type::Adt(id) = ty {
+            if matches!(
+                self.layouts.adts[id.0 as usize].name.as_str(),
+                "Task" | "File"
+            ) {
+                return false;
+            }
+        }
+        true
     }
 
     fn contains_handle_type(&self, ty: Type) -> bool {
@@ -5368,6 +5412,14 @@ impl<'a> FunctionLowerer<'a> {
                     reg = cloned;
                 }
             }
+            if matches!(value.ty, Type::Ref(_))
+                && self.owned_refs.contains_key(&reg)
+                && !self.claimed_refs.contains(&reg)
+            {
+                if let Some((inner_ty, owns_inner)) = self.owned_refs.get(&reg).copied() {
+                    self.pending_owned_refs.push((reg, inner_ty, owns_inner));
+                }
+            }
             regs.push(reg);
         }
         Ok(regs)
@@ -6594,7 +6646,7 @@ impl<'a> FunctionLowerer<'a> {
         let captures: Vec<(Reg, Type)> = self
             .owned_regs
             .iter()
-            .filter(|(_, ty)| Self::owns_memory(**ty))
+            .filter(|(_, ty)| self.is_capture_copyable(**ty))
             .map(|(reg, ty)| (*reg, *ty))
             .collect();
         let parent_owned = self.owned_regs.clone();
@@ -6988,11 +7040,38 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
+    fn free_owned_ref(
+        &mut self,
+        ptr: Reg,
+        inner_ty: Type,
+        owns_inner: bool,
+    ) -> Result<(), LowerError> {
+        if owns_inner && Self::owns_memory(inner_ty) {
+            let inner = self.alloc_reg(inner_ty);
+            self.emit(Inst::LoadRef {
+                dst: inner,
+                ptr,
+                ty: inner_ty,
+            });
+            self.deep_free(Value::scalar(inner_ty, inner), 0, false)?;
+        }
+        let size = self.const_int(8);
+        self.emit(Inst::Free { ptr, size });
+        Ok(())
+    }
+
     fn flush_pending_temps(&mut self) -> Result<(), LowerError> {
         let pending = std::mem::take(&mut self.pending_temp_frees);
         self.pending_temp_regs.clear();
         for value in pending {
             self.deep_free(value, 0, false)?;
+        }
+        let refs = std::mem::take(&mut self.pending_owned_refs);
+        for (ptr, inner_ty, owns_inner) in refs {
+            if self.owned_refs.remove(&ptr).is_some() {
+                self.claimed_refs.remove(&ptr);
+                self.free_owned_ref(ptr, inner_ty, owns_inner)?;
+            }
         }
         Ok(())
     }
@@ -7493,13 +7572,29 @@ impl<'a> FunctionLowerer<'a> {
                     ptr: reg,
                     ty,
                 });
-                if Self::owns_memory(ty) {
+                if let Some((inner_ty, owns_inner)) = self.owned_boxed_refs.remove(&reg) {
+                    self.free_owned_ref(loaded, inner_ty, owns_inner)?;
+                } else if Self::owns_memory(ty) {
                     self.deep_free(Value::scalar(ty, loaded), 0, false)?;
                 }
                 let size = self.const_int(8);
                 self.emit(Inst::Free { ptr: reg, size });
             }
             return Ok(());
+        }
+        let mut ref_regs = BTreeSet::new();
+        for value in scope.values() {
+            if let Some(reg) = value.reg {
+                if matches!(value.ty, Type::Ref(_)) && self.owned_refs.contains_key(&reg) {
+                    ref_regs.insert(reg);
+                }
+            }
+        }
+        for reg in ref_regs {
+            if let Some((inner_ty, owns_inner)) = self.owned_refs.remove(&reg) {
+                self.claimed_refs.remove(&reg);
+                self.free_owned_ref(reg, inner_ty, owns_inner)?;
+            }
         }
         let mut regs = BTreeSet::new();
         for value in scope.values() {
@@ -9741,7 +9836,7 @@ impl<'a> FunctionLowerer<'a> {
         expr: &Expr,
         mutable: bool,
         span: Span,
-    ) -> Result<(Reg, Type), LowerError> {
+    ) -> Result<(Reg, Type, bool, bool), LowerError> {
         match expr {
             Expr::Ident(ident) => {
                 let value = self.lookup(&ident.name, ident.span)?;
@@ -9749,7 +9844,7 @@ impl<'a> FunctionLowerer<'a> {
                     return Err(LowerError::new("переменная без значения", ident.span));
                 };
                 if self.boxed_regs.contains_key(&reg) {
-                    return Ok((reg, value.ty));
+                    return Ok((reg, value.ty, false, false));
                 }
                 if mutable {
                     return Err(LowerError::new(
@@ -9763,7 +9858,7 @@ impl<'a> FunctionLowerer<'a> {
                     value: Some(reg),
                     ty: value.ty,
                 });
-                Ok((box_reg, value.ty))
+                Ok((box_reg, value.ty, true, false))
             }
             Expr::Field { base, field, .. } => {
                 let base = self.lower_auto_deref(base)?;
@@ -9789,7 +9884,7 @@ impl<'a> FunctionLowerer<'a> {
                     ));
                 };
                 let ptr = self.ptr_offset(base_reg, (index as i64) * 8)?;
-                Ok((ptr, field_layout.ty.ty()))
+                Ok((ptr, field_layout.ty.ty(), false, false))
             }
             Expr::Index { base, index, .. } => {
                 let base_value = self.lower_auto_deref(base)?;
@@ -9815,12 +9910,15 @@ impl<'a> FunctionLowerer<'a> {
                             return Err(LowerError::new("индекс кортежа вне диапазона", span));
                         };
                         let ptr = self.ptr_offset(base_reg, (field_index as i64) * 8)?;
-                        Ok((ptr, field.ty.ty()))
+                        Ok((ptr, field.ty.ty(), false, false))
                     }
-                    Type::List(elem) => self.lower_lvalue_list(base_reg, elem, index, span),
+                    Type::List(elem) => self
+                        .lower_lvalue_list(base_reg, elem, index, span)
+                        .map(|(ptr, ty)| (ptr, ty, false, false)),
                     Type::NestedList(id) => {
                         let elem = self.layouts.list_elems[id as usize];
                         self.lower_lvalue_list(base_reg, elem, index, span)
+                            .map(|(ptr, ty)| (ptr, ty, false, false))
                     }
                     Type::Str => {
                         let value = self.lower_index(base, index, span)?;
@@ -9833,7 +9931,7 @@ impl<'a> FunctionLowerer<'a> {
                             value: Some(reg),
                             ty: Type::Char,
                         });
-                        Ok((box_reg, Type::Char))
+                        Ok((box_reg, Type::Char, true, false))
                     }
                     Type::Bytes => {
                         let value = self.lower_index(base, index, span)?;
@@ -9846,7 +9944,7 @@ impl<'a> FunctionLowerer<'a> {
                             value: Some(reg),
                             ty: Type::Int,
                         });
-                        Ok((box_reg, Type::Int))
+                        Ok((box_reg, Type::Int, true, false))
                     }
                     other => Err(LowerError::new(
                         format!("адрес индекса не поддержан для {}", other.name()),
@@ -9867,7 +9965,7 @@ impl<'a> FunctionLowerer<'a> {
                 let Some(ptr) = value.reg else {
                     return Err(LowerError::new("ссылка без регистра", span));
                 };
-                Ok((ptr, info.inner))
+                Ok((ptr, info.inner, false, false))
             }
             other => {
                 let value = self.lower_expr(other)?;
@@ -9880,7 +9978,7 @@ impl<'a> FunctionLowerer<'a> {
                     value: Some(reg),
                     ty: value.ty,
                 });
-                Ok((box_reg, value.ty))
+                Ok((box_reg, value.ty, true, true))
             }
         }
     }

@@ -3,6 +3,20 @@
 Формат: время — коммит — что сделано — что это дало — следующий шаг.
 Работа ведётся локальными коммитами; каждый блок можно откатить отдельно.
 
+## 2026-12-06
+
+### 12:45–13:06 — owned temporary refs и fs-отмена
+- `&temp` Ref-боксы получили владение: `owned_refs`/
+  `owned_boxed_refs`/`claimed_refs`; Drop освобождает inner + box,
+  alias не double-free, `&local` остаётся заимствованным.
+- Временные owned refs, переданные в пользовательскую функцию,
+  освобождаются после statement; Return передаёт владение.
+- Native fs-отмена покрыта тестом: `read_file`/`write_file` на FIFO
+  отменяются через SIGTERM после grace.
+- Дало: 280 тестов, clippy чист, все примеры native x86-64/ARM64.
+- Осталось: owned Ref внутри агрегатов/возвратов, borrowed-source
+  pipeline edge cases, M5-polish/грамматика/линкер.
+
 ## 2026-12-05
 
 ### 19:18–21:51 — full native ownership

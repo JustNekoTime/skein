@@ -43,8 +43,9 @@
   контейнеры/строки; boxed-локали функций с refs освобождаются.
   Native TCP использует `epoll_wait` с 5 ms timeout и per-task
   cancel-флаг; `cancel` даёт 20 ms на кооперативный выход, затем
-  SIGTERM; fs-вызовы не прерываются. Пользовательские `&temp`
-  Ref-боксы и borrowed-source pipelines пока могут утекать.
+  SIGTERM; блокирующие fs-вызовы отменяются тем же SIGTERM.
+  `&temp` Ref-боксы верхнего уровня освобождаются; owned Ref внутри
+  агрегатов/возвратов и borrowed-source pipelines пока могут утекать.
 - **TCP:** блокирующий API; native использует epoll-wait и per-task
   cancel-флаг, fs-вызовы не прерываются.
 - **Allocator:** per-process 16 MiB heap с first-fit free-list, top-rewind
@@ -57,7 +58,7 @@
 
 ## M10 — прогресс
 
-M10a–f.39 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.40 закрыты (см. [m10-log.md](m10-log.md)):
 
 - видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
 - cooperative `cancel`, nonblocking TCP;
@@ -75,10 +76,10 @@ M10a–f.39 закрыты (см. [m10-log.md](m10-log.md)):
   nested/recursive generic ADTs/functions, traits, modules, open records,
   stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/
   borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/
-  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership.
+  free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs.
 
-M10f закрыт. Остаточные ограничения: пользовательские `&temp`
-Ref-боксы, borrowed-source pipelines и fs-отмена.
+M10f закрыт. Остаточные ограничения: owned Ref внутри агрегатов/
+возвратов и borrowed-source pipelines.
 
 ## Итог
 

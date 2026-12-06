@@ -5988,6 +5988,61 @@ mod tests {
     }
 
     #[test]
+    fn cancels_native_blocking_file_io() {
+        use std::time::Instant;
+
+        fn exercise(source: &str, target: Target) {
+            let fifo = std::env::temp_dir().join(format!(
+                "pl_native_fifo_{}_{}_{}.fifo",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+                match target {
+                    Target::X86_64 => "x86",
+                    Target::Aarch64 => "arm",
+                }
+            ));
+            let _ = std::fs::remove_file(&fifo);
+            let status = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+            assert!(status.success());
+            let source = source.replace("{fifo}", &fifo.display().to_string());
+            let elf = compile_src_with(&source, target);
+            let started = Instant::now();
+            let output = run_elf(&elf);
+            let _ = std::fs::remove_file(&fifo);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "cancelled\n");
+            assert_eq!(output.status.code(), Some(0));
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "cancel took {:?}",
+                started.elapsed()
+            );
+        }
+
+        let read_source = "fn main() {\n\
+             \x20 let worker = spawn { read_file(\"{fifo}\") }\n\
+             \x20 sleep(50)\n\
+             \x20 cancel(worker)\n\
+             \x20 println(\"cancelled\")\n\
+             }";
+        let write_source = "fn main() {\n\
+             \x20 let worker = spawn { write_file(\"{fifo}\", \"x\") }\n\
+             \x20 sleep(50)\n\
+             \x20 cancel(worker)\n\
+             \x20 println(\"cancelled\")\n\
+             }";
+        for source in [read_source, write_source] {
+            exercise(source, Target::X86_64);
+            if Command::new("qemu-aarch64-static")
+                .arg("--version")
+                .output()
+                .is_ok()
+            {
+                exercise(source, Target::Aarch64);
+            }
+        }
+    }
+
+    #[test]
     fn runs_native_full_handle_ownership() {
         fn exercise(programs: &[&str], target: Target) {
             for source in programs {
@@ -6097,6 +6152,34 @@ mod tests {
             .is_ok()
         {
             exercise(&programs, Target::Aarch64);
+        }
+    }
+
+    #[test]
+    fn runs_native_ref_ownership() {
+        fn exercise(source: &str, target: Target) {
+            let elf = compile_src_with(source, target);
+            let output = run_elf(&elf);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+            assert_eq!(output.status.code(), Some(0));
+        }
+
+        let source = "fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 300000 {\n\
+             \x20   let r = &(\"a\" + \"b\")\n\
+             \x20   let r2 = r\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }";
+        exercise(source, Target::X86_64);
+        if Command::new("qemu-aarch64-static")
+            .arg("--version")
+            .output()
+            .is_ok()
+        {
+            exercise(source, Target::Aarch64);
         }
     }
 
