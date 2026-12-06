@@ -878,7 +878,7 @@ pl repl
 - [x] Интервью и фиксация решений.
 - [x] Дизайн-док v0.60 (`@send`/`@sync`, M1, M1.5, M2a–M2e, M3a–M3h, M4, M5, M6, M7, M8, M9, аудит, M10a–f.40).
 - [x] Ответы на фундаментальные вопросы §12.
-- [ ] Грамматика и примеры кода (расширить).
+- [x] Грамматика и примеры кода (`docs/grammar.md`, golden-тесты).
 
 ### M1 — Frontend + интерпретатор (готово)
 
@@ -1350,7 +1350,7 @@ fn main() {
 - [x] **M2d:** пользовательские `trait`/`impl`, trait-границы, диспетчеризация.
 - [x] **M2e:** row-полиморфные стек-эффекты, generic `impl`, default-методы,
   перегрузка sum/abs/int/float.
-- [ ] **M2e-polish:** модульная видимость `mod`/`use`, namespaces.
+- [x] **M2e-polish:** видимость `mod`/`use` (M10d); namespaces — qualified-имена без runtime-объектов.
 - [x] **M3a:** move, `&`/`&mut`/`*`, linear ADT, базовый borrow checker.
 - [x] **M3b:** мерж веток, запись через `&mut`, linear-записи.
 - [x] **M3c:** возврат ссылок из ref-параметров, elided lifetimes.

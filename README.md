@@ -471,7 +471,7 @@ crates/pl-parser/tests/
 - [x] M2d: пользовательские `trait`/`impl` с динамической диспетчеризацией.
 - [x] M2e: row-полиморфные стек-эффекты, generic impl/default-методы,
   перегрузка sum/abs/int/float.
-- [ ] M2e-polish: модульная видимость `mod`/`use`, настоящие namespaces.
+- [x] M2e-polish: видимость `mod`/`use` (M10d); namespaces — qualified-имена в плоском пространстве.
 - [x] M3a: move-семантика, `&`/`&mut`/`*`, linear ADT, borrow checker.
 - [x] M3b: мерж веток, запись через `&mut`, linear-записи.
 - [x] M3c: возврат ссылок из ref-параметров (elided lifetimes).
