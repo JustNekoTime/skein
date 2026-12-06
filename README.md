@@ -1,8 +1,11 @@
-# PL
+# Skein
 
-Экспериментальный нативный язык программирования: конкатенативное ядро,
+**Skein** (ранее PL) — экспериментальный нативный язык программирования: конкатенативное ядро,
 пайплайн-синтаксис, статические стек-эффекты, линейные типы, заимствование
 и логическая подсистема.
+
+**Имя:** Skein. **Команда:** `skn` (алиасы `skein`, `pl`). **Расширение
+исходников:** `.kn`; конфиги/манифесты — `.skn`.
 
 **Статус:** M10f завершён + native parity (stdlib, pipelines/lambdas, Option/Result/`?`, tuples, nested lists, generic ADTs/functions, traits, modules, open records, stack effects, file handles, TCP, Chan/Shared/Mutex, print, references/borrowing, aggregate show/str, shared-arena chunk recycling, native Drop/free-list, full native ownership for handles/aggregates/containers/spawn, boxed locals, owned &temp refs and text temporaries, native TCP epoll cancellation, allocator magazine/coalescing, shared epoll reactor/eventfd, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, non-capturing native lambdas, clone/borrow builtins, base64/hexdump examples, stdin bytes); M2e/M4/M5/M6/M7/M8/M9 закрыты. Работает лексер, AST, парсер, tree-walking интерпретатор
 и вывод типов: пайплайны, функции, `let`/`:=`, `if`, `match`, `for`/`while`,
@@ -17,7 +20,7 @@ NLL в циклах/копиях/лямбдах, вложенный borrow split
 
 ```sh
 cargo build --release --locked -p pl-cli
-./target/release/pl --version
+./target/release/skn --version
 
 # или в ~/.local
 ./scripts/install.sh
@@ -31,7 +34,7 @@ cargo build --release --locked -p pl-cli
 (313 тестов, clippy, все примеры native x86-64/ARM64).
 
 M4a добавляет core IR (`pl-ir`), Cranelift-кодогенерацию (`pl-codegen`)
-и собственный минимальный ELF-линкер: `pl build` собирает статический
+и собственный минимальный ELF-линкер: `skn build` собирает статический
 x86-64 ELF без libc и системного `ld`. Нативно работают Int, Bool, `()`,
 функции, рекурсия, `let`/`:=`, `if`, `while`, `break`/`continue`,
 `println(Str)`, `println(Int)` и `println(Bool)`; `_start`, `write` и `exit` —
@@ -46,7 +49,7 @@ Bool, записям и guard'ам. `main(args: [Str])` получает argv, `
 печатает сообщение в stderr и завершает процесс с кодом 101; `exit(code)`
 завершает процесс с заданным кодом. ELF получил таблицу секций
 `.text/.data/.bss/.runtime/.heap/.shstrtab`.
-`clippy -D warnings` чист. `pl build --release` включает Cranelift
+`clippy -D warnings` чист. `skn build --release` включает Cranelift
 opt_level=speed; `--target aarch64` собирает статический ARM64 ELF
 с AArch64 syscall-заглушками. M4 acceptance выполнен: нативные hello,
 арифметика, списки и строки на x86-64 и ARM64, `ldd` пуст,
@@ -56,7 +59,7 @@ default-методы и перегрузку `sum`/`abs`/`int`/`float`.
 M5 добавляет `rel`/`fact`/`table`, `solve`, унификацию с occurs check,
 DFS, cut, `not`, `is`, typed solutions и таблизацию ancestor/грамматики.
 M6a/M6b добавляет `spawn`/`await`, `async fn`, пул воркеров,
-`pl run --threads N`, `sleep(ms)` и каналы `Chan[T]` с `send`/`recv`.
+`skn run --threads N`, `sleep(ms)` и каналы `Chan[T]` с `send`/`recv`.
 Добавлены work-stealing пул (per-worker deque + steal), `Mutex`/`RwLock`/
 `Shared` (`mutex_get`/`mutex_set`/`mutex_update`, `rw_read`/`rw_write`,
 `shared_get`) и минимальный TCP API (`tcp_listen`/`tcp_accept`/
@@ -67,10 +70,10 @@ M7 добавляет stdlib интерпретатора: `read_file`/`write_fi
 `read_u64_le`/`write_u64_le`, `elf_is_valid`/`elf_section_exists`/
 `elf_section_offset`/`elf_section_size`/`elf_section_addr`, text-функции
 (`trim`/`split`/`replace`/`slice`/`parse_int`/`parse_float`/...),
-`fmt_hex`/`fmt_bin`/`fmt_fixed` и демо `calculator.pl`/`elf_patch.pl`.
+`fmt_hex`/`fmt_bin`/`fmt_fixed` и демо `calculator.kn`/`elf_patch.kn`.
 M8 добавляет release-polish: ELF `.symtab`/`.strtab` с именами функций,
 call stack интерпретатора при runtime-ошибке, подсветку всего span
-в диагностиках, подсказки ближайших имён/типов, `pl --version`
+в диагностиках, подсказки ближайших имён/типов, `skn --version`
 и [docs/release.md](docs/release.md).
 M9 добавляет native backtrace: теневой стек имён функций в runtime,
 `pl_trace_enter`/`pl_trace_leave`, символы и `file:line:column` в кадрах;
@@ -79,7 +82,7 @@ M10 добавляет module visibility для функций, типов, ти
 кооперативную отмену задач (`cancel`), nonblocking TCP
 (`tcp_accept_opt`/`tcp_read_opt`), DWARF v4 line info, native `Char`
 с UTF-8 и Str-интерполяцию
-(`.debug_info/.debug_abbrev/.debug_line`). `pl run` по умолчанию
+(`.debug_info/.debug_abbrev/.debug_line`). `skn run` по умолчанию
 проверяет типы; `--no-check` отключает это. 273 теста; native stdlib/logic, параллельный async и blocking pool реализованы, ограничения ниже.
 
 Ключевые решения: нативная компиляция через Cranelift, собственный ELF-линкер,
@@ -107,146 +110,146 @@ cargo test
 ## CLI
 
 ```sh
-cargo run -p pl-cli -- lex examples/hello.pl
-cargo run -p pl-cli -- parse examples/hello.pl
-cargo run -p pl-cli -- check examples/pipeline.pl
-cargo run -p pl-cli -- run examples/hello.pl
-cargo run -p pl-cli -- run examples/pipeline.pl
-cargo run -p pl-cli -- build examples/native_hello.pl -o /tmp/pl-hello
+cargo run -p pl-cli -- lex examples/hello.kn
+cargo run -p pl-cli -- parse examples/hello.kn
+cargo run -p pl-cli -- check examples/pipeline.kn
+cargo run -p pl-cli -- run examples/hello.kn
+cargo run -p pl-cli -- run examples/pipeline.kn
+cargo run -p pl-cli -- build examples/native_hello.kn -o /tmp/pl-hello
 /tmp/pl-hello
 ```
 
 ```sh
-pl check examples/generics.pl
+skn check examples/generics.kn
 # identity: [T](T) -> T
 # pair: [A, B](A, B) -> (A, B)
 # max_of: [T: Ord](T, T) -> T
 # double: [T: Add](T) -> T
 
-pl check examples/open_records.pl
+skn check examples/open_records.kn
 # name_of: [R](%{name: Str, ..R}) -> Str
 
-pl check examples/traits.pl
+skn check examples/traits.kn
 # render: [T: Pretty](T) -> Str
 
-pl check examples/borrow.pl
+skn check examples/borrow.kn
 # add_one: (&Int) -> Int
 
-pl check examples/linear.pl
+skn check examples/linear.kn
 # consume: (Token) -> u64
 
-pl check examples/borrow_mut.pl
+skn check examples/borrow_mut.kn
 # main: () -> ()
 
-pl check examples/linear_record.pl
+skn check examples/linear_record.kn
 # consume: (Linear<%{id: u64}>) -> u64
 
-pl check examples/return_ref.pl
+skn check examples/return_ref.kn
 # identity_ref: (&Int) -> &Int
 
-pl check examples/file_api.pl
+skn check examples/file_api.kn
 # main: () -> ()
 
-pl check examples/file_write.pl
+skn check examples/file_write.kn
 # main: () -> ()
 
-pl check examples/borrow_split.pl
+skn check examples/borrow_split.kn
 # main: () -> ()
 
-pl check examples/file_stream.pl
+skn check examples/file_stream.kn
 # main: () -> ()
 
-pl check examples/borrow_nested.pl
+skn check examples/borrow_nested.kn
 # main: () -> ()
 
-pl check examples/borrow_dynamic.pl
+skn check examples/borrow_dynamic.kn
 # main: () -> ()
 
-pl check examples/linear_loop.pl
+skn check examples/linear_loop.kn
 # consume: (Linear<%{id: u64}>) -> u64
 # main: () -> ()
 
-pl check examples/file_write_modes.pl
+skn check examples/file_write_modes.kn
 # main: () -> ()
 
-pl check examples/stack_effects.pl --effects
+skn check examples/stack_effects.kn --effects
 # sub: (Int, Int) -> Int
 #   effect: (..a Int Int -- ..a Int)
 # main: () -> ()
 #   effect: (..a -- ..a ())
 
-pl check examples/generic_impl.pl
+skn check examples/generic_impl.kn
 # main: () -> ()
 
-pl check examples/numeric_overload.pl
+skn check examples/numeric_overload.kn
 # magnitude: [T: Num](T) -> T
 # total: [T: Sum]([T]) -> T
 # main: () -> ()
 
-pl run examples/logic_ancestor.pl
+skn run examples/logic_ancestor.kn
 # Bob
 # Carol
 
-pl run examples/logic_grammar.pl
+skn run examples/logic_grammar.kn
 # 2
 # 4
 
-pl run examples/async_tasks.pl --threads 4
+skn run examples/async_tasks.kn --threads 4
 # 107
 # 42
 
-pl run examples/async_parallel.pl --threads 3
+skn run examples/async_parallel.kn --threads 3
 
-pl run examples/async_channel.pl --threads 2
+skn run examples/async_channel.kn --threads 2
 # 42
 
-pl run examples/shared_state.pl --threads 2
+skn run examples/shared_state.kn --threads 2
 # 2
 # hello
 # shared
 
-pl run examples/modules.pl
+skn run examples/modules.kn
 # 12
 # 9
 # square
 
-pl run examples/network/echo_server.pl
+skn run examples/network/echo_server.kn
 # клиент: nc 127.0.0.1 45678
 
-pl run examples/calculator.pl "2 + 3 * (4 - 1)"
+skn run examples/calculator.kn "2 + 3 * (4 - 1)"
 # 2 + 3 * (4 - 1)
 # 11
 
-pl run examples/elf_patch.pl
+skn run examples/elf_patch.kn
 # patched .comment at 0x... -> /tmp/pl_elf_patch_demo.elf
 
-pl --version
-# pl 0.1.0
+skn --version
+# skn 0.1.0
 
-pl build examples/native_hello.pl -o /tmp/pl-native-hello
+skn build examples/native_hello.kn -o /tmp/pl-native-hello
 # build ok: /tmp/pl-native-hello
 readelf --debug-dump=decodedline /tmp/pl-native-hello
 addr2line -e /tmp/pl-native-hello 0x4014f6
-pl build examples/native_arith.pl --release -o /tmp/pl-native-arith
+skn build examples/native_arith.kn --release -o /tmp/pl-native-arith
 # build ok: /tmp/pl-native-arith
 
-pl build examples/native_hello.pl --target aarch64 -o /tmp/pl-native-arm
+skn build examples/native_hello.kn --target aarch64 -o /tmp/pl-native-arm
 qemu-aarch64-static /tmp/pl-native-arm
 # hello, native pl
 
 /tmp/pl-native-hello
 # hello, native pl
 
-pl build examples/native_arith.pl -o /tmp/pl-native-arith
+skn build examples/native_arith.kn -o /tmp/pl-native-arith
 /tmp/pl-native-arith
 # 120
 # 15
 ```
 
-`pl check` проверяет типы и печатает сигнатуры функций.
-`pl run` выполняет программу в интерпретаторе; аргументы после пути
+`skn check` проверяет типы и печатает сигнатуры функций.
+`skn run` выполняет программу в интерпретаторе; аргументы после пути
 попадают в `main(args: [Str])`.
-`pl build` проходит парсер, type checker, lowering в core IR, Cranelift
+`skn build` проходит парсер, type checker, lowering в core IR, Cranelift
 и собственный ELF-линкер; результат — статический исполняемый файл.
 
 ## Ограничения M3
@@ -308,7 +311,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   stack добавлен в M9.
 - Целевые платформы — Linux x86-64 и ARM64; envp/auxv, TLS и
   фатальные сигналы добавлены в M10f.9.
-- `pl run` по-прежнему использует интерпретатор, `pl build` — нативный путь.
+- `skn run` по-прежнему использует интерпретатор, `skn build` — нативный путь.
 
 ## Ограничения M5
 
@@ -346,17 +349,17 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   `Bytes`; это копия, а не in-place мутация.
 - ELF-парсер поддерживает только ELF64 little-endian и таблицу секций;
   program headers, релокации и запись in-place не реализованы.
-  `elf_patch.pl` пишет копию в `/tmp` и не запускает пропатченный файл.
+  `elf_patch.kn` пишет копию в `/tmp` и не запускает пропатченный файл.
 - `read_file`/`write_file` работают с UTF-8 `Str`; произвольные байты —
   через `read_file_bytes`/`write_file_bytes`.
 - Калькулятор поддерживает целочисленные `+`, `-`, `*`, `/`, унарный
   минус и скобки в одной строке; Float не поддерживается. Деление на
   ноль — `panic`.
-- `pl run` выполняет интерпретатор в потоке с увеличенным стеком
+- `skn run` выполняет интерпретатор в потоке с увеличенным стеком
   (128 MiB); глубокая рекурсия ограничена `MAX_CALL_DEPTH = 512` и
   даёт диагностику «переполнение стека вызовов».
 - Native-бэкенд lowering'ит ELF-секции, endian, fs/Bytes и text/fmt;
-  async — fork-based. `pl build` без `--target` выбирает архитектуру
+  async — fork-based. `skn build` без `--target` выбирает архитектуру
   хоста; ARM64-бинарь можно собрать на x86-64 и запустить на Termux.
 
 ## Ограничения M8
@@ -365,7 +368,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   DWARF/line tables добавлены в M10c.
 - Backtrace интерпретатора указывает на объявление функции, а не на
   точную инструкцию.
-- Диагностика собирает несколько независимых ошибок за `pl check`
+- Диагностика собирает несколько независимых ошибок за `skn check`
   (по объявлениям/функциям), печатает span/suggestion и стабильные
   коды `PL0001/PL0002/PL0100/PL0101/PL0103/PL0105/PL0106/PL0107/PL0200/PL0300/PL0301`;
   внутри функции собирает ошибки на statement-уровне.
@@ -381,7 +384,7 @@ pl build examples/native_arith.pl -o /tmp/pl-native-arith
   их при `panic`; это не DWARF и не восстановление стека по frame pointers.
 - Глубина native-стека ограничена 4096 кадрами; при переполнении новые
   кадры молча не добавляются.
-- Имена кадров передаёт `pl build`; при прямом вызове codegen без
+- Имена кадров передаёт `skn build`; при прямом вызове codegen без
   `trace_names` печатаются только имена функций.
 - DWARF line tables добавлены в M10c; native ELF/logic и параллельный
   async закрыты в M10f.
@@ -441,61 +444,61 @@ docs/
   limitations-audit.md  # найденные ограничения и фиксы
   m10-log.md   # журнал M10: что/зачем/что дало/время
 examples/
-  hello.pl
-  base64.pl
-  hexdump.pl     # file/stdin, offset, hex, ASCII
-  pipeline.pl
-  factorial.pl
-  match.pl
-  loops.pl
-  adt.pl
-  result.pl
-  option.pl
-  numeric.pl
-  generics.pl
-  open_records.pl
-  traits.pl
-  borrow.pl
-  borrow_mut.pl
-  linear.pl
-  linear_record.pl
-  return_ref.pl
-  file_api.pl
-  file_write.pl
-  file_stream.pl
-  file_write_modes.pl
-  borrow_split.pl
-  borrow_nested.pl
-  borrow_dynamic.pl
-  linear_loop.pl
-  nll.pl
-  native_hello.pl
-  native_arith.pl
-  native_adt.pl
-  native_strings.pl
-  stack_effects.pl
-  generic_impl.pl
-  numeric_overload.pl
-  logic_ancestor.pl
-  logic_features.pl
-  logic_grammar.pl
-  async_tasks.pl
-  async_parallel.pl
-  async_channel.pl
-  shared_state.pl
-  modules.pl
-  calculator.pl
-  elf_patch.pl
-  network/echo_server.pl
+  hello.kn
+  base64.kn
+  hexdump.kn     # file/stdin, offset, hex, ASCII
+  pipeline.kn
+  factorial.kn
+  match.kn
+  loops.kn
+  adt.kn
+  result.kn
+  option.kn
+  numeric.kn
+  generics.kn
+  open_records.kn
+  traits.kn
+  borrow.kn
+  borrow_mut.kn
+  linear.kn
+  linear_record.kn
+  return_ref.kn
+  file_api.kn
+  file_write.kn
+  file_stream.kn
+  file_write_modes.kn
+  borrow_split.kn
+  borrow_nested.kn
+  borrow_dynamic.kn
+  linear_loop.kn
+  nll.kn
+  native_hello.kn
+  native_arith.kn
+  native_adt.kn
+  native_strings.kn
+  stack_effects.kn
+  generic_impl.kn
+  numeric_overload.kn
+  logic_ancestor.kn
+  logic_features.kn
+  logic_grammar.kn
+  async_tasks.kn
+  async_parallel.kn
+  async_channel.kn
+  shared_state.kn
+  modules.kn
+  calculator.kn
+  elf_patch.kn
+  network/echo_server.kn
 crates/pl-parser/tests/
   examples.rs  # все примеры обязаны парситься
 ```
 
 ## Ближайшие шаги
 
-- [x] M1: tree-walking интерпретатор, `hello.pl`, пайплайны, `match`.
+- [x] M1: tree-walking интерпретатор, `hello.kn`, пайплайны, `match`.
 - [x] M1.5: `for`/`while`, ADT-конструкторы, `Result`/`Option` + `?`.
-- [x] M2a: числовые суффиксы, HM-вывод, ADT/записи/алиасы, `pl check`.
+- [x] M2a: числовые суффиксы, HM-вывод, ADT/записи/алиасы, `skn check`.
 - [x] M2b: generic-функции и встроенные trait-границы.
 - [x] M2c: row-полиморфные открытые записи и проверка исчерпывающности.
 - [x] M2d: пользовательские `trait`/`impl` с динамической диспетчеризацией.
@@ -518,7 +521,7 @@ crates/pl-parser/tests/
 - [x] M4b.2d: мономорфные ADT, конструкторы, `match`, guards.
 - [x] M4b.2e: аргументы `main`, `panic`, нативные ADT/string примеры.
 - [x] M4c.1: section headers, `exit(code)`, native exit-код.
-- [x] M4c.2a: `pl build --release`, Cranelift opt_level=speed.
+- [x] M4c.2a: `skn build --release`, Cranelift opt_level=speed.
 - [x] M4c.2b: ARM64 ELF, AArch64 runtime-заглушки, qemu-тест.
 - [x] M4: acceptance достигнут на x86-64 и ARM64.
 - [x] M4-polish/DWARF: line info для native (M10c).
@@ -530,7 +533,7 @@ crates/pl-parser/tests/
 - [x] M10b/M10f.8: nonblocking TCP, epoll-wait и отмена blocking TCP.
 - [x] M6-runtime-polish: параллельный native async, blocking pool, native TCP epoll-wait.
 - [x] M7: fs/bytes/ELF/text/fmt stdlib, калькулятор и безопасный ELF-патчер.
-- [x] M8: release-polish — symtab, backtrace, диагностики, `pl --version`.
+- [x] M8: release-polish — symtab, backtrace, диагностики, `skn --version`.
 - [x] M9: native backtrace через shadow stack, source-имена кадров.
 - [x] M10a: модульная видимость функций, типов, типажей и вариантов (`mod`/`use`/`pub`).
 - [x] M10b: отмена задач, nonblocking TCP.

@@ -5,9 +5,9 @@
 формальной спецификацией: при расхождении источником истины остаются
 парсер и golden-тесты.
 
-- Golden AST: `crates/pl-parser/tests/golden/grammar.pl`,
+- Golden AST: `crates/pl-parser/tests/golden/grammar.kn`,
   `crates/pl-parser/tests/golden/grammar.ast`.
-- Golden-тест также разбирает все `examples/*.pl`.
+- Golden-тест также разбирает все `examples/*.kn`.
 
 ## Лексика
 

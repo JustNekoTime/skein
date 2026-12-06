@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn pl_binary() -> &'static str {
-    env!("CARGO_BIN_EXE_pl")
+    env!("CARGO_BIN_EXE_skn")
 }
 
 #[test]
 fn runs_program_with_threads_flag() {
-    let path = std::env::temp_dir().join(format!("pl_cli_threads_{}.pl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pl_cli_threads_{}.kn", std::process::id()));
     fs::write(&path, "fn main() {\n  println(42)\n}\n").expect("write program");
 
     let output = Command::new(pl_binary())
@@ -27,7 +27,7 @@ fn runs_program_with_threads_flag() {
 
 #[test]
 fn runs_calculator_example_with_argument() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/calculator.pl");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/calculator.kn");
     let output = Command::new(pl_binary())
         .args([
             "run",
@@ -58,13 +58,13 @@ fn prints_version() {
         .expect("run pl --version");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.starts_with("pl "), "{stdout}");
+    assert!(stdout.starts_with("skn "), "{stdout}");
     assert!(stdout.contains(env!("CARGO_PKG_VERSION")), "{stdout}");
 }
 
 #[test]
 fn runtime_errors_print_call_stack() {
-    let path = std::env::temp_dir().join(format!("pl_cli_trace_{}.pl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pl_cli_trace_{}.kn", std::process::id()));
     fs::write(
         &path,
         "fn inner() {\n  panic(\"boom\")\n}\nfn main() {\n  inner()\n}\n",
@@ -89,7 +89,7 @@ fn runtime_errors_print_call_stack() {
 
 #[test]
 fn diagnostics_show_span_and_suggestion() {
-    let path = std::env::temp_dir().join(format!("pl_cli_diag_{}.pl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pl_cli_diag_{}.kn", std::process::id()));
     fs::write(&path, "fn main() {\n  let x: Innt = 1\n}\n").expect("write program");
     let output = Command::new(pl_binary())
         .args(["check", path.to_str().expect("path")])
@@ -110,7 +110,7 @@ fn diagnostics_show_span_and_suggestion() {
 
 #[test]
 fn run_check_reports_type_errors() {
-    let path = std::env::temp_dir().join(format!("pl_cli_run_check_{}.pl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pl_cli_run_check_{}.kn", std::process::id()));
     fs::write(&path, "fn main() {\n  let x: Innt = 1\n  println(x)\n}\n").expect("write program");
     let output = Command::new(pl_binary())
         .args([
@@ -131,7 +131,7 @@ fn run_check_reports_type_errors() {
 
 #[test]
 fn interpreter_prints_output_before_exit() {
-    let path = std::env::temp_dir().join(format!("pl_cli_exit_{}.pl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pl_cli_exit_{}.kn", std::process::id()));
     fs::write(&path, "fn main() {\n  println(\"before\")\n  exit(7)\n}\n").expect("write program");
     let output = Command::new(pl_binary())
         .args(["run", path.to_str().expect("path")])
@@ -145,7 +145,7 @@ fn interpreter_prints_output_before_exit() {
 
 #[test]
 fn reports_multiple_type_errors_with_codes() {
-    let path = std::env::temp_dir().join(format!("pl_cli_multi_{}.pl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pl_cli_multi_{}.kn", std::process::id()));
     fs::write(
         &path,
         "fn a() -> Int { \"x\" }\nfn b() -> Bool { 1 }\nfn main() {}\n",
@@ -165,7 +165,7 @@ fn reports_multiple_type_errors_with_codes() {
 
 #[test]
 fn reports_multiple_parse_errors_with_codes() {
-    let path = std::env::temp_dir().join(format!("pl_cli_parse_multi_{}.pl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pl_cli_parse_multi_{}.kn", std::process::id()));
     fs::write(
         &path,
         "fn a() -> Int { 1 + }\nfn b() -> Int { 2 + }\nfn main() {}\n",
@@ -184,7 +184,7 @@ fn reports_multiple_parse_errors_with_codes() {
 
 #[test]
 fn reports_multiple_statement_errors_with_codes() {
-    let path = std::env::temp_dir().join(format!("pl_cli_stmt_multi_{}.pl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("pl_cli_stmt_multi_{}.kn", std::process::id()));
     fs::write(
         &path,
         "fn main() {\n  let a: Int = \"x\"\n  let b: Bool = 1\n  let c: Str = 2\n}\n",
@@ -206,7 +206,7 @@ fn hexdump_reads_stdin() {
     use std::io::Write;
     use std::process::Stdio;
 
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hexdump.pl");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hexdump.kn");
     let mut child = Command::new(pl_binary())
         .args(["run", path.to_str().expect("hexdump path")])
         .stdin(Stdio::piped())

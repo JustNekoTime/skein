@@ -33,6 +33,15 @@
   Char-литералы в `match`, `[Char]`, UTF-8 `pl_println_char` на
   x86-64/ARM64. Зачем: native не поддерживал Char. Дало: Unicode-вывод
   и match/for по Char; `runs_native_char`. Ограничение: нет Char↔Str.
+- **2026-12-06 20:00–20:20 — CLI `skn`, язык Skein, расширение `.kn`.**
+  Язык официально называется **Skein**; CLI-бинарь — `skn`, алиасы
+  `skein` и `pl`, исходники — `*.kn`, конфиги/манифесты — `*.skn`.
+  `pl-cli` теперь собирает `skn`; man-страница `skn.1`; install/package
+  ставят `skn` + symlink'и `skein`/`pl`; release-тарбол называется
+  `skein-<version>-<target>.tar.gz`; GPG-переменная — `SKEIN_GPG_KEY`.
+  Все примеры переименованы `*.pl` → `*.kn`; команды в README/release
+  обновлены на `skn`. Дало: 313 тестов, clippy/fmt чисто, все примеры
+  native x86-64/ARM64.
 - **2026-12-06 19:20–19:28 — Termux/ARM64: host-default target и docs.**
   `pl build` без `--target` теперь выбирает архитектуру хоста
   (`aarch64` на Termux/ARM64, `x86_64` на x86-64). Добавлена
@@ -41,7 +50,7 @@
   ELF, собранный на x86-64, запускается на Termux; `pl build` на
   x86-64 по умолчанию даёт x86-64.
 - **2026-12-06 19:04–19:20 — hexdump без хардкода: file/stdin + `read_stdin_bytes`.**
-  `examples/hexdump.pl` больше не создаёт демо-файл: с аргументом
+  `examples/hexdump.kn` больше не создаёт демо-файл: с аргументом
   дампит файл, без аргументов читает stdin через новый builtin
   `read_stdin_bytes() -> Bytes` (интерпретатор + native x86-64/ARM64
   stub `pl_read_stdin`, рост буфера по мере чтения). `verify.sh`
@@ -49,7 +58,7 @@
   release-бинаре. Дало: 313 тестов, clippy/fmt чисто, все примеры
   native x86-64/ARM64.
 - **2026-12-06 18:36–18:52 — hexdump-пример.**
-  Добавлен `examples/hexdump.pl`: offset `%08x`, 16 байт в hex с
+  Добавлен `examples/hexdump.kn`: offset `%08x`, 16 байт в hex с
   группами по 8, ASCII-колонка, padding; без аргументов создаёт
   демо-файл и печатает его дамп, с аргументом — дампит указанный файл.
   Работает в интерпретаторе и native x86-64/ARM64; добавлен тест
@@ -59,7 +68,7 @@
   профиль (`debug`/`release`), чтобы устаревший бинарь был заметен. Дало: 312 тестов, clippy/fmt чисто, все примеры
   native x86-64/ARM64.
 - **2026-12-06 18:13–18:36 — base64-пример, `clone` и borrow-семантика builtins.**
-  Добавлен `examples/base64.pl` (encoder/decoder с round-trip на interp и
+  Добавлен `examples/base64.kn` (encoder/decoder с round-trip на interp и
   native x86-64/ARM64). По ходу найдены и исправлены native-баги:
   возврат owned-значения через `if`/рекурсию освобождался при выходе
   функции; borrowed-view boxed-локалей ошибочно попадал в temp-free;
@@ -248,7 +257,7 @@
   функций/типов/трейтов из модулей, row-полиморфные открытые записи,
   stack-effect пайплайны, `println`/`print` для tuple/записей/списков.
   Зачем: закрыть последние крупные языковые блоки. Дало: все
-  `examples/*.pl` собираются и работают нативно на x86-64/ARM64.
+  `examples/*.kn` собираются и работают нативно на x86-64/ARM64.
 - **15:32–15:58 — native references/borrowing.** `Type::Ref`,
   `BoxNew`/`LoadRef`/`StoreRef`, упаковка локалей в ref-функциях;
   `&`/`&mut`/`*`, присваивание через ссылки, borrow splitting по полям,
@@ -500,8 +509,8 @@ DWARF/line tables, нативный backtrace, native async и модульна�
 - **fmt:** `fmt_hex`/`fmt_bin`/`fmt_fixed`.
 - Read-only stdlib-параметры стали `&Str`/`&Bytes`; type checker разрешает
   временные ссылки на литералы и результаты вызовов.
-- Демо `examples/calculator.pl` (токенизатор + рекурсивный спуск)
-  и `examples/elf_patch.pl` (патч копии секции, исходник не меняется).
+- Демо `examples/calculator.kn` (токенизатор + рекурсивный спуск)
+  и `examples/elf_patch.kn` (патч копии секции, исходник не меняется).
 - `pl run` выполняет интерпретатор в потоке со стеком 128 MiB, воркеры —
   32 MiB; глубокая рекурсия теперь упирается в `MAX_CALL_DEPTH = 512`,
   а не в segfault. Это важно для рекурсивного калькулятора.
@@ -561,7 +570,7 @@ stackless-корутины с миграцией внутри await, epoll/nonbl
 - Type checker: типы параметров отношений, проверка фактов/клауз,
   `solve` возвращает `List[Solution]` с полями `?var`, `each` обходит.
 - 180 тестов; примеры `logic_ancestor.pl`, `logic_features.pl`,
-  `logic_grammar.pl`.
+  `logic_grammar.kn`.
 
 **Зачем:** закрыть M5 acceptance: `ancestor`, грамматика парсера и
 Datalog-разбор. Нативная кодогенерация логики пока не делается —
@@ -736,7 +745,7 @@ heap-аллокация, runtime-bounds-check и цикл lowering'а.
 - `pl build` собирает статический x86-64 ELF без libc и системного `ld`.
 - Нативно работают Int/Bool/(), функции, рекурсия, `let`/`:=`, `if`,
   `while`, `break`/`continue`, `println(Str)` и `println(Int)`.
-- Добавлены `examples/native_hello.pl`, `examples/native_arith.pl`,
+- Добавлены `examples/native_hello.kn`, `examples/native_arith.kn`,
   CLI-тест сборки/запуска и тесты кодогенерации.
 
 **Зачем:** закрыть первый шаг M4 и получить реальный нативный бинарник,

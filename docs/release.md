@@ -1,6 +1,6 @@
-# PL — release, packaging и установка
+# Skein — release, packaging и установка
 
-Текущая версия: **0.1.0**. Это первый публичный срез PL: статически
+Текущая версия: **0.1.0**. Это первый публичный срез Skein: статически
 типизированный язык с интерпретатором и нативным x86-64/ARM64
 бэкендом, а не production-runtime.
 
@@ -11,8 +11,8 @@
   изменения языка/stdlib; они перечисляются в `changelog.md`.
 - Патч-версии — исправления без намеренных breaking changes.
 - Версия задаётся в `Cargo.toml` (`[workspace.package] version`) и
-  печатается `pl --version` вместе с коротким git-коммитом и профилем:
-  `pl 0.1.0 (38f0d1a, release)`. Это помогает заметить устаревший
+  печатается `skn --version` вместе с коротким git-коммитом и профилем:
+  `skn 0.1.0 (38f0d1a, release)`. Это помогает заметить устаревший
   бинарь.
 - Релизный тег: `vX.Y.Z`.
 
@@ -22,37 +22,37 @@
 
 ```text
 dist/
-  pl-0.1.0-x86_64-unknown-linux-gnu/
-    bin/pl
+  skein-0.1.0-x86_64-unknown-linux-gnu/
+    bin/skn
     LICENSE-APACHE
     LICENSE-MIT
     README.md
     changelog.md
     SHA256SUMS
-    share/doc/pl/*.md
-    share/examples/pl/examples/*.pl
-    share/man/man1/pl.1
-  pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-  pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+    share/doc/skein/*.md
+    share/examples/skein/examples/*.kn
+    share/man/man1/skn.1
+  skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+  skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 Тарбол детерминирован настолько, насколько позволяет toolchain:
 сортировка файлов, `--mtime` из последнего git-коммита, owner/group 0.
 Бинарник strip'ится, если доступен `strip`. Публикуется SHA-256;
-если задан `PL_GPG_KEY`, `package.sh` дополнительно делает
+если задан `SKEIN_GPG_KEY`, `package.sh` дополнительно делает
 detached ASCII-armored подпись `*.tar.gz.asc`.
 
 ## Сборка из исходников
 
 ```sh
 cargo build --release --locked -p pl-cli
-./target/release/pl --version
+./target/release/skn --version
 ```
 
 Требования: Rust 1.85+, Linux x86-64 или ARM64. Для ARM64-сборки нужен
-aarch64-toolchain/Cranelift target; `pl build --target aarch64`
+aarch64-toolchain/Cranelift target; `skn build --target aarch64`
 собирает ARM64 ELF, но сам CLI остаётся host-бинарником. По умолчанию
-`pl build` выбирает архитектуру хоста (x86-64 или ARM64).
+`skn build` выбирает архитектуру хоста (x86-64 или ARM64).
 
 ## Установка
 
@@ -67,19 +67,19 @@ PREFIX=/usr/local sudo ./scripts/install.sh
 По умолчанию ставит в `~/.local`:
 
 ```text
-$PREFIX/bin/pl
-$PREFIX/share/doc/pl/*.md
+$PREFIX/bin/skn
+$PREFIX/share/doc/skein/*.md
 ```
 
 Флаги: `--prefix DIR`, `--skip-build`, `--uninstall`.
-Устанавливается и man-страница `share/man/man1/pl.1`.
+Устанавливается и man-страница `share/man/man1/skn.1`.
 
 ### Termux / ARM64
 
 Кросс-компиляция программы с x86-64 хоста:
 
 ```sh
-pl build examples/base64.pl --target aarch64 -o base64-arm64
+skn build examples/base64.kn --target aarch64 -o base64-arm64
 # скопировать base64-arm64 на телефон и запустить
 ```
 
@@ -88,31 +88,31 @@ pl build examples/base64.pl --target aarch64 -o base64-arm64
 ```sh
 pkg install rust clang
 cargo build --release --locked -p pl-cli
-./target/release/pl build examples/base64.pl -o base64-arm64
+./target/release/skn build examples/base64.kn -o base64-arm64
 ./base64-arm64 "Hello"
 ```
 
-`pl build` без `--target` на ARM64-хосте собирает ARM64 ELF.
+`skn build` без `--target` на ARM64-хосте собирает ARM64 ELF.
 
 Из тарбола:
 
 ```sh
-tar -xzf pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-sudo install -m755 pl-0.1.0-x86_64-unknown-linux-gnu/bin/pl /usr/local/bin/pl
-sudo cp -R pl-0.1.0-x86_64-unknown-linux-gnu/share/doc/pl /usr/local/share/doc/
+tar -xzf skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m755 skein-0.1.0-x86_64-unknown-linux-gnu/bin/skn /usr/local/bin/skn
+sudo cp -R skein-0.1.0-x86_64-unknown-linux-gnu/share/doc/skein /usr/local/share/doc/
 ```
 
 Проверка checksum:
 
 ```sh
-sha256sum -c pl-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c skein-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
 ```
 
 ## Пакетирование
 
 ```sh
 ./scripts/package.sh              # собрать release и упаковать
-./scripts/package.sh --skip-build # упаковать готовый target/release/pl
+./scripts/package.sh --skip-build # упаковать готовый target/release/skn
 make package
 ```
 
@@ -131,11 +131,11 @@ make verify
 - `cargo fmt --all -- --check`;
 - `cargo clippy --all-targets -- -D warnings`;
 - `cargo test`;
-- `pl check`/`pl run` для всех `examples/*.pl`;
+- `skn check`/`skn run` для всех `examples/*.kn`;
 - native build/run всех примеров на x86-64 и, если доступен
   `qemu-aarch64-static`, на ARM64;
 - release-сборка `cargo build --release --locked -p pl-cli` и smoke
-  `target/release/pl run`/`build` на `base64.pl` (x86-64 и ARM64).
+  `target/release/skn run`/`build` на `base64.kn` (x86-64 и ARM64).
 
 Текущий gate: **313 тестов**, clippy чист, все примеры native
 x86-64/ARM64 проходят.
@@ -184,7 +184,7 @@ x86-64/ARM64 проходят.
 2. Обновить `changelog.md`, `docs/m10-log.md`, `docs/release.md`.
 3. `./scripts/verify.sh`.
 4. `./scripts/package.sh`.
-5. Проверить `tar -tzf`, `sha256sum -c`, `pl --version`, установку в
+5. Проверить `tar -tzf`, `sha256sum -c`, `skn --version`, установку в
    временный `PREFIX`.
 6. Commit, tag `vX.Y.Z`.
 7. Опубликовать tar.gz + `.sha256` (и исходники).

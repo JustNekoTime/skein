@@ -1,14 +1,14 @@
-.TH PL 1 "2026-12-06" "PL 0.1.0" "PL manual"
+.TH SKN 1 "2026-12-06" "Skein 0.1.0" "Skein manual"
 .SH NAME
-pl \- native PL language compiler and interpreter
+skn \- Skein language compiler and interpreter
 .SH SYNOPSIS
-.B pl
+.B skn
 .I command
 .RI [ options ]
 .RI [ file ]
 .SH DESCRIPTION
-.B pl
-is the command-line entry point for PL, an experimental statically typed
+.B skn
+is the command-line entry point for Skein (formerly PL), an experimental statically typed
 language with a tree-walking interpreter and a native x86-64/ARM64 backend.
 .SH COMMANDS
 .TP
@@ -28,20 +28,20 @@ Run the program in the interpreter.
 Compile a native ELF binary.
 .TP
 .B --version\fR, \fBversion
-Print the PL version.
+Print the Skein version.
 .SH ENVIRONMENT
 .TP
-.B PL_GPG_KEY
+.B SKEIN_GPG_KEY
 Optional GPG key id used by \fBscripts/package.sh\fR to sign release tarballs.
 .SH FILES
 .TP
-.I $PREFIX/bin/pl
+.I $PREFIX/bin/skn
 Installed binary.
 .TP
 .I $PREFIX/share/doc/pl/
 Installed documentation.
 .TP
-.I $PREFIX/share/man/man1/pl.1
+.I $PREFIX/share/man/man1/skn.1
 This manual page.
 .SH SEE ALSO
 .BR README.md ,

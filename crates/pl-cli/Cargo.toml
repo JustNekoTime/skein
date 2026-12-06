@@ -6,7 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "pl"
+name = "skn"
 path = "src/main.rs"
 
 [dependencies]

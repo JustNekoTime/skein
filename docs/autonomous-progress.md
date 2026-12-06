@@ -5,6 +5,13 @@
 
 ## 2026-12-06
 
+### 20:00–20:20 — CLI `skn`, язык Skein, `.kn`
+- Язык: Skein; CLI: `skn` (алиасы `skein`, `pl`); исходники: `.kn`.
+- `pl-cli` bin → `skn`; man `skn.1`; install/package symlink'и.
+- Примеры переименованы `.pl` → `.kn`; docs/README команды → `skn`.
+- Release tar: `skein-...`; GPG: `SKEIN_GPG_KEY`.
+- Дало: 313 тестов, verify.sh ok, все примеры native x86-64/ARM64.
+
 ### 19:20–19:28 — Termux/ARM64 host-default target
 - `pl build` без `--target` выбирает архитектуру хоста.
 - `docs/release.md`: Termux-инструкция (кросс-компиляция и сборка
@@ -13,7 +20,7 @@
 - Тесты: 313, без изменений.
 
 ### 19:04–19:20 — hexdump без хардкода: file/stdin
-- `examples/hexdump.pl`: аргумент = файл, нет аргумента = stdin.
+- `examples/hexdump.kn`: аргумент = файл, нет аргумента = stdin.
 - Добавлен `read_stdin_bytes() -> Bytes`: интерпретатор и native
   stub `pl_read_stdin` (x86-64/ARM64, рост буфера).
 - `verify.sh`: примеры с `/dev/null`, release/native smoke для
@@ -21,14 +28,14 @@
 - Дало: 313 тестов, clippy/fmt чисто, все примеры native x86-64/ARM64.
 
 ### 18:36–18:52 — hexdump-пример
-- `examples/hexdump.pl`: offset, 16 байт hex, группы по 8, ASCII,
+- `examples/hexdump.kn`: offset, 16 байт hex, группы по 8, ASCII,
   padding; демо-файл без аргументов или указанный файл с аргументом.
 - Работает interp + native x86-64/ARM64; тест
   `runs_native_hexdump_example`.
 - Дало: 312 тестов, clippy/fmt чисто, все примеры native x86-64/ARM64.
 
 ### 18:13–18:36 — base64-пример, `clone` и borrow-builtins
-- `examples/base64.pl`: encoder/decoder + round-trip; interp и native
+- `examples/base64.kn`: encoder/decoder + round-trip; interp и native
   x86-64/ARM64 дают одинаковый вывод.
 - Native-фиксы: owned-return через `if`/рекурсию, borrowed-view
   boxed-локалей, `bytes_to_str` теперь копирует Bytes.
@@ -128,7 +135,7 @@
   non-ground ответы. Добавлен тест `query`/modules/non-ground answers
   в интерпретаторе и native logic.
 - `docs/grammar.md` + golden AST `crates/pl-parser/tests/golden/` и
-  разбор всех `examples/*.pl`.
+  разбор всех `examples/*.kn`.
 - `docs/linker.md`: сегменты, символы, x86-64/AArch64 релокации,
   секции ELF и ограничения.
 - M5-polish/грамматика/линкер отмечены закрытыми; остаётся answer
@@ -257,7 +264,7 @@
 ### 15:58–16:21 — `d8723fd` Native generics, traits, modules, open records, stack effects
 - Мономорфизация generic-функций, trait-резолвинг, сбор из модулей,
   row-полиморфные записи, stack-effect пайплайны, печать tuple/списков.
-- Дало: все `examples/*.pl` собираются и работают нативно.
+- Дало: все `examples/*.kn` собираются и работают нативно.
 
 ### 15:32–15:58 — `9521d3c` Native references and borrowing
 - `Type::Ref`, `BoxNew`/`LoadRef`/`StoreRef`, `&`/`&mut`/`*`,

@@ -9,7 +9,7 @@ fn every_example_parses() {
     let mut checked = 0;
     for entry in entries {
         let path = entry.expect("example entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("pl") {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("kn") {
             continue;
         }
 
@@ -19,5 +19,5 @@ fn every_example_parses() {
         checked += 1;
     }
 
-    assert!(checked > 0, "no .pl examples found");
+    assert!(checked > 0, "no .kn examples found");
 }

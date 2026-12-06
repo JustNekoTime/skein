@@ -6,11 +6,11 @@ use std::process::Command;
 #[test]
 fn builds_and_runs_native_hello_via_cli() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let source = manifest.join("../../examples/native_hello.pl");
+    let source = manifest.join("../../examples/native_hello.kn");
     let output =
         std::env::temp_dir().join(format!("pl_cli_native_hello_{}.elf", std::process::id()));
 
-    let build = Command::new(env!("CARGO_BIN_EXE_pl"))
+    let build = Command::new(env!("CARGO_BIN_EXE_skn"))
         .arg("build")
         .arg(&source)
         .arg("-o")
@@ -34,7 +34,7 @@ fn builds_and_runs_native_hello_via_cli() {
 #[test]
 fn native_panic_backtrace_has_source_names_via_cli() {
     let source =
-        std::env::temp_dir().join(format!("pl_cli_native_panic_{}.pl", std::process::id()));
+        std::env::temp_dir().join(format!("pl_cli_native_panic_{}.kn", std::process::id()));
     let output =
         std::env::temp_dir().join(format!("pl_cli_native_panic_{}.elf", std::process::id()));
     std::fs::write(
@@ -45,7 +45,7 @@ fn native_panic_backtrace_has_source_names_via_cli() {
     )
     .expect("write program");
 
-    let build = Command::new(env!("CARGO_BIN_EXE_pl"))
+    let build = Command::new(env!("CARGO_BIN_EXE_skn"))
         .arg("build")
         .arg(&source)
         .arg("-o")

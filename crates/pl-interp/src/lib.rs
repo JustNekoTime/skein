@@ -5072,7 +5072,7 @@ mod tests {
     #[test]
     fn runs_calculator_example() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/calculator.pl");
+            .join("../../examples/calculator.kn");
         let source = std::fs::read_to_string(path).expect("calculator example");
         let output = std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
@@ -5790,7 +5790,7 @@ fn main() { solve p(?x) | each (sol -> println(sol.x)) }"#,
     #[test]
     fn runs_file_api() {
         let path =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.pl");
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.kn");
         let source = format!(
             "fn main() {{\n\
              \x20 let file = open(\"{}\")\n\

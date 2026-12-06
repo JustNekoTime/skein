@@ -9,12 +9,12 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 
-for file in examples/*.pl; do
+for file in examples/*.kn; do
     cargo run -q -p pl-cli -- check "$file" >/dev/null
     cargo run -q -p pl-cli -- run "$file" --threads 3 < /dev/null >/dev/null
 done
 
-for file in examples/*.pl; do
+for file in examples/*.kn; do
     cargo run -q -p pl-cli -- build "$file" -o /tmp/pl-verify-x86 >/dev/null
     timeout 15 /tmp/pl-verify-x86 < /dev/null >/dev/null
     if command -v qemu-aarch64-static >/dev/null 2>&1; then
@@ -25,19 +25,19 @@ done
 
 # Release binary smoke: the same code path users install/package.
 cargo build --release --locked -p pl-cli
-./target/release/pl --version
-./target/release/pl check examples/base64.pl >/dev/null
-./target/release/pl run examples/base64.pl "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
-./target/release/pl run examples/hexdump.pl < /dev/null >/dev/null
-printf "Hello" | ./target/release/pl run examples/hexdump.pl | grep -q "48 65 6c 6c 6f"
-./target/release/pl build examples/base64.pl -o /tmp/pl-verify-release >/dev/null
+./target/release/skn --version
+./target/release/skn check examples/base64.kn >/dev/null
+./target/release/skn run examples/base64.kn "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
+./target/release/skn run examples/hexdump.kn < /dev/null >/dev/null
+printf "Hello" | ./target/release/skn run examples/hexdump.kn | grep -q "48 65 6c 6c 6f"
+./target/release/skn build examples/base64.kn -o /tmp/pl-verify-release >/dev/null
 timeout 15 /tmp/pl-verify-release "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
-./target/release/pl build examples/hexdump.pl -o /tmp/pl-verify-hexdump >/dev/null
+./target/release/skn build examples/hexdump.kn -o /tmp/pl-verify-hexdump >/dev/null
 printf "Hello" | /tmp/pl-verify-hexdump | grep -q "48 65 6c 6c 6f"
 if command -v qemu-aarch64-static >/dev/null 2>&1; then
-    ./target/release/pl build examples/base64.pl --target aarch64 -o /tmp/pl-verify-release-arm >/dev/null
+    ./target/release/skn build examples/base64.kn --target aarch64 -o /tmp/pl-verify-release-arm >/dev/null
     timeout 20 qemu-aarch64-static /tmp/pl-verify-release-arm "Hello" | grep -q "Hello -> SGVsbG8= -> Hello"
-    ./target/release/pl build examples/hexdump.pl --target aarch64 -o /tmp/pl-verify-hexdump-arm >/dev/null
+    ./target/release/skn build examples/hexdump.kn --target aarch64 -o /tmp/pl-verify-hexdump-arm >/dev/null
     printf "Hello" | timeout 20 qemu-aarch64-static /tmp/pl-verify-hexdump-arm | grep -q "48 65 6c 6c 6f"
 fi
 

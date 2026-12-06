@@ -1,6 +1,6 @@
 # PL — дизайн языка программирования
 
-**Версия:** 0.75 (черновик)
+**Версия:** 0.76 (черновик)
 **Статус:** фундаментальные решения зафиксированы; открытые вопросы — в §12
 **Рабочее имя:** PL (будет заменено)
 
@@ -200,7 +200,7 @@ x | f         → push x; call f
 
 - Комментарии: `# ...` до конца строки; блочные `#- ... -#` (вложенные).
 - Идентификаторы: `[a-z][a-z0-9_]*`; типы: `[A-Z][A-Za-z0-9_]*`.
-- Модули: `foo::bar`, файлы — `src/foo.pl`.
+- Модули: `foo::bar`, файлы — `src/foo.kn`.
 - Пробелы и переводы строк значимы только как разделители.
 - Точка с запятой не нужна; выражения разделяются переводами строк
   или `;` внутри одной строки.
@@ -779,8 +779,8 @@ pl/
   docs/
     design.md
   examples/
-    hello.pl
-    pipeline.pl
+    hello.kn
+    pipeline.kn
   tests/
 ```
 
@@ -857,7 +857,7 @@ CLI (имя будет уточнено):
 ```text
 pl new <dir>
 pl build [--release] [--target x86_64|aarch64]
-pl run [--threads N] [args...]
+skn run [--threads N] [args...]
 pl test [--threads N]
 pl fmt
 pl repl
@@ -888,7 +888,7 @@ pl repl
   `if`, `match`, списки, строки.
 - Golden-тесты.
 - Acceptance: `hello world`, пайплайны, факториал, match на списках.
-- Реализовано: `crates/pl-interp`, 27 тестов, `hello.pl` и `pipeline.pl`
+- Реализовано: `crates/pl-interp`, 27 тестов, `hello.kn` и `pipeline.kn`
   выполняются.
 
 ### M1.5 — Языковые удобства (готово)
@@ -897,7 +897,7 @@ pl repl
 - ADT-конструкторы из `type`-объявлений; nullary-конструкторы
   (`None`, `Red`) и pattern matching.
 - `Result`/`Option` и оператор `?` с ранним возвратом из функции.
-- 36 тестов; примеры `loops.pl`, `adt.pl`, `result.pl`, `option.pl`.
+- 36 тестов; примеры `loops.kn`, `adt.kn`, `result.kn`, `option.kn`.
 
 ### M2a — Типы (готово)
 
@@ -914,7 +914,7 @@ pl repl
 - Rigid type vars и солвер границ: нельзя специализировать `T`, нельзя
   вызвать `compare` для типа без `Ord`.
 - Runtime-методы `eq`, `compare`, `add`, `sub`, `mul`, `div`, `show`.
-- 61 тест; пример `generics.pl`.
+- 61 тест; пример `generics.kn`.
 - Ограничения: пользовательские `trait`/`impl` и row-полиморфные
   стек-эффекты ещё не реализованы.
 
@@ -923,7 +923,7 @@ pl repl
 - Row-полиморфные открытые записи: `fn name_of[R](r: %{name: Str, ..R}) -> Str`.
 - Унификация «открытая запись ↔ закрытая запись» с лишними полями.
 - Проверка исчерпывающности `match`: Bool, ADT, списки; guards не считаются.
-- 69 тестов; пример `open_records.pl`.
+- 69 тестов; пример `open_records.kn`.
 - Ограничения: объединение двух открытых записей с разными полями пока
   ограничено; row-стек-эффекты ещё не реализованы.
 
@@ -933,7 +933,7 @@ pl repl
 - Trait-границы в generic-функциях; солвер проверяет наличие impl.
 - Динамическая диспетчеризация методов по runtime-типу; ADT-варианты
   отображаются на имя ADT.
-- 76 тестов; пример `traits.pl`.
+- 76 тестов; пример `traits.kn`.
 - Ограничения: generic `impl`, default-методы, associated types,
   перегрузка операторов пользовательскими impl'ами — позже.
 
@@ -949,8 +949,8 @@ pl repl
   и bounds; default-методы типажей с проверкой тела.
 - `sum: [T] -> T` (`Sum`), `abs: T -> T` (`Num`),
   `int`/`float` через `ToInt`/`ToFloat`.
-- 174 теста; примеры `stack_effects.pl`, `generic_impl.pl`,
-  `numeric_overload.pl`.
+- 174 теста; примеры `stack_effects.kn`, `generic_impl.kn`,
+  `numeric_overload.kn`.
 - Acceptance выполнен: понятные ошибки стек-эффектов и типизация
   generic-кода. Модульная видимость `mod`/`use` — отдельная полировка.
 
@@ -960,21 +960,21 @@ pl repl
 - `&T`/`&mut T`, `*`, лексические заимствования, конфликты `&`/`&mut`.
 - `linear type` для ADT: ровно одно потребление, ошибка при утечке.
 - Запрет возврата ссылок и перемещения из-под ссылки.
-- 89 тестов; примеры `borrow.pl`, `linear.pl`.
+- 89 тестов; примеры `borrow.kn`, `linear.kn`.
 
 ### M3b — Branch merge + &mut + linear records (готово)
 
 - Мерж move-состояния по `if`/`match`; консервативная проверка циклов.
 - Запись через `&mut`: `*r := value`; runtime-ссылки на общие ячейки.
 - Linear-записи/алиасы через аннотацию `let x: Ticket = ...`.
-- 97 тестов; примеры `borrow_mut.pl`, `linear_record.pl`.
+- 97 тестов; примеры `borrow_mut.kn`, `linear_record.kn`.
 
 ### M3c — Return refs + elided lifetimes (готово)
 
 - Возврат ссылки разрешён только напрямую из ref-параметра.
 - Возврат ссылки на локальное значение запрещён.
 - Лексические заимствования удерживают источник до конца блока.
-- 99 тестов; пример `return_ref.pl`.
+- 99 тестов; пример `return_ref.kn`.
 
 ### M3d — Explicit lifetimes + NLL-lite + File API (готово)
 
@@ -983,14 +983,14 @@ pl repl
 - NLL-lite: временные заимствования заканчиваются после statement,
   сохранённые — живут до конца блока.
 - Linear `File`: `open(path)`, `read(&file)`, `close(file)`.
-- 109 тестов; примеры `return_ref.pl`, `file_api.pl`.
+- 109 тестов; примеры `return_ref.kn`, `file_api.kn`.
 
 ### M3e — NLL для сохранённых ссылок + File write (готово)
 
 - NLL release после последнего использования сохранённой прямой ссылки;
   временные заимствования освобождаются после statement.
 - `create(path)`, `write(&mut File, Str)`, `close(File)` с записью на диск.
-- 114 тестов; примеры `nll.pl`, `file_write.pl`.
+- 114 тестов; примеры `nll.kn`, `file_write.kn`.
 - Ограничения: циклы/лямбды/копии ссылок консервативны; borrow splitting нет.
 
 ### M3f — Field splitting + streaming (готово)
@@ -998,7 +998,7 @@ pl repl
 - Borrow splitting по полям верхнего уровня: независимые `&mut` на `r.x`/`r.y`.
 - NLL-release для сохранённых полевых ссылок.
 - File streaming: `read_line`, `read_bytes`, `seek`; запись append.
-- 119 тестов; примеры `borrow_split.pl`, `file_stream.pl`.
+- 119 тестов; примеры `borrow_split.kn`, `file_stream.kn`.
 - Ограничения: вложенные поля/списки/кортежи не splitting; NLL в циклах/лямбдах консервативен.
 
 ### M3g — NLL loops/copies/lambdas + nested splitting (готово)
@@ -1006,7 +1006,7 @@ pl repl
 - NLL по последнему использованию: циклы, копии ссылок, сохранённые лямбды.
 - Вложенный borrow splitting: `r.a.b`, `r.inner.x`, `xs[0]`, `xs[1]`.
 - Запись в текущую позицию файла.
-- 127 тестов; пример `borrow_nested.pl`.
+- 127 тестов; пример `borrow_nested.kn`.
 - Остаточное: сложный control-flow и утекающие замыкания консервативны;
   динамические индексы не splitting.
 
@@ -1020,7 +1020,7 @@ pl repl
   `while true { ...; break }`; списки linear-значений.
 - File: `write` перезаписывает с текущей позиции, `append` и `truncate`;
   проверки границ UTF-8 при перезаписи.
-- 143 теста; примеры `borrow_dynamic.pl`, `linear_loop.pl`, `file_write_modes.pl`.
+- 143 теста; примеры `borrow_dynamic.kn`, `linear_loop.kn`, `file_write_modes.kn`.
 - Остаточное: замыкания с linear и произвольный control-flow.
 
 ### M4 — Нативный код
@@ -1031,7 +1031,7 @@ pl repl
 (`PC32`/`PLT32`/`ABS32`/`ABS64`), `_start`/`write`/`exit` syscall-заглушки.
 `pl build` даёт статический x86-64 ELF без libc и системного `ld`.
 
-- 153 теста; примеры `native_hello.pl`, `native_arith.pl`.
+- 153 теста; примеры `native_hello.kn`, `native_arith.kn`.
 - Ограничения на момент M4: аллокатор, списки/строки/записи и
   `match`/`for`; все целые — i64, суффиксы ширины игнорируются.
   Позже (M9) добавлены list/or-паттерны, пустые списки с типом,
@@ -1086,15 +1086,15 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
   grammar-парсер работают.
 - Типы: параметры отношений, `solve` возвращает `List[Solution]`
   с полями `?var`; `each` обходит решения.
-- 180 тестов; примеры `logic_ancestor.pl`, `logic_features.pl`,
-  `logic_grammar.pl`.
+- 180 тестов; примеры `logic_ancestor.kn`, `logic_features.kn`,
+  `logic_grammar.kn`.
 - Acceptance: `ancestor`, грамматика парсера и Datalog-разбор выполнены.
 - Полировка: SCC-level SLG suspension/restraint, `query` sugar, modules.
 
 ### M6 — Async + multicore (готово в интерпретаторе)
 
 - **M6a реализовано:** `Task`, `spawn`, `await`, `async fn`, пул
-  воркеров, `sleep(ms)`, `pl run --threads N`, линейный `Task`,
+  воркеров, `sleep(ms)`, `skn run --threads N`, линейный `Task`,
   Send-проверки.
 - **M6b реализовано:** `Chan[T]` (`chan`/`send`/`recv`),
   `Mutex`/`RwLock`/`Shared` (`mutex_get`/`mutex_set`/`mutex_update`,
@@ -1106,8 +1106,8 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
   проверен Rust-тестом с реальным TCP-клиентом.
 - Остаточное: stackless-корутины с миграцией внутри await, epoll/
   nonblocking, отмена задач, blocking pool, native async/Task.
-- 189 тестов; примеры `async_tasks.pl`, `async_parallel.pl`,
-  `async_channel.pl`, `shared_state.pl`, `network/echo_server.pl`.
+- 189 тестов; примеры `async_tasks.kn`, `async_parallel.kn`,
+  `async_channel.kn`, `shared_state.kn`, `network/echo_server.kn`.
 
 ### M7 — Stdlib и демо (готово в интерпретаторе)
 
@@ -1121,8 +1121,8 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **text:** `chars`/`trim`/`split`/`split_whitespace`/`starts_with`/
   `ends_with`/`replace`/`slice`/`parse_int`/`parse_float`.
 - **fmt:** `fmt_hex`/`fmt_bin`/`fmt_fixed`.
-- Демо: `examples/calculator.pl` (рекурсивный спуск по `[Char]`) и
-  `examples/elf_patch.pl` (bounds-checked патч копии секции).
+- Демо: `examples/calculator.kn` (рекурсивный спуск по `[Char]`) и
+  `examples/elf_patch.kn` (bounds-checked патч копии секции).
 - Type checker: аффинный `Bytes`, read-only параметры `&Str`/`&Bytes`,
   временные ссылки на литералы и результаты вызовов.
 - 197 тестов; документированные ограничения — только интерпретатор,
@@ -1140,7 +1140,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
   корректный gutter и табы; подсказки ближайших имён и типов
   (`pritnln` -> `println`, `Innt` -> `Int`); стабильные коды
   `PL0001/PL0002/PL0100/PL0101/PL0103/PL0200/PL0300/PL0301`.
-  `pl check`/`pl build`/`pl run --check` собирают несколько
+  `pl check`/`pl build`/`skn run --check` собирают несколько
   независимых ошибок: parser восстанавливается на следующем
   объявлении, type checker — на следующей функции.
 - **CLI:** `pl --version` / `pl version`, `docs/release.md`.
@@ -1157,9 +1157,9 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - **Инструментация:** codegen вставляет enter в пролог каждой PL-функции
   и leave перед `return`; panic-заглушка печатает имена из shadow stack.
 - **Source-имена:** `pl build` передаёт в codegen `trace_names` вида
-  `inner (file.pl:1:1)`, поэтому native panic показывает файл/строку.
+  `inner (file.kn:1:1)`, поэтому native panic показывает файл/строку.
 - `nm`/`readelf -s` по-прежнему видят символы функций.
-- 206 тестов на момент M9; после аудита — 217, после M10a–f.53 — 313.
+- 206 тестов на момент M9; после аудита — 217, после M10a–f.54 — 313.
 - Остаточное на момент M9: DWARF line tables, native async/stdlib/логика,
   модульная видимость, epoll/nonblocking и отмена задач.
 
@@ -1168,7 +1168,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 **M10a (готово): модульная видимость функций, типов, типажей и вариантов.**
 - `mod`/`use`/`pub` для функций, типов, типажей и вариантов: private доступны внутри модуля,
   `pub` — по qualified-пути, `use name`/`use *` дают alias/импорт.
-- `pl run` по умолчанию делает type check, `--no-check` отключает.
+- `skn run` по умолчанию делает type check, `--no-check` отключает.
 
 **M10b (готово): отмена и nonblocking TCP.**
 - `cancel(task)` ставит cooperative-флаг и join'ит задачу; проверки
@@ -1192,7 +1192,7 @@ section headers и entry point. DWARF, envp/auxv, TLS и сигналы
 - envp/auxv/TLS/сигналы сделаны (f.9);
 - suspension негрунтовых подцелей (delta-fixpoint уже есть, f.14);
 - blocking pool.
-- 313 тестов после M10a–f.53 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd, SLG answer restraint/suspension, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, multi-error statements, non-capturing native lambdas, release man/GPG, clone/borrow builtins, base64/hexdump examples, stdin bytes, Termux host-default target).
+- 313 тестов после M10a–f.54 (modules, Char/Float/Bytes/fs/env, logic/parallel async/Unicode text/ELF, pipelines/Option/Result/tuples/file handles, nested/recursive generic ADTs/functions, traits, modules, open records, stack effects, TCP/Chan/Shared/Mutex, print, shared heap, references/borrowing, aggregate show/str, arena chunk recycling, native Drop/free-list, shallow-free list containers, shared-arena copy-out/free, conservative handle Drop, native TCP epoll cancellation, handle refcount for function arguments/returns, full aggregate/container/spawn ownership, boxed-local Drop, list/text temporary ownership, owned temporary refs, non-ground logic answers, grammar/linker docs, owned aggregate/return refs, borrowed pipelines, answer subsumption/compaction, allocator magazine/coalescing, shared epoll reactor/eventfd, SLG answer restraint/suspension, multi-error diagnostics/error codes, @send/@sync, function pointers, namespace aliases, top-down positive SLG, multi-error statements, non-capturing native lambdas, release man/GPG, clone/borrow builtins, base64/hexdump examples, stdin bytes, Termux host-default target, Skein/skn naming and .kn sources).
 
 ---
 
@@ -1347,7 +1347,7 @@ fn main() {
 
 ## 13. Что дальше
 
-- [x] **M1:** tree-walking интерпретатор, `hello.pl` и `pipeline.pl`.
+- [x] **M1:** tree-walking интерпретатор, `hello.kn` и `pipeline.kn`.
 - [x] **M1.5:** `for`/`while`, ADT-конструкторы, `Result`/`Option` + `?`.
 - [x] **M2a:** numeric suffixes, HM-вывод, ADT/записи/алиасы, `pl check`.
 - [x] **M2b:** generic-функции, встроенные trait-границы, солвер границ.
@@ -1445,8 +1445,9 @@ fn main() {
 - [x] **M10f.51:** hexdump example with offsets, hex groups, ASCII column and padding.
 - [x] **M10f.52:** `read_stdin_bytes` builtin and file/stdin hexdump without hardcoded demo data.
 - [x] **M10f.53:** host-architecture default for `pl build` and Termux/ARM64 docs.
+- [x] **M10f.54:** Skein naming, `skn` CLI, `.kn` source extension and renamed examples.
 - [x] **M10f завершён**; структурированный fork-spawn использует глобальную shared mmap-арену; остаточные ограничения — освобождение чанков и Unicode-регистр text.
-- [x] **Грамматика:** `docs/grammar.md`, golden AST и разбор всех `examples/*.pl`.
+- [x] **Грамматика:** `docs/grammar.md`, golden AST и разбор всех `examples/*.kn`.
 - [x] **Multicore-дизайн:** `@send`/`@sync`, `Mutex`/`Chan`, `clone`/futex,
   work-stealing и реактор — спецификация и реализация M6.
 - [x] **Линкер:** `docs/linker.md` — object-файлы Cranelift, таблицы символов, релокации и layout сегментов.

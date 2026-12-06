@@ -14,7 +14,7 @@ fn normalize_spans(mut text: String) -> String {
 fn golden_grammar_ast() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source =
-        std::fs::read_to_string(root.join("tests/golden/grammar.pl")).expect("read golden grammar");
+        std::fs::read_to_string(root.join("tests/golden/grammar.kn")).expect("read golden grammar");
     let program = pl_parser::parse_source(&source).expect("parse golden grammar");
     let actual = normalize_spans(format!("{program:#?}"));
     let golden = root.join("tests/golden/grammar.ast");
@@ -32,7 +32,7 @@ fn all_examples_parse() {
     let mut checked = 0;
     for entry in std::fs::read_dir(&examples).expect("read examples") {
         let path = entry.expect("example entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("pl") {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("kn") {
             continue;
         }
         let source = std::fs::read_to_string(&path).expect("read example");

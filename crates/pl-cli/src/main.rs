@@ -36,7 +36,7 @@ fn main() -> ExitCode {
                 "release"
             };
             println!(
-                "pl {} ({}, {})",
+                "skn {} ({}, {})",
                 env!("CARGO_PKG_VERSION"),
                 option_env!("PL_GIT_COMMIT").unwrap_or("unknown"),
                 profile
@@ -362,15 +362,18 @@ fn usage(message: &str) -> ExitCode {
 }
 
 fn print_usage() {
-    eprintln!("PL {} — язык и компилятор", env!("CARGO_PKG_VERSION"));
+    eprintln!(
+        "Skein {} — язык и компилятор (skn)",
+        env!("CARGO_PKG_VERSION")
+    );
     eprintln!();
     eprintln!("usage:");
-    eprintln!("  pl lex <file.pl>                 показать токены");
-    eprintln!("  pl parse <file.pl>               показать AST");
-    eprintln!("  pl check <file.pl> [--effects]   проверить типы и стек-эффекты");
-    eprintln!("  pl run <file.pl> [--check] [--threads N] [args...]  выполнить в интерпретаторе");
-    eprintln!("  pl build <file.pl> [-o path] [--release] [--target x86_64|aarch64]");
-    eprintln!("  pl --version                     показать версию");
+    eprintln!("  skn lex <file.kn>                 показать токены");
+    eprintln!("  skn parse <file.kn>               показать AST");
+    eprintln!("  skn check <file.kn> [--effects]   проверить типы и стек-эффекты");
+    eprintln!("  skn run <file.kn> [--check] [--threads N] [args...]  выполнить в интерпретаторе");
+    eprintln!("  skn build <file.kn> [-o path] [--release] [--target x86_64|aarch64]");
+    eprintln!("  skn --version                     показать версию");
 }
 
 struct LineInfo<'a> {

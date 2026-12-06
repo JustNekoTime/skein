@@ -133,7 +133,7 @@ ARM64. Float и format specs пока отвергаются.
 
 ## 23:35–23:56 — Проверка
 
-- 275 тестов, `clippy -D warnings` чист; пример `examples/modules.pl`
+- 275 тестов, `clippy -D warnings` чист; пример `examples/modules.kn`
   проверяет видимость функций/типов/вариантов/типажей.
 - Все примеры `pl check`/`pl run`.
 - Native x86-64/ARM64 smoke, DWARF проверен вручную через
@@ -288,7 +288,7 @@ borrowed-source pipelines, M5-polish/грамматика/линкер.
 (`__c{call}_...`) при lookup. Добавлены тесты `query`/modules/
 non-ground answers в интерпретаторе и native logic. Созданы
 `docs/grammar.md` с golden AST (`crates/pl-parser/tests/golden/`) и
-разбором всех `examples/*.pl`, а также `docs/linker.md` с раскладкой
+разбором всех `examples/*.kn`, а также `docs/linker.md` с раскладкой
 сегментов, таблицей символов и поддерживаемыми x86-64/AArch64
 релокациями.
 
@@ -410,7 +410,7 @@ SCC-fallback. Type checker собирает несколько ошибок вн
 
 ## 2026-12-06 18:13–18:36 — Base64-пример, `clone` и borrow-семантика
 
-**Что:** добавлен `examples/base64.pl` с encoder/decoder и round-trip.
+**Что:** добавлен `examples/base64.kn` с encoder/decoder и round-trip.
 По ходу исправлены native-баги: возврат owned-значения через
 `if`/рекурсию больше не освобождается при выходе функции; borrowed-view
 boxed-локалей не попадает в temp-free; `pl_bytes_to_str` копирует
@@ -426,7 +426,7 @@ x86-64/ARM64, base64 работает одинаково в interp и native.
 
 ## 2026-12-06 18:36–18:52 — Hexdump-пример
 
-**Что:** добавлен `examples/hexdump.pl`: offset `%08x`, 16 байт в hex
+**Что:** добавлен `examples/hexdump.kn`: offset `%08x`, 16 байт в hex
 с группами по 8, ASCII-колонка и padding. Без аргументов создаёт
 демо-файл `/tmp/pl_hexdump_demo.bin` и печатает его дамп; с аргументом
 дампит указанный файл. Добавлен native-тест `runs_native_hexdump_example`.
@@ -439,7 +439,7 @@ x86-64/ARM64; hexdump одинаков в interp и native.
 
 ## 2026-12-06 19:04–19:20 — Hexdump без хардкода: file/stdin
 
-**Что:** `examples/hexdump.pl` больше не создаёт демо-файл. С
+**Что:** `examples/hexdump.kn` больше не создаёт демо-файл. С
 аргументом он дампит файл, без аргументов читает stdin. Добавлен
 builtin `read_stdin_bytes() -> Bytes`: интерпретатор читает stdin до
 EOF, native stub `pl_read_stdin` делает то же на fd 0 с ростом буфера
@@ -449,7 +449,7 @@ smoke-тестирует stdin/file на release-бинаре.
 **Зачем:** убрать хардкод и получить нормальный Unix-фильтр.
 
 **Что дало:** 313 тестов, clippy/fmt чисто, все примеры native
-x86-64/ARM64; `printf "Hello" | pl run examples/hexdump.pl` работает.
+x86-64/ARM64; `printf "Hello" | pl run examples/hexdump.kn` работает.
 
 ## 2026-12-06 19:20–19:28 — Termux/ARM64 host-default target
 
@@ -463,3 +463,16 @@ x86-64 ELF.
 
 **Что дало:** ARM64 ELF, собранный на x86-64, запускается на Termux;
 313 тестов, clippy/fmt чисто.
+
+## 2026-12-06 20:00–20:20 — CLI `skn`, язык Skein, `.kn`
+
+**Что:** язык официально называется Skein; CLI-бинарь — `skn` с
+алиасами `skein` и `pl`; исходники — `*.kn`, конфиги — `*.skn`.
+`pl-cli` собирает `skn`, man-страница `skn.1`, install/package создают
+symlink'и, release-тарбол называется `skein-<version>-<target>`,
+GPG-переменная — `SKEIN_GPG_KEY`. Все примеры переименованы `.pl` →
+`.kn`, команды в README/release обновлены на `skn`.
+
+**Зачем:** зафиксировать имя языка и короткую удобную CLI-команду.
+
+**Что дало:** 313 тестов, verify.sh ok, все примеры native x86-64/ARM64.

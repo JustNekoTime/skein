@@ -3,14 +3,14 @@
 **Дата:** 2026-12-04, 22:43–23:00 (локальное время).
 **Метод:** README/design/release/changelog, `rg` по `TODO`/`пока не`/`не поддерж`,
 ручные проверки интерпретатора и native на x86-64/ARM64, полный `cargo test`,
-`cargo clippy -D warnings`, все примеры `pl check`/`pl run`.
+`cargo clippy -D warnings`, все примеры `pl check`/`skn run`.
 
 ## Исправлено
 
 | Время | Находка | Фикс и объяснение |
 |---|---|---|
 | 22:44 | Интерпретатор терял накопленный stdout при `exit`/`panic`. | `RuntimeError` получил `output`; `run`/`run_with_threads` сохраняют вывод до ошибки, CLI печатает его перед диагностикой. |
-| 22:46 | `query` лексился, но парсер принимал только `solve`. | `TokenKind::Query` разобран как алиас `Expr::Solve`; добавлен parser-тест и использование в `logic_features.pl`. |
+| 22:46 | `query` лексился, но парсер принимал только `solve`. | `TokenKind::Query` разобран как алиас `Expr::Solve`; добавлен parser-тест и использование в `logic_features.kn`. |
 | 22:47 | Native shadow stack был на 512 кадров и молча обрезал стек. | Увеличен до 4096 кадров; runtime-глобалы и heap-start пересчитаны, x86-64/ARM64 проверены. |
 | 22:48 | Калькулятор не поддерживал унарный минус. | В `Expr` добавлен `Neg`, `parse_factor` разбирает `-factor`, `eval` считает `0 - value`. |
 | 22:50 | Native `div`/`mod` по нулю давали SIGFPE вместо PL-паники. | Codegen вставляет проверку нуля, вызывает `pl_panic("division by zero")` и trap; проверено на x86-64/ARM64. |
@@ -19,12 +19,12 @@
 | 22:55 | Native не принимал пустые списки даже с аннотацией/типом параметра. | `lower_expr_expected` использует ожидаемый `Type::List`; работают `let xs: [Int] = []` и `f([])`. |
 | 22:56 | Native add/sub/mul переполнялись молча; сдвиги не парсились и не проверялись. | Добавлены `sadd/ssub/smul_overflow`, проверка `div/mod` и диапазона сдвига; в парсер добавлены `<<`/`>>`. |
 | 22:58 | Native interpolation молча печатала `{x}` как литерал. | Lowering теперь явно диагностирует `{`/`}` в native-строках вместо неверного вывода. |
-| 22:58 | `pl run` не мог прогнать type checker. | Добавлен `pl run --check`; ошибки печатаются с span/suggestion до запуска. |
+| 22:58 | `skn run` не мог прогнать type checker. | Добавлен `skn run --check`; ошибки печатаются с span/suggestion до запуска. |
 | 23:03 | Native list-паттерн с несколькими элементами делал `ListIndex` до проверки длины и мог аварийно выйти на коротком списке. | Добавлен `Inst::ListIndexSafe` + stub `pl_list_get_safe`, list-паттерны используют safe-индекс; `[a,b]` на `[1]` уходит в fallback. |
 | 23:05 | `fn empty() -> [Int] { [] }` не lowering'ился, хотя тип известен из сигнатуры. | `lower_block_expected` использует return-тип для tail-выражения; пустой список в возврате работает на x86-64/ARM64. |
 | 23:06 | Type checker не проверял имена в `"{x}"`: ошибка всплывала только в runtime. | `check_interpolation` проверяет имя/Show/suggestion; `pritnln` даёт подсказку `println`. |
 | 23:08 | После проверки tail-типа сломался `fn f() -> Int { panic(...) }`: Unit от diverging-вызова считался ошибкой. | `expr_diverges`/`block_diverges` разрешают `panic`/`exit` в non-Unit return; CLI native panic-backtrace снова собирается. |
-| 23:09 | `pl run --threads 2 --check` не распознавал `--check` после `--threads`. | Флаги разбираются циклом в любом порядке до аргументов программы. |
+| 23:09 | `skn run --threads 2 --check` не распознавал `--check` после `--threads`. | Флаги разбираются циклом в любом порядке до аргументов программы. |
 | 22:59 | После добавления `RuntimeError.output` clippy ругался на большой Err. | `early_return` упакован в `Box<Value>`; размер ошибки уменьшен, clippy снова чист. |
 
 ## Проверено и оставлено как осознанное ограничение
@@ -82,9 +82,9 @@
 
 ## M10 — прогресс
 
-M10a–f.53 закрыты (см. [m10-log.md](m10-log.md)):
+M10a–f.54 закрыты (см. [m10-log.md](m10-log.md)):
 
-- видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `pl run` с type check;
+- видимость функций/типов/типажей/вариантов `mod`/`use`/`pub`, `skn run` с type check;
 - cooperative `cancel`, nonblocking TCP;
 - DWARF v4 line info;
 - native Char/Float/Bytes/fs, nested ADT/records, интерполяция и Int-format specs;

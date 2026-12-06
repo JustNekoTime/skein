@@ -7,7 +7,7 @@ cd "$ROOT"
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 TARGET=$(rustc -vV | sed -n 's/^host: //p')
-NAME="pl-${VERSION}-${TARGET}"
+NAME="skein-${VERSION}-${TARGET}"
 DIST="$ROOT/dist"
 STAGE="$DIST/$NAME"
 SKIP_BUILD=0
@@ -22,21 +22,25 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     cargo build --release --locked -p pl-cli
 fi
 
-BIN="$ROOT/target/release/pl"
+BIN="$ROOT/target/release/skn"
 [ -x "$BIN" ] || { echo "missing $BIN (run without --skip-build)" >&2; exit 1; }
 
 rm -rf "$STAGE"
-mkdir -p "$STAGE/bin" "$STAGE/share/doc/pl" "$STAGE/share/examples/pl" "$STAGE/share/man/man1"
+mkdir -p "$STAGE/bin" "$STAGE/share/doc/skein" "$STAGE/share/examples/skein" "$STAGE/share/man/man1"
 
-install -m 755 "$BIN" "$STAGE/bin/pl"
+install -m 755 "$BIN" "$STAGE/bin/skn"
+ln -sf skn "$STAGE/bin/skein"
+ln -sf skn "$STAGE/bin/pl"
 if command -v strip >/dev/null 2>&1; then
-    strip "$STAGE/bin/pl" 2>/dev/null || true
+    strip "$STAGE/bin/skn" 2>/dev/null || true
 fi
 
 install -m 644 README.md changelog.md LICENSE-MIT LICENSE-APACHE "$STAGE/"
-install -m 644 docs/*.md "$STAGE/share/doc/pl/"
-install -m 644 docs/pl.1 "$STAGE/share/man/man1/pl.1"
-cp -R examples "$STAGE/share/examples/pl/"
+install -m 644 docs/*.md "$STAGE/share/doc/skein/"
+install -m 644 docs/skn.1 "$STAGE/share/man/man1/skn.1"
+ln -sf skn.1 "$STAGE/share/man/man1/skein.1"
+ln -sf skn.1 "$STAGE/share/man/man1/pl.1"
+cp -R examples "$STAGE/share/examples/skein/"
 
 # Stable tar metadata when git is available.
 MTIME=0
@@ -59,12 +63,12 @@ tar --sort=name --owner=0 --group=0 --numeric-owner \
     sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
 )
 
-if [ -n "${PL_GPG_KEY:-}" ]; then
-    gpg --batch --yes --local-user "$PL_GPG_KEY" \
+if [ -n "${SKEIN_GPG_KEY:-}" ]; then
+    gpg --batch --yes --local-user "$SKEIN_GPG_KEY" \
         --detach-sign --armor "$TARBALL"
     echo "signature: $TARBALL.asc"
 fi
 
 echo "package: $TARBALL"
 echo "checksum: $TARBALL.sha256"
-echo "binary: $STAGE/bin/pl"
+echo "binary: $STAGE/bin/skn"

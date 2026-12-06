@@ -3843,7 +3843,7 @@ mod tests {
             Options {
                 debug_functions: vec![DebugFunction {
                     name: "main".into(),
-                    file: "demo.pl".into(),
+                    file: "demo.kn".into(),
                     line: 1,
                     column: 1,
                 }],
@@ -4117,14 +4117,14 @@ mod tests {
              }",
             Target::X86_64,
             &[
-                ("inner", "inner (demo.pl:1:1)"),
-                ("main", "main (demo.pl:4:1)"),
+                ("inner", "inner (demo.kn:1:1)"),
+                ("main", "main (demo.kn:4:1)"),
             ],
         );
         let output = run_elf(&elf);
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
-            "boom\ninner (demo.pl:1:1)\nmain (demo.pl:4:1)\n"
+            "boom\ninner (demo.kn:1:1)\nmain (demo.kn:4:1)\n"
         );
         assert_eq!(output.status.code(), Some(101));
     }
@@ -6488,7 +6488,7 @@ mod tests {
 
         let source = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/hexdump.pl"
+            "/../../examples/hexdump.kn"
         ))
         .expect("read hexdump example");
         exercise(&source, Target::X86_64);
@@ -6515,7 +6515,7 @@ mod tests {
 
         let source = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/base64.pl"
+            "/../../examples/base64.kn"
         ))
         .expect("read base64 example");
         exercise(&source, Target::X86_64);
