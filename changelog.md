@@ -3,6 +3,26 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-08 22:10–22:45 — Backend parity for the runtime guards
+
+The interpreter learned a set of guards; the native backend still emitted the
+unguarded operations, so the same program could report an error in one backend
+and kill the process in the other.
+
+- `os_raise`: the signal is checked before it is raised — the same `1..=SIGRTMAX`
+  range and the same SIGKILL/SIGSTOP refusal as the interpreter, so `os_raise(9)`
+  is an error instead of a dead process.
+- `range`: checked before the stub allocates — `end - start` overflow and the
+  1M-item ceiling, so `range(0, 2000000)` fails in both backends.
+- `read_file`/`read_file_bytes`, `read_stdin_bytes` and `tcp_read_line` report the
+  interpreter's ceilings (512 MiB / 512 MiB / 1 MiB). These are post-hoc checks:
+  the hand-written stubs already read the data, and bounding the read itself needs
+  `runtime/stubs.s` plus regenerated offsets (`gen_offsets.py` needs python).
+  Recorded as a known gap in `docs/limitations-audit.md`.
+- New `emit_guard`/`emit_len_guard` helpers in `pl-codegen`; `guards_uncatchable_signals_and_unbounded_ranges`
+  covers the native side.
+- Result: 352 workspace tests, clippy and fmt clean.
+
 ## 2026-12-08 21:40–22:05 — Native tests run on the host architecture
 
 - `Target::host()` in `pl-codegen`; the CLI now delegates to it instead of

@@ -159,10 +159,12 @@ expected root (on Android `/data/data/...` is a symlink to `/data/user/0/...`).
   become a `pl-diagnostics` crate with a typed `ErrorCode`. The parallel
   `functions`/`effects` vectors in `CheckOutput` (`crates/pl-types/src/lib.rs`) are
   zipped by index in `crates/pl-cli/src/main.rs`.
-- **Backend parity for the new guards:** `os_raise`'s signal check, the `range`,
-  file and line ceilings exist only in the interpreter; `pl-ir`/`pl-codegen` still
-  emit the unguarded operations, so the differential test would not catch a
-  divergence here.
+- **Native read ceilings are post-hoc.** `read_file`/`read_file_bytes`,
+  `read_stdin_bytes` and `tcp_read_line` check the length after the runtime stub
+  returned, so the error matches the interpreter but the allocation already
+  happened. Bounding the read itself means editing the hand-written stubs in
+  `runtime/stubs.s` and `runtime/stubs_aarch64.s` and regenerating `offsets.rs`,
+  which needs `gen_offsets.py` (python).
 - **`RwLock` has no reentrancy hazard**, but it had the same two lock defects as
   `Mutex` and they are now fixed the same way: acquisition is cancellable
   (`try_read`/`try_write` + `check_cancelled`) and poison tolerant. Only `Mutex`

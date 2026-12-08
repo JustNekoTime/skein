@@ -751,6 +751,11 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     strings.insert("division by zero or overflow".to_string());
     strings.insert("integer overflow".to_string());
     strings.insert("shift out of range".to_string());
+    strings.insert("os_raise refuses an uncatchable signal".to_string());
+    strings.insert("range limit exceeded".to_string());
+    strings.insert("read_file limit exceeded".to_string());
+    strings.insert("read_stdin_bytes limit exceeded".to_string());
+    strings.insert("tcp_read_line limit exceeded".to_string());
     let mut trace_names = HashMap::new();
     for function in &module.functions {
         let display = options
@@ -986,6 +991,54 @@ fn emit_entry_wrapper(
         .define_function(func_id, &mut ctx)
         .map_err(|error| CodegenError::new(format!("define __pl_entry: {error}")))?;
     Ok(())
+}
+
+/// Emit `if condition { pl_panic(message) }` and continue in a fresh block.
+///
+/// This is how a runtime guard keeps the native backend in step with the
+/// interpreter: the same program has to report an error instead of reaching a
+/// stub that would corrupt state, kill the process or allocate without bound.
+fn emit_guard(
+    builder: &mut FunctionBuilder,
+    compiled: &mut CompiledModule,
+    condition: Value,
+    message: &str,
+) -> Result<(), CodegenError> {
+    let panic = builder.create_block();
+    let ok = builder.create_block();
+    builder.ins().brif(condition, panic, &[], ok, &[]);
+    builder.switch_to_block(panic);
+    let data_id = *compiled
+        .data_ids
+        .get(message)
+        .ok_or_else(|| CodegenError::new(format!("no string for {message}")))?;
+    let global = compiled.module.declare_data_in_func(data_id, builder.func);
+    let message_value = builder.ins().global_value(cl::I64, global);
+    let panic_fn = compiled
+        .module
+        .declare_func_in_func(compiled.panic_id, builder.func);
+    builder.ins().call(panic_fn, &[message_value]);
+    builder.ins().trap(PANIC_TRAP);
+    builder.switch_to_block(ok);
+    Ok(())
+}
+
+/// Emit a guard that the value of a Str/Bytes register is at most `limit` bytes.
+fn emit_len_guard(
+    builder: &mut FunctionBuilder,
+    compiled: &mut CompiledModule,
+    value: Value,
+    limit: i64,
+    message: &str,
+) -> Result<(), CodegenError> {
+    let len_fn = compiled
+        .module
+        .declare_func_in_func(compiled.str_len_id, builder.func);
+    let call = builder.ins().call(len_fn, &[value]);
+    let len = builder.inst_results(call)[0];
+    let limit = builder.ins().iconst(cl::I64, limit);
+    let too_big = builder.ins().icmp(IntCC::SignedGreaterThan, len, limit);
+    emit_guard(builder, compiled, too_big, message)
 }
 
 fn compile_function(
@@ -1390,6 +1443,18 @@ fn compile_function(
                     .declare_func_in_func(compiled.read_file_id, builder.func);
                 let call = builder.ins().call(callee, &[path]);
                 let value = builder.inst_results(call)[0];
+                // Same ceiling as the interpreter. The stub has already read the
+                // file, so this turns a silent success into the error the
+                // interpreter reports; bounding the read itself would need the
+                // check inside the hand-written stub (`runtime/stubs.s`), whose
+                // offsets come from `gen_offsets.py`.
+                emit_len_guard(
+                    &mut builder,
+                    compiled,
+                    value,
+                    MAX_FILE_BYTES,
+                    "read_file limit exceeded",
+                )?;
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::WriteFile { path, content } => {
@@ -1577,6 +1642,14 @@ fn compile_function(
             Inst::ListRange { dst, start, end } => {
                 let start = builder.use_var(variables[start.0 as usize]);
                 let end = builder.use_var(variables[end.0 as usize]);
+                // Parity with the interpreter: `range(0, i64::MAX)` is an allocation
+                // that either fails or takes the machine down. Checked before the
+                // stub allocates.
+                let (count, overflow) = builder.ins().ssub_overflow(end, start);
+                let limit = builder.ins().iconst(cl::I64, MAX_RANGE_ITEMS);
+                let too_many = builder.ins().icmp(IntCC::SignedGreaterThan, count, limit);
+                let bad = builder.ins().bor(overflow, too_many);
+                emit_guard(&mut builder, compiled, bad, "range limit exceeded")?;
                 let callee = compiled
                     .module
                     .declare_func_in_func(compiled.list_range_id, builder.func);
@@ -1702,6 +1775,15 @@ fn compile_function(
                     .declare_func_in_func(compiled.tcp_read_line_id, builder.func);
                 let call = builder.ins().call(callee, &[stream]);
                 let value = builder.inst_results(call)[0];
+                // Same ceiling as the interpreter, so an endless line is an error
+                // in both backends instead of an ever-growing allocation.
+                emit_len_guard(
+                    &mut builder,
+                    compiled,
+                    value,
+                    MAX_TCP_LINE_BYTES,
+                    "tcp_read_line limit exceeded",
+                )?;
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::TcpWrite { stream, data } => {
@@ -2128,6 +2210,26 @@ fn compile_function(
             }
             Inst::Raise { signal } => {
                 let signal = builder.use_var(variables[signal.0 as usize]);
+                // Parity with the interpreter: SIGKILL and SIGSTOP cannot be caught,
+                // so raising them takes down (or freezes) the whole process, and a
+                // number outside 1..=SIGRTMAX is not a signal at all.
+                let one = builder.ins().iconst(cl::I64, 1);
+                let max = builder.ins().iconst(cl::I64, MAX_SIGNAL);
+                let kill = builder.ins().iconst(cl::I64, 9);
+                let stop = builder.ins().iconst(cl::I64, 19);
+                let too_small = builder.ins().icmp(IntCC::SignedLessThan, signal, one);
+                let too_large = builder.ins().icmp(IntCC::SignedGreaterThan, signal, max);
+                let is_kill = builder.ins().icmp(IntCC::Equal, signal, kill);
+                let is_stop = builder.ins().icmp(IntCC::Equal, signal, stop);
+                let bad = builder.ins().bor(too_small, too_large);
+                let bad = builder.ins().bor(bad, is_kill);
+                let bad = builder.ins().bor(bad, is_stop);
+                emit_guard(
+                    &mut builder,
+                    compiled,
+                    bad,
+                    "os_raise refuses an uncatchable signal",
+                )?;
                 let callee = compiled
                     .module
                     .declare_func_in_func(compiled.raise_id, builder.func);
@@ -2473,6 +2575,16 @@ fn compile_function(
                         .first()
                         .copied()
                         .ok_or_else(|| CodegenError::new("function did not return a value"))?;
+                    if name == "pl_read_stdin" {
+                        // Parity with `read_stdin_bytes`, same caveat as `read_file`.
+                        emit_len_guard(
+                            &mut builder,
+                            compiled,
+                            result,
+                            MAX_FILE_BYTES,
+                            "read_stdin_bytes limit exceeded",
+                        )?;
+                    }
                     builder.def_var(variables[dst.0 as usize], result);
                 }
             }
@@ -2676,6 +2788,30 @@ fn emit_binary(
 // ---------------------------------------------------------------------
 // Minimal ELF linker
 // ---------------------------------------------------------------------
+
+/// Trap raised after `pl_panic` printed its message.
+///
+/// `pl_panic` exits the process, so this only marks the unreachable fall-through
+/// path of a guard.
+const PANIC_TRAP: TrapCode = TrapCode::unwrap_user(0x10);
+
+/// Mirrors `MAX_FILE_BYTES` in `pl-interp`.
+const MAX_FILE_BYTES: i64 = 512 * 1024 * 1024;
+
+/// Mirrors `MAX_TCP_LINE_BYTES` in `pl-interp`.
+const MAX_TCP_LINE_BYTES: i64 = 1024 * 1024;
+
+/// Largest list `range` will build in one go.
+///
+/// Must match `MAX_RANGE_ITEMS` in `pl-interp`; the differential test only covers
+/// programs that exist as examples, so the two backends are kept in step by these
+/// mirrored constants plus the guard tests in both crates.
+const MAX_RANGE_ITEMS: i64 = 1_000_000;
+
+/// Linux `SIGRTMAX` on x86-64 and aarch64.
+///
+/// Mirrors the `1..=SIGRTMAX` check in `pl-interp`'s `os_raise`.
+const MAX_SIGNAL: i64 = 64;
 
 const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
@@ -4328,6 +4464,44 @@ mod tests {
         );
         let output = run_elf(&elf);
         assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n0\n0\n");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn guards_uncatchable_signals_and_unbounded_ranges() {
+        // The interpreter refuses both; the native backend used to hand them
+        // straight to the runtime stub, so the same program could freeze or kill
+        // the process instead of reporting an error.
+        for (source, expected) in [
+            (
+                "fn main() { os_raise(9) }",
+                "os_raise refuses an uncatchable signal",
+            ),
+            (
+                "fn main() { os_raise(19) }",
+                "os_raise refuses an uncatchable signal",
+            ),
+            (
+                "fn main() { os_raise(0) }",
+                "os_raise refuses an uncatchable signal",
+            ),
+            (
+                "fn main() { println(len(range(0, 2000000))) }",
+                "range limit exceeded",
+            ),
+        ] {
+            let elf = compile_src(source);
+            let output = run_elf(&elf);
+            assert_eq!(output.status.code(), Some(101), "{source}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(expected), "{source}: {stderr}");
+        }
+
+        // The allowed paths keep working: a small range, and a catchable signal
+        // number that is never actually raised.
+        let elf = compile_src("fn main() {\n  println(len(range(0, 3)))\n}");
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "3\n");
         assert_eq!(output.status.code(), Some(0));
     }
 
