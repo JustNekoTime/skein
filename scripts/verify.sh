@@ -1,5 +1,10 @@
 #!/bin/sh
 # Full local release gate: fmt, clippy, tests, examples, native x86-64/ARM64.
+#
+# Every example under examples/ (recursively) is parsed, type-checked, run, and
+# built for both targets. Examples in examples/network need a peer, so they are
+# only checked and built. All cargo invocations use --locked: if a change needs
+# a new dependency, update Cargo.lock in the same commit.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -17,19 +22,34 @@ if [ -z "$QEMU_AARCH64" ]; then
 fi
 
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 
-for file in examples/*.kn; do
-    cargo run -q -p pl-cli -- check "$file" >/dev/null
-    cargo run -q -p pl-cli -- run "$file" --threads 3 < /dev/null >/dev/null
+# Every example, including nested directories such as examples/network.
+EXAMPLES=$(find examples -type f -name '*.kn' | sort)
+
+test -n "$EXAMPLES" || { echo "verify: no examples found" >&2; exit 1; }
+
+for file in $EXAMPLES; do
+    cargo run -q --locked -p pl-cli -- check "$file" >/dev/null
+    # Examples under examples/network wait for a peer, so they are checked and
+    # built but never run unattended.
+    case "$file" in
+        examples/network/*) continue ;;
+    esac
+    cargo run -q --locked -p pl-cli -- run "$file" --threads 3 < /dev/null >/dev/null
 done
 
-for file in examples/*.kn; do
-    cargo run -q -p pl-cli -- build "$file" -o "$TMPDIR/pl-verify-x86" >/dev/null
+for file in $EXAMPLES; do
+    cargo run -q --locked -p pl-cli -- build "$file" -o "$TMPDIR/pl-verify-x86" >/dev/null
+    if [ -n "$QEMU_AARCH64" ]; then
+        cargo run -q --locked -p pl-cli -- build "$file" --target aarch64 -o "$TMPDIR/pl-verify-arm" >/dev/null
+    fi
+    case "$file" in
+        examples/network/*) continue ;;
+    esac
     timeout 15 "$TMPDIR/pl-verify-x86" < /dev/null >/dev/null
     if [ -n "$QEMU_AARCH64" ]; then
-        cargo run -q -p pl-cli -- build "$file" --target aarch64 -o "$TMPDIR/pl-verify-arm" >/dev/null
         timeout 20 "$QEMU_AARCH64" "$TMPDIR/pl-verify-arm" < /dev/null >/dev/null
     fi
 done
