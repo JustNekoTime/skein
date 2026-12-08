@@ -1,0 +1,28 @@
+version: 2
+
+updates:
+  # Rust dependencies. Cranelift is grouped because its minor releases bump the
+  # MSRV (0.121 needs 1.85, 0.138 needs 1.97), so a single PR makes the cost of
+  # an upgrade visible in one place.
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      cranelift:
+        patterns:
+          - "cranelift-*"
+      debug-info:
+        patterns:
+          - "gimli"
+          - "object"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
