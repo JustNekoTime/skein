@@ -5,39 +5,18 @@
 //! Logical declarations (`rel`, `fact`, `table`) are supported as well.
 
 use pl_ast::*;
+use pl_diagnostics::Diagnostic;
 use pl_lexer::{Span, Token, TokenKind};
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ParseError {
-    pub message: String,
-    pub span: Span,
-    pub code: &'static str,
-}
-
-impl ParseError {
-    pub fn new(message: impl Into<String>, span: Span) -> Self {
-        Self {
-            message: message.into(),
-            span,
-            code: "SKN0002",
-        }
-    }
-}
-
-impl std::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.message)
-    }
-}
-
-impl std::error::Error for ParseError {}
+/// The parser's diagnostic type (shared struct, `SKN0002`).
+pub type ParseError = pl_diagnostics::Diagnostic;
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, ParseError> {
     Parser::new(tokens).parse_program()
 }
 
 pub fn parse_source(src: &str) -> Result<Program, ParseError> {
-    let tokens = pl_lexer::tokenize(src).map_err(|error| ParseError {
+    let tokens = pl_lexer::tokenize(src).map_err(|error| Diagnostic {
         message: error.message,
         span: error.span,
         code: error.code,
@@ -50,7 +29,7 @@ pub fn parse_source(src: &str) -> Result<Program, ParseError> {
 /// Parse a standalone expression. This is used for data files such as
 /// `skein.skn`, where the whole file is a single record or list literal.
 pub fn parse_expression_source(src: &str) -> Result<Expr, ParseError> {
-    let tokens = pl_lexer::tokenize(src).map_err(|error| ParseError {
+    let tokens = pl_lexer::tokenize(src).map_err(|error| Diagnostic {
         message: error.message,
         span: error.span,
         code: error.code,
@@ -71,7 +50,7 @@ pub fn parse_source_all(src: &str) -> (Option<Program>, Vec<ParseError>) {
         Err(error) => {
             return (
                 None,
-                vec![ParseError {
+                vec![Diagnostic {
                     message: error.message,
                     span: error.span,
                     code: error.code,
@@ -150,15 +129,15 @@ impl Parser {
                 self.bump();
                 Ok(Ident::new(name, token.span))
             }
-            other => Err(ParseError::new(
+            other => Err(Diagnostic::parse(
                 format!("expected {what}, found {}", other.describe()),
                 token.span,
             )),
         }
     }
 
-    fn error(&self, message: impl Into<String>) -> ParseError {
-        ParseError::new(message, self.peek_span())
+    fn error(&self, message: impl Into<String>) -> Diagnostic {
+        Diagnostic::parse(message, self.peek_span())
     }
 
     fn skip_newlines(&mut self) {
@@ -406,7 +385,7 @@ impl Parser {
             end = close.span.end;
             if !clauses.is_empty() {
                 if let Some(param) = params.iter().find(|param| param.name.is_none()) {
-                    return Err(ParseError::new(
+                    return Err(Diagnostic::parse(
                         "relation clauses require named parameters (`Name: Type`)",
                         param.span,
                     ));
@@ -461,7 +440,7 @@ impl Parser {
         };
         self.bump();
         if arity < 0 {
-            return Err(ParseError::new("arity cannot be negative", token.span));
+            return Err(Diagnostic::parse("arity cannot be negative", token.span));
         }
         Ok(Item::Table(TableDecl {
             name,
@@ -607,7 +586,7 @@ impl Parser {
                     span: token.span.join(close.span),
                 })
             }
-            other => Err(ParseError::new(
+            other => Err(Diagnostic::parse(
                 format!("expected a logic term, found {}", other.describe()),
                 token.span,
             )),
@@ -735,7 +714,7 @@ impl Parser {
                     span: token.span,
                 })
             }
-            other => Err(ParseError::new(
+            other => Err(Diagnostic::parse(
                 format!("expected a logic goal, found {}", other.describe()),
                 token.span,
             )),
@@ -836,7 +815,7 @@ impl Parser {
                 self.expect(&TokenKind::RParen, "`)` in arithmetic expression")?;
                 Ok(expr)
             }
-            other => Err(ParseError::new(
+            other => Err(Diagnostic::parse(
                 format!(
                     "expected an arithmetic expression, found {}",
                     other.describe()

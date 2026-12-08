@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/pl-lexer",
+    "crates/pl-diagnostics",
     "crates/pl-ast",
     "crates/pl-parser",
     "crates/pl-types",
@@ -21,6 +22,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 pl-lexer = { path = "crates/pl-lexer" }
+pl-diagnostics = { path = "crates/pl-diagnostics" }
 pl-ast = { path = "crates/pl-ast" }
 pl-parser = { path = "crates/pl-parser" }
 pl-types = { path = "crates/pl-types" }

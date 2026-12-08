@@ -3,6 +3,25 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-08 23:00–23:50 — `pl-diagnostics`: one diagnostic type, typed codes
+
+- New crate `pl-diagnostics`: `Span` (moved out of `pl-lexer` and re-exported, so
+  no import changed), `ErrorCode` (typed, wire form `SKN0001`…`SKN0400`) and
+  `Diagnostic { code, message, span }`.
+- The lexer, parser, type checker, project loader and interpreter no longer keep
+  their own copy of that struct: `LexError`, `ParseError`, `TypeError` and
+  `ManifestError` are aliases for `Diagnostic`, and `RuntimeError` stores an
+  `ErrorCode`. `Diagnostic::lex/parse/type_error/manifest` choose the code, so a
+  hard-coded code string cannot drift from the constructor.
+- Codes compare with their wire form (`code == "SKN0101"`), so existing
+  assertions and the CLI keep working, and a test pins every code so renaming one
+  has to be deliberate.
+- `CheckOutput` dropped its parallel `functions`/`effects` vectors (zipped by
+  index in the CLI) for one `Vec<CheckedFunction { name, signature, effect }>`.
+- The long tail of type errors still reports the generic `SKN0100`: giving each of
+  the 152 type-checker sites its own code is a separate pass over message design.
+- Result: 356 workspace tests, clippy and fmt clean.
+
 ## 2026-12-08 22:10–22:45 — Backend parity for the runtime guards
 
 The interpreter learned a set of guards; the native backend still emitted the

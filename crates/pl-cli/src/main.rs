@@ -419,7 +419,7 @@ fn report_project_error(error: ProjectError) {
             print_diagnostic(
                 &path.display().to_string(),
                 &source,
-                error.code,
+                error.code.as_str(),
                 &error.message,
                 error.span,
             );
@@ -457,7 +457,7 @@ fn run_lex(path: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            print_diagnostic(path, &src, error.code, &error.message, error.span);
+            print_diagnostic(path, &src, error.code.as_str(), &error.message, error.span);
             ExitCode::FAILURE
         }
     }
@@ -477,7 +477,7 @@ fn run_parse(path: &str) -> ExitCode {
         println!("{program:#?}");
     }
     for error in &errors {
-        print_diagnostic(path, &src, error.code, &error.message, error.span);
+        print_diagnostic(path, &src, error.code.as_str(), &error.message, error.span);
     }
     if errors.is_empty() {
         ExitCode::SUCCESS
@@ -534,10 +534,10 @@ fn run_check_path(path: &Path, show_effects: bool) -> ExitCode {
     }
     let output = report.output;
     println!("check ok: {} functions", output.functions.len());
-    for ((name, signature), (_, effect)) in output.functions.iter().zip(output.effects.iter()) {
-        println!("  {name}: {signature}");
+    for function in &output.functions {
+        println!("  {}: {}", function.name, function.signature);
         if show_effects {
-            println!("    effect: {effect}");
+            println!("    effect: {}", function.effect);
         }
     }
     ExitCode::SUCCESS
@@ -731,7 +731,13 @@ fn build_file(path: &Path, output: &Path, release: bool, target: pl_codegen::Tar
     let module = match pl_ir::lower(&program) {
         Ok(module) => module,
         Err(error) => {
-            print_diagnostic(&label, &src, "SKN0300", &error.message, error.span);
+            print_diagnostic(
+                &label,
+                &src,
+                pl_diagnostics::ErrorCode::Logic.as_str(),
+                &error.message,
+                error.span,
+            );
             return false;
         }
     };
@@ -768,7 +774,10 @@ fn build_file(path: &Path, output: &Path, release: bool, target: pl_codegen::Tar
     ) {
         Ok(elf) => elf,
         Err(error) => {
-            eprintln!("error[SKN0301]: native code generation: {error}");
+            eprintln!(
+                "error[{}]: native code generation: {error}",
+                pl_diagnostics::ErrorCode::Codegen
+            );
             return false;
         }
     };
@@ -1003,7 +1012,7 @@ fn display_width(text: &str) -> usize {
 fn parse_or_report(path: &str, src: &str) -> Result<pl_ast::Program, ()> {
     let (program, errors) = pl_parser::parse_source_all(src);
     for error in &errors {
-        print_diagnostic(path, src, error.code, &error.message, error.span);
+        print_diagnostic(path, src, error.code.as_str(), &error.message, error.span);
     }
     if errors.is_empty() {
         program.ok_or(())
@@ -1014,7 +1023,7 @@ fn parse_or_report(path: &str, src: &str) -> Result<pl_ast::Program, ()> {
 
 fn print_type_report(path: &str, src: &str, report: &pl_types::CheckReport) -> bool {
     for error in &report.errors {
-        print_diagnostic(path, src, error.code, &error.message, error.span);
+        print_diagnostic(path, src, error.code.as_str(), &error.message, error.span);
     }
     !report.errors.is_empty()
 }

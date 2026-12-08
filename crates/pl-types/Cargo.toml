@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 pl-ast.workspace = true
 pl-lexer.workspace = true
+pl-diagnostics.workspace = true
 
 [dev-dependencies]
 pl-parser.workspace = true

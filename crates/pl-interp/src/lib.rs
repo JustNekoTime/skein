@@ -30,6 +30,7 @@ use pl_ast::{
     BinOp, Block, Expr, Item, Literal, LogicTerm, MatchArm, Pattern, Program, Stmt, TypeExpr, UnOp,
     UseDecl,
 };
+use pl_diagnostics::ErrorCode;
 use pl_lexer::Span;
 
 const MAX_CALL_DEPTH: usize = 512;
@@ -74,7 +75,7 @@ pub struct TraceFrame {
 #[derive(Clone)]
 pub struct RuntimeError {
     pub message: String,
-    pub code: &'static str,
+    pub code: ErrorCode,
     early_return: Option<Box<Value>>,
     exit_code: Option<i32>,
     trace: Vec<TraceFrame>,
@@ -91,7 +92,7 @@ impl RuntimeError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            code: "SKN0200",
+            code: ErrorCode::Runtime,
             early_return: None,
             exit_code: None,
             trace: Vec::new(),
@@ -102,7 +103,7 @@ impl RuntimeError {
     fn early_return(value: Value) -> Self {
         Self {
             message: "early return from function".into(),
-            code: "SKN0200",
+            code: ErrorCode::Runtime,
             early_return: Some(Box::new(value)),
             exit_code: None,
             trace: Vec::new(),
@@ -113,7 +114,7 @@ impl RuntimeError {
     fn exit(code: i32) -> Self {
         Self {
             message: format!("exit({code})"),
-            code: "SKN0200",
+            code: ErrorCode::Runtime,
             early_return: None,
             exit_code: Some(code),
             trace: Vec::new(),

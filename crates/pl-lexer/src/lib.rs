@@ -3,28 +3,8 @@
 //! The lexer knows nothing about the grammar. Its job is to produce a stream
 //! of tokens with byte ranges, including significant newlines.
 
-use std::fmt;
-
-/// Byte range in the source: `[start, end)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Span {
-    pub start: usize,
-    pub end: usize,
-}
-
-impl Span {
-    pub const fn new(start: usize, end: usize) -> Self {
-        Self { start, end }
-    }
-
-    pub const fn empty(at: usize) -> Self {
-        Self { start: at, end: at }
-    }
-
-    pub fn join(self, other: Span) -> Span {
-        Span::new(self.start.min(other.start), self.end.max(other.end))
-    }
-}
+use pl_diagnostics::Diagnostic;
+pub use pl_diagnostics::Span;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -275,30 +255,11 @@ impl TokenKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct LexError {
-    pub message: String,
-    pub span: Span,
-    pub code: &'static str,
-}
-
-impl LexError {
-    fn new(message: impl Into<String>, span: Span) -> Self {
-        Self {
-            message: message.into(),
-            span,
-            code: "SKN0001",
-        }
-    }
-}
-
-impl fmt::Display for LexError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.message)
-    }
-}
-
-impl std::error::Error for LexError {}
+/// The lexer's diagnostic type.
+///
+/// Kept as an alias so the public API (`Result<_, LexError>`) is unchanged; the
+/// code and the message live in the shared `pl_diagnostics::Diagnostic`.
+pub type LexError = Diagnostic;
 
 /// Tokenizes the source.
 pub fn tokenize(src: &str) -> Result<Vec<Token>, LexError> {
@@ -426,13 +387,13 @@ impl<'a> Lexer<'a> {
             Some('<') => TokenKind::Lt,
             Some('>') => TokenKind::Gt,
             Some(other) => {
-                return Err(LexError::new(
+                return Err(Diagnostic::lex(
                     format!("unknown character `{other}`"),
                     Span::new(start, self.pos),
                 ));
             }
             None => {
-                return Err(LexError::new(
+                return Err(Diagnostic::lex(
                     "unexpected end of file",
                     Span::new(start, self.pos),
                 ));
@@ -506,13 +467,13 @@ impl<'a> Lexer<'a> {
                 }
             }
             if digits.is_empty() {
-                return Err(LexError::new(
+                return Err(Diagnostic::lex(
                     "expected at least one hexadecimal digit after `0x`",
                     Span::new(start, self.pos),
                 ));
             }
             let value = i64::from_str_radix(&digits, 16).map_err(|_| {
-                LexError::new(
+                Diagnostic::lex(
                     "hexadecimal literal does not fit in i64",
                     Span::new(start, self.pos),
                 )
@@ -535,13 +496,13 @@ impl<'a> Lexer<'a> {
                 }
             }
             if digits.is_empty() {
-                return Err(LexError::new(
+                return Err(Diagnostic::lex(
                     "expected at least one binary digit after `0b`",
                     Span::new(start, self.pos),
                 ));
             }
             let value = i64::from_str_radix(&digits, 2).map_err(|_| {
-                LexError::new(
+                Diagnostic::lex(
                     "binary literal does not fit in i64",
                     Span::new(start, self.pos),
                 )
@@ -603,9 +564,9 @@ impl<'a> Lexer<'a> {
         }
 
         if is_float {
-            let value = text
-                .parse::<f64>()
-                .map_err(|_| LexError::new("invalid float literal", Span::new(start, self.pos)))?;
+            let value = text.parse::<f64>().map_err(|_| {
+                Diagnostic::lex("invalid float literal", Span::new(start, self.pos))
+            })?;
             let suffix = self.float_suffix();
             Ok(match suffix {
                 Some(suffix) => TokenKind::FloatSuffixed(value, suffix),
@@ -613,7 +574,7 @@ impl<'a> Lexer<'a> {
             })
         } else {
             let value = text.parse::<i64>().map_err(|_| {
-                LexError::new(
+                Diagnostic::lex(
                     "integer literal does not fit in i64",
                     Span::new(start, self.pos),
                 )
@@ -705,7 +666,7 @@ impl<'a> Lexer<'a> {
             match self.bump() {
                 Some('"') => return Ok(out),
                 Some('\n') | None => {
-                    return Err(LexError::new(
+                    return Err(Diagnostic::lex(
                         "unterminated string literal",
                         Span::new(start, self.pos),
                     ));
@@ -722,7 +683,7 @@ impl<'a> Lexer<'a> {
             match self.bump() {
                 Some('"') => return Ok(out),
                 Some('\n') | None => {
-                    return Err(LexError::new(
+                    return Err(Diagnostic::lex(
                         "unterminated byte literal",
                         Span::new(start, self.pos),
                     ));
@@ -740,7 +701,7 @@ impl<'a> Lexer<'a> {
         let c = match self.bump() {
             Some('\\') => self.lex_escape_char(start)?,
             Some('\n') | None => {
-                return Err(LexError::new(
+                return Err(Diagnostic::lex(
                     "unterminated character literal",
                     Span::new(start, self.pos),
                 ));
@@ -750,7 +711,7 @@ impl<'a> Lexer<'a> {
 
         match self.bump() {
             Some('\'') => Ok(c),
-            _ => Err(LexError::new(
+            _ => Err(Diagnostic::lex(
                 "expected a closing `'`",
                 Span::new(start, self.pos),
             )),
@@ -761,7 +722,7 @@ impl<'a> Lexer<'a> {
         let c = match self.bump() {
             Some(c) => c,
             None => {
-                return Err(LexError::new(
+                return Err(Diagnostic::lex(
                     "unterminated escape sequence",
                     Span::new(start, self.pos),
                 ));
@@ -779,18 +740,18 @@ impl<'a> Lexer<'a> {
             'x' => {
                 let value = self.read_hex_digits(2, start)?;
                 char::from_u32(value).ok_or_else(|| {
-                    LexError::new("invalid `\\x` escape", Span::new(start, self.pos))
+                    Diagnostic::lex("invalid `\\x` escape", Span::new(start, self.pos))
                 })?
             }
             'u' => {
                 self.expect_char('{', start)?;
                 let value = self.read_hex_until('}', start)?;
                 char::from_u32(value).ok_or_else(|| {
-                    LexError::new("invalid Unicode escape", Span::new(start, self.pos))
+                    Diagnostic::lex("invalid Unicode escape", Span::new(start, self.pos))
                 })?
             }
             other => {
-                return Err(LexError::new(
+                return Err(Diagnostic::lex(
                     format!("unknown escape sequence `\\{other}`"),
                     Span::new(start, self.pos),
                 ));
@@ -802,7 +763,7 @@ impl<'a> Lexer<'a> {
         let c = match self.bump() {
             Some(c) => c,
             None => {
-                return Err(LexError::new(
+                return Err(Diagnostic::lex(
                     "unterminated escape sequence",
                     Span::new(start, self.pos),
                 ));
@@ -825,13 +786,13 @@ impl<'a> Lexer<'a> {
                 self.expect_char('{', start)?;
                 let value = self.read_hex_until('}', start)?;
                 let ch = char::from_u32(value).ok_or_else(|| {
-                    LexError::new("invalid Unicode escape", Span::new(start, self.pos))
+                    Diagnostic::lex("invalid Unicode escape", Span::new(start, self.pos))
                 })?;
                 let mut buf = [0u8; 4];
                 ch.encode_utf8(&mut buf).as_bytes().to_vec()
             }
             other => {
-                return Err(LexError::new(
+                return Err(Diagnostic::lex(
                     format!("unknown escape sequence `\\{other}`"),
                     Span::new(start, self.pos),
                 ));
@@ -842,11 +803,11 @@ impl<'a> Lexer<'a> {
     fn read_hex_digits(&mut self, count: usize, start: usize) -> Result<u32, LexError> {
         let mut value = 0u32;
         for _ in 0..count {
-            let c = self
-                .bump()
-                .ok_or_else(|| LexError::new("expected a hex digit", Span::new(start, self.pos)))?;
+            let c = self.bump().ok_or_else(|| {
+                Diagnostic::lex("expected a hex digit", Span::new(start, self.pos))
+            })?;
             let digit = c.to_digit(16).ok_or_else(|| {
-                LexError::new(
+                Diagnostic::lex(
                     format!("expected a hex digit, found `{c}`"),
                     Span::new(start, self.pos),
                 )
@@ -863,7 +824,7 @@ impl<'a> Lexer<'a> {
             match self.bump() {
                 Some(c) if c == terminator => {
                     if !any {
-                        return Err(LexError::new(
+                        return Err(Diagnostic::lex(
                             "empty Unicode escape",
                             Span::new(start, self.pos),
                         ));
@@ -872,7 +833,7 @@ impl<'a> Lexer<'a> {
                 }
                 Some(c) => {
                     let digit = c.to_digit(16).ok_or_else(|| {
-                        LexError::new(
+                        Diagnostic::lex(
                             format!("expected a hex digit, found `{c}`"),
                             Span::new(start, self.pos),
                         )
@@ -881,7 +842,7 @@ impl<'a> Lexer<'a> {
                     any = true;
                 }
                 None => {
-                    return Err(LexError::new(
+                    return Err(Diagnostic::lex(
                         "unterminated Unicode escape",
                         Span::new(start, self.pos),
                     ));
@@ -893,7 +854,7 @@ impl<'a> Lexer<'a> {
     fn expect_char(&mut self, expected: char, start: usize) -> Result<(), LexError> {
         match self.bump() {
             Some(c) if c == expected => Ok(()),
-            _ => Err(LexError::new(
+            _ => Err(Diagnostic::lex(
                 format!("expected `{expected}`"),
                 Span::new(start, self.pos),
             )),
@@ -924,7 +885,7 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        Err(LexError::new(
+        Err(Diagnostic::lex(
             "unterminated block comment",
             Span::new(start, self.pos),
         ))

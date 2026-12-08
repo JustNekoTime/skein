@@ -10,6 +10,7 @@ libc = "0.2"
 pl-ast.workspace = true
 pl-lexer.workspace = true
 pl-logic.workspace = true
+pl-diagnostics.workspace = true
 
 [dev-dependencies]
 pl-parser.workspace = true

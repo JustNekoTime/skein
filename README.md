@@ -539,6 +539,7 @@ Crate names keep the historical `pl-` prefix; the installed CLI is `skn`.
 ```text
 crates/
   pl-lexer/    # tokens, spans, lexer
+  pl-diagnostics/ # shared `Span`, typed `ErrorCode`, `Diagnostic`
   pl-ast/      # AST
   pl-parser/   # recursive descent, diagnostics
   pl-types/    # M2-M8: HM, ADTs, traits, records, move/linear/borrow/NLL, stdlib

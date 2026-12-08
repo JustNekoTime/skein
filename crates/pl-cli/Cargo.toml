@@ -18,3 +18,4 @@ pl-interp.workspace = true
 pl-ir.workspace = true
 pl-codegen.workspace = true
 pl-project.workspace = true
+pl-diagnostics.workspace = true

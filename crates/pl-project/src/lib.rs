@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use pl_ast::Expr;
-use pl_lexer::Span;
+use pl_diagnostics::{Diagnostic, Span};
 
 /// Canonical manifest file name.
 pub const MANIFEST_NAME: &str = "skein.skn";
@@ -33,7 +33,7 @@ pub const DEFAULT_OUTPUT: &str = "out";
 /// Default project version.
 pub const DEFAULT_VERSION: &str = "0.1.0";
 /// Stable diagnostic code for manifest errors.
-pub const MANIFEST_CODE: &str = "SKN0400";
+pub const MANIFEST_CODE: &str = pl_diagnostics::ErrorCode::Manifest.as_str();
 
 /// Parsed `skein.skn` manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,39 +47,16 @@ pub struct Manifest {
 }
 
 /// A problem in a manifest, with the span of the offending value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ManifestError {
-    pub code: &'static str,
-    pub message: String,
-    pub span: Span,
-}
-
-impl ManifestError {
-    fn new(message: impl Into<String>, span: Span) -> Self {
-        Self {
-            code: MANIFEST_CODE,
-            message: message.into(),
-            span,
-        }
-    }
-}
-
-impl fmt::Display for ManifestError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.message)
-    }
-}
-
-impl std::error::Error for ManifestError {}
+pub type ManifestError = pl_diagnostics::Diagnostic;
 
 impl Manifest {
     /// Parse a manifest from source text.
     pub fn parse(source: &str) -> Result<Self, ManifestError> {
         let expression = pl_parser::parse_expression_source(source)
-            .map_err(|error| ManifestError::new(error.message, error.span))?;
+            .map_err(|error| Diagnostic::manifest(error.message, error.span))?;
 
         let Expr::Record { fields, span } = expression else {
-            return Err(ManifestError::new(
+            return Err(Diagnostic::manifest(
                 "a manifest must be a record literal: `%{ ... }`",
                 expression.span(),
             ));
@@ -114,7 +91,7 @@ impl Manifest {
                     description = Some(string_value(&value, "description")?);
                 }
                 other => {
-                    return Err(ManifestError::new(
+                    return Err(Diagnostic::manifest(
                         format!(
                             "unknown manifest field `{other}`; expected `name`, `version`, \
                              `entry`, `output`, or `description`"
@@ -126,17 +103,17 @@ impl Manifest {
         }
 
         let name = name.ok_or_else(|| {
-            ManifestError::new("manifest is missing the required field `name`", span)
+            Diagnostic::manifest("manifest is missing the required field `name`", span)
         })?;
         validate_name(&name, span)?;
         let version = version.unwrap_or_else(|| DEFAULT_VERSION.to_string());
         if version.is_empty() {
-            return Err(ManifestError::new("`version` must not be empty", span));
+            return Err(Diagnostic::manifest("`version` must not be empty", span));
         }
 
         let output = output.unwrap_or_else(|| PathBuf::from(DEFAULT_OUTPUT));
         if output == Path::new(".") {
-            return Err(ManifestError::new(
+            return Err(Diagnostic::manifest(
                 "`output` must name a directory below the project root",
                 span,
             ));
@@ -155,7 +132,7 @@ impl Manifest {
 
 fn reject_duplicate<T>(seen: &Option<T>, key: &pl_ast::Ident) -> Result<(), ManifestError> {
     if seen.is_some() {
-        return Err(ManifestError::new(
+        return Err(Diagnostic::manifest(
             format!("duplicate manifest field `{}`", key.name),
             key.span,
         ));
@@ -166,7 +143,7 @@ fn reject_duplicate<T>(seen: &Option<T>, key: &pl_ast::Ident) -> Result<(), Mani
 fn string_value(value: &Expr, field: &str) -> Result<String, ManifestError> {
     match value {
         Expr::Str { value, .. } => Ok(value.clone()),
-        other => Err(ManifestError::new(
+        other => Err(Diagnostic::manifest(
             format!("`{field}` must be a string"),
             other.span(),
         )),
@@ -177,13 +154,13 @@ fn path_value(value: &Expr, field: &str) -> Result<PathBuf, ManifestError> {
     let raw = string_value(value, field)?;
     let path = Path::new(&raw);
     if path.as_os_str().is_empty() {
-        return Err(ManifestError::new(
+        return Err(Diagnostic::manifest(
             format!("`{field}` must not be empty"),
             value.span(),
         ));
     }
     if path.is_absolute() {
-        return Err(ManifestError::new(
+        return Err(Diagnostic::manifest(
             format!("`{field}` must be a relative path"),
             value.span(),
         ));
@@ -194,7 +171,7 @@ fn path_value(value: &Expr, field: &str) -> Result<PathBuf, ManifestError> {
             Component::ParentDir | Component::RootDir | Component::Prefix(_)
         )
     }) {
-        return Err(ManifestError::new(
+        return Err(Diagnostic::manifest(
             format!("`{field}` must stay inside the project directory"),
             value.span(),
         ));
@@ -204,19 +181,22 @@ fn path_value(value: &Expr, field: &str) -> Result<PathBuf, ManifestError> {
 
 fn validate_name(name: &str, span: Span) -> Result<(), ManifestError> {
     if name.is_empty() {
-        return Err(ManifestError::new("`name` must not be empty", span));
+        return Err(Diagnostic::manifest("`name` must not be empty", span));
     }
     if name.len() > 64 {
-        return Err(ManifestError::new("`name` must be at most 64 bytes", span));
+        return Err(Diagnostic::manifest(
+            "`name` must be at most 64 bytes",
+            span,
+        ));
     }
     if name.starts_with('-') {
-        return Err(ManifestError::new("`name` must not start with `-`", span));
+        return Err(Diagnostic::manifest("`name` must not start with `-`", span));
     }
     if !name
         .chars()
         .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
     {
-        return Err(ManifestError::new(
+        return Err(Diagnostic::manifest(
             "`name` may only contain ASCII letters, digits, `-`, and `_`",
             span,
         ));

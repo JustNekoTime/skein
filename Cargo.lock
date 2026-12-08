@@ -291,6 +291,7 @@ version = "0.2.1"
 dependencies = [
  "pl-ast",
  "pl-codegen",
+ "pl-diagnostics",
  "pl-interp",
  "pl-ir",
  "pl-lexer",
@@ -315,11 +316,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pl-diagnostics"
+version = "0.2.1"
+
+[[package]]
 name = "pl-interp"
 version = "0.2.1"
 dependencies = [
  "libc",
  "pl-ast",
+ "pl-diagnostics",
  "pl-lexer",
  "pl-logic",
  "pl-parser",
@@ -338,6 +344,9 @@ dependencies = [
 [[package]]
 name = "pl-lexer"
 version = "0.2.1"
+dependencies = [
+ "pl-diagnostics",
+]
 
 [[package]]
 name = "pl-logic"
@@ -352,6 +361,7 @@ name = "pl-parser"
 version = "0.2.1"
 dependencies = [
  "pl-ast",
+ "pl-diagnostics",
  "pl-lexer",
 ]
 
@@ -360,6 +370,7 @@ name = "pl-project"
 version = "0.2.1"
 dependencies = [
  "pl-ast",
+ "pl-diagnostics",
  "pl-lexer",
  "pl-parser",
 ]
@@ -369,6 +380,7 @@ name = "pl-types"
 version = "0.2.1"
 dependencies = [
  "pl-ast",
+ "pl-diagnostics",
  "pl-lexer",
  "pl-parser",
 ]
