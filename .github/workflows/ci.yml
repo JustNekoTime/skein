@@ -32,3 +32,28 @@ jobs:
 
       - name: Run the verification gate
         run: ./scripts/verify.sh
+
+  msrv:
+    name: Minimum supported Rust (1.85)
+    runs-on: ubuntu-latest
+    # rust-toolchain.toml selects `stable` for local builds; RUSTUP_TOOLCHAIN
+    # takes precedence over that file so this job really uses the MSRV.
+    env:
+      RUSTUP_TOOLCHAIN: 1.85.0
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust 1.85
+        uses: dtolnay/rust-toolchain@1.85.0
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+
+      - name: Confirm the toolchain in use
+        run: cargo --version
+
+      - name: Check the workspace builds on the MSRV
+        run: cargo check --workspace --all-targets --locked
