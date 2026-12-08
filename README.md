@@ -90,7 +90,8 @@ cargo build --release --locked -p pl-cli
 
 See [docs/release.md](docs/release.md) for versioning, artifact layout, and
 the release checklist. The full verification gate is `./scripts/verify.sh`
-(331 tests, clippy, and every example built natively for x86-64 and ARM64).
+(331 tests, clippy, and every example — nested directories included — built
+natively for x86-64 and ARM64).
 
 Skein requires Rust 1.85+ and a Linux x86-64 or ARM64 host. On an ARM64 host,
 `skn build` targets ARM64 by default. On x86-64, pass `--target aarch64` to
@@ -542,6 +543,7 @@ crates/
   pl-parser/   # recursive descent, diagnostics
   pl-types/    # M2-M8: HM, ADTs, traits, records, move/linear/borrow/NLL, stdlib
   pl-interp/   # M1-M8 tree-walking interpreter, async, logic, stdlib, tracing
+  pl-logic/    # M5: relations, unification, SLG tabling
   pl-ir/       # M4a: core IR and lowering from the AST
   pl-project/  # `skein.skn` manifest, project discovery, build paths
   pl-codegen/  # Cranelift, x86-64/ARM64 syscalls/backtraces, DWARF, ELF linker
@@ -602,7 +604,7 @@ examples/
   elf_patch.kn
   network/echo_server.kn
 crates/pl-parser/tests/
-  examples.rs  # every example must parse
+  examples.rs  # every example must parse (recursive)
 ```
 
 ## Roadmap
