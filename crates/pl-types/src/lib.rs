@@ -738,7 +738,7 @@ impl Checker {
         for (decl, module) in decls {
             let name = decl.name.name.clone();
             if self.type_defs.contains_key(&name) {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::duplicate(
                     format!("type `{name}` is already declared"),
                     decl.name.span,
                 ));
@@ -854,7 +854,7 @@ impl Checker {
                     continue;
                 };
                 if !item.is_pub && item.module != module {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::visibility(
                         format!("`{qualified}` is not a public type"),
                         use_decl.span,
                     ));
@@ -967,7 +967,7 @@ impl Checker {
         }
 
         if !self.resolving_types.insert(name.to_string()) {
-            return Err(Diagnostic::type_error(
+            return Err(Diagnostic::declaration(
                 format!("cyclic type `{name}`"),
                 Span::default(),
             ));
@@ -975,7 +975,7 @@ impl Checker {
 
         let Some(expr) = expr else {
             self.resolving_types.remove(name);
-            return Err(Diagnostic::type_error(
+            return Err(Diagnostic::declaration(
                 format!("type `{name}` has no body"),
                 Span::default(),
             ));
@@ -994,7 +994,7 @@ impl Checker {
                     TypeExpr::Named { .. } => vec![expr.clone()],
                     _ => {
                         self.resolving_types.remove(name);
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::declaration(
                             "an ADT must be a sum of variants",
                             expr.span(),
                         ));
@@ -1004,14 +1004,17 @@ impl Checker {
                 for variant in &variants {
                     let TypeExpr::Named { path, args, .. } = variant else {
                         self.resolving_types.remove(name);
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::declaration(
                             "an ADT variant must have a name",
                             variant.span(),
                         ));
                     };
                     let Some(variant_name) = path.last().map(|p| p.name.clone()) else {
                         self.resolving_types.remove(name);
-                        return Err(Diagnostic::type_error("empty variant name", variant.span()));
+                        return Err(Diagnostic::declaration(
+                            "empty variant name",
+                            variant.span(),
+                        ));
                     };
                     let mut fields = Vec::new();
                     for arg in args {
@@ -1043,7 +1046,7 @@ impl Checker {
                 let tail = if *open {
                     match tail {
                         Some(ident) => Some(*param_map.get(&ident.name).ok_or_else(|| {
-                            Diagnostic::type_error(
+                            Diagnostic::declaration(
                                 format!("row variable `{}` is not declared", ident.name),
                                 ident.span,
                             )
@@ -1093,7 +1096,7 @@ impl Checker {
             }
             TypeExpr::Named { path, args, span } => {
                 let Some(name) = path.last().map(|p| p.name.clone()) else {
-                    return Err(Diagnostic::type_error("empty type name", *span));
+                    return Err(Diagnostic::declaration("empty type name", *span));
                 };
                 let full = path
                     .iter()
@@ -1101,7 +1104,7 @@ impl Checker {
                     .collect::<Vec<_>>()
                     .join("::");
                 if !self.type_visible_from(&name, &full) {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::visibility(
                         format!("type `{full}` is not visible from the current module"),
                         *span,
                     ));
@@ -1109,7 +1112,7 @@ impl Checker {
 
                 if let Some(def) = self.type_defs.get(&name) {
                     if def.params.len() != args.len() {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::arity(
                             format!(
                                 "type `{name}` expects {} parameters, got {}",
                                 def.params.len(),
@@ -1170,7 +1173,7 @@ impl Checker {
                             if let Some(suggestion) = self.suggest_type(&name) {
                                 message.push_str(&format!("; did you mean `{suggestion}`?"));
                             }
-                            Err(Diagnostic::type_error(message, *span)
+                            Err(Diagnostic::unknown_name(message, *span)
                                 .with_code(ErrorCode::UnknownName))
                         }
                     };
@@ -1205,7 +1208,7 @@ impl Checker {
                         if let Some(suggestion) = self.suggest_type(&name) {
                             message.push_str(&format!("; did you mean `{suggestion}`?"));
                         }
-                        Err(Diagnostic::type_error(message, *span)
+                        Err(Diagnostic::unknown_name(message, *span)
                             .with_code(ErrorCode::UnknownName))
                     }
                 }
@@ -1223,7 +1226,7 @@ impl Checker {
                 let tail = if *open {
                     match tail {
                         Some(ident) => Some(*params.get(&ident.name).ok_or_else(|| {
-                            Diagnostic::type_error(
+                            Diagnostic::declaration(
                                 format!("row variable `{}` is not declared", ident.name),
                                 ident.span,
                             )
@@ -1246,7 +1249,7 @@ impl Checker {
                 Ok(Type::Tuple(resolved))
             }
             TypeExpr::Unit { .. } => Ok(Type::Unit),
-            TypeExpr::Sum { span, .. } => Err(Diagnostic::type_error(
+            TypeExpr::Sum { span, .. } => Err(Diagnostic::declaration(
                 "type sums are only allowed in a `type` declaration",
                 *span,
             )),
@@ -1980,13 +1983,13 @@ impl Checker {
             self.current_module = module.clone();
             let name = decl.name.name.clone();
             if self.traits.contains_key(&name) {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::duplicate(
                     format!("trait `{name}` is already declared"),
                     decl.name.span,
                 ));
             }
             if decl.params.len() != 1 {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::declaration(
                     "in v1, a trait must have exactly one type parameter",
                     decl.name.span,
                 ));
@@ -2001,13 +2004,13 @@ impl Checker {
             for method in &decl.methods {
                 let method_name = method.name.name.clone();
                 if self.globals.contains_key(&method_name) {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::duplicate(
                         format!("method `{method_name}` conflicts with an existing name"),
                         method.name.span,
                     ));
                 }
                 if !self.trait_method_names.insert(method_name.clone()) {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::duplicate(
                         format!("trait method `{method_name}` is already declared"),
                         method.name.span,
                     ));
@@ -2112,7 +2115,7 @@ impl Checker {
                     continue;
                 };
                 if !item.is_pub && item.module != module {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::visibility(
                         format!("`{qualified}` is not a public trait"),
                         use_decl.span,
                     ));
@@ -2184,7 +2187,7 @@ impl Checker {
             self.current_module = module;
             let trait_name = decl.trait_name.name.clone();
             if !self.trait_visible_from(&trait_name) {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::visibility(
                     format!("trait `{trait_name}` is not visible from the current module"),
                     decl.trait_name.span,
                 ));
@@ -2228,7 +2231,7 @@ impl Checker {
             let impl_ty = self.resolve_type_expr(&decl.trait_args[0], &type_map)?;
             if type_vars.is_empty() {
                 if !is_concrete_impl_type(&impl_ty) {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::declaration(
                         "impl currently supports only concrete primitive/ADT types \
                          or generic parameters via `impl[T]`",
                         decl.trait_args[0].span(),
@@ -2238,7 +2241,7 @@ impl Checker {
                 let mut used = HashSet::new();
                 impl_ty.free_vars(&mut used);
                 if !type_vars.iter().any(|var| used.contains(var)) {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::declaration(
                         "generic impl does not use its type parameters",
                         decl.span,
                     ));
@@ -2249,7 +2252,7 @@ impl Checker {
                 .iter()
                 .any(|existing| existing.trait_name == trait_name && existing.ty == impl_ty)
             {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::duplicate(
                     "duplicate impl for this type",
                     decl.span,
                 ));
@@ -2269,19 +2272,19 @@ impl Checker {
                     if trait_method.has_default {
                         continue;
                     }
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::declaration(
                         format!("impl is missing method `{}`", trait_method.name),
                         decl.span,
                     ));
                 };
                 if !function.type_params.is_empty() {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::declaration(
                         "generic methods in impls are not supported yet",
                         function.span,
                     ));
                 }
                 if function.is_async {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::declaration(
                         "async methods in impls are not supported yet",
                         function.span,
                     ));
@@ -2296,7 +2299,7 @@ impl Checker {
                 let expected_ret = subst_type(&trait_method.ret, &subst);
 
                 if function.params.len() != expected_params.len() {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::arity(
                         format!(
                             "method `{}` expects {} parameters",
                             trait_method.name,
@@ -2363,7 +2366,7 @@ impl Checker {
 
             for function in &decl.methods {
                 if !method_names.contains(&function.name.name) {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::declaration(
                         format!(
                             "method `{}` is not declared in trait `{trait_name}`",
                             function.name.name
@@ -2410,7 +2413,7 @@ impl Checker {
                 )
                 .is_some()
             {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::duplicate(
                     format!("relation `{}` is already declared", decl.name.name),
                     decl.name.span,
                 ));
@@ -2491,7 +2494,7 @@ impl Checker {
         let mut record_fields = Vec::new();
         for name in fields {
             let Some(ty) = vars.get(&name) else {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::logic_clause(
                     format!("could not infer the type of logic variable `?{name}`"),
                     span,
                 ));
@@ -2579,7 +2582,7 @@ impl Checker {
                                 let mut branch_sorted = branch_fields.clone();
                                 branch_sorted.sort();
                                 if sorted != branch_sorted {
-                                    return Err(Diagnostic::type_error(
+                                    return Err(Diagnostic::logic_clause(
                                         "or branches bind different ?variables",
                                         *span,
                                     ));
@@ -2607,7 +2610,7 @@ impl Checker {
                 self.check_logic_goal(goal, &mut inner_vars, None)?;
                 for name in logic_goal_vars(goal) {
                     if !vars.contains_key(&name) {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::logic_clause(
                             format!("`not`: variable `{name}` must be bound before not"),
                             *span,
                         ));
@@ -2618,7 +2621,7 @@ impl Checker {
             LogicGoal::Is { target, expr, span } => {
                 let ty = self.logic_arith_type(expr, vars, *span)?;
                 let LogicTerm::Var { name, .. } = target else {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::logic_clause(
                         "`is` expects a variable on the left",
                         *span,
                     ));
@@ -2686,7 +2689,7 @@ impl Checker {
             Expr::Int { .. } => Ok(Type::Int(IntWidth::I64)),
             Expr::Float { .. } => Ok(Type::Float),
             Expr::Ident(ident) => vars.get(&ident.name).cloned().ok_or_else(|| {
-                Diagnostic::type_error(
+                Diagnostic::logic_clause(
                     format!("`is`: variable `{}` must be bound", ident.name),
                     span,
                 )
@@ -2718,7 +2721,7 @@ impl Checker {
                     Ok(Type::Int(IntWidth::I64))
                 }
             }
-            other => Err(Diagnostic::type_error(
+            other => Err(Diagnostic::logic_clause(
                 format!("`is`: unsupported expression {}", other.span().start),
                 span,
             )),
@@ -2749,7 +2752,7 @@ impl Checker {
             }
 
             if type_map.len() != decl.type_params.len() {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::declaration(
                     "type parameters must have distinct names",
                     decl.name.span,
                 ));
@@ -2769,7 +2772,7 @@ impl Checker {
                         ));
                     }
                     if !self.trait_visible_from(&bound.name) {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::visibility(
                             format!(
                                 "trait `{}` is not visible from the current module",
                                 bound.name
@@ -2791,7 +2794,7 @@ impl Checker {
                 None => self.fresh(),
             };
             if self.trait_method_names.contains(&decl.name.name) {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::duplicate(
                     format!(
                         "function name `{}` conflicts with a trait method",
                         decl.name.name
@@ -2823,7 +2826,7 @@ impl Checker {
             };
             if let Some(previous) = self.function_modules.get(&decl.name.name) {
                 if previous.module != module {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::duplicate(
                         format!(
                             "function `{}` is declared both as `{}` and as `{}`",
                             decl.name.name, previous.qualified, qualified
@@ -2888,7 +2891,7 @@ impl Checker {
                     continue;
                 };
                 if !item.is_pub && item.module != module {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::visibility(
                         format!("`{qualified}` is not a public function"),
                         use_decl.span,
                     ));
@@ -2959,7 +2962,7 @@ impl Checker {
                     "sync" => "Sync",
                     other => {
                         errors.push(
-                            Diagnostic::type_error(
+                            Diagnostic::unknown_attribute(
                                 format!("unknown attribute `@{other}`"),
                                 attribute.span,
                             )
@@ -2970,7 +2973,7 @@ impl Checker {
                 };
                 if !self.type_decl_supports_trait(&ty, trait_name) {
                     errors.push(
-                        Diagnostic::type_error(
+                        Diagnostic::trait_bound(
                             format!(
                                 "`@{name_attr}`: type `{name}` has fields that do not implement {trait_name}"
                             ),
@@ -3063,7 +3066,7 @@ impl Checker {
                     "sync" => "Sync",
                     other => {
                         errors.push(
-                            Diagnostic::type_error(
+                            Diagnostic::unknown_attribute(
                                 format!("unknown attribute `@{other}`"),
                                 attribute.span,
                             )
@@ -3077,7 +3080,7 @@ impl Checker {
                     let ty = self.resolve(param);
                     if !self.type_satisfies_attribute(&ty, trait_name) {
                         errors.push(
-                            Diagnostic::type_error(
+                            Diagnostic::trait_bound(
                                 format!("`@{name}`: type {ty} is not {trait_name}"),
                                 attribute.span,
                             )
@@ -3089,7 +3092,7 @@ impl Checker {
                 let ret = self.resolve(&function.ret);
                 if !self.type_satisfies_attribute(&ret, trait_name) {
                     errors.push(
-                        Diagnostic::type_error(
+                        Diagnostic::trait_bound(
                             format!("`@{name}`: return type {ret} is not {trait_name}"),
                             attribute.span,
                         )
@@ -3484,11 +3487,11 @@ impl Checker {
             {
                 return match (&return_lifetime, &param.lifetime) {
                     (Some(ret), Some(param_life)) if ret == param_life => Ok(()),
-                    (Some(ret), Some(param_life)) => Err(Diagnostic::type_error(
+                    (Some(ret), Some(param_life)) => Err(Diagnostic::linearity(
                         format!("lifetime mismatch: returning '{ret}, parameter is '{param_life}"),
                         span,
                     )),
-                    (Some(ret), None) => Err(Diagnostic::type_error(
+                    (Some(ret), None) => Err(Diagnostic::linearity(
                         format!("returning &'{ret} requires an explicit lifetime on the parameter"),
                         span,
                     )),
@@ -3593,7 +3596,7 @@ impl Checker {
             .map(|owner| matches!(self.resolve(&owner.ty), Type::Str))
             .unwrap_or(false);
         if mutable && !path.is_empty() && root_is_str {
-            return Err(Diagnostic::type_error(
+            return Err(Diagnostic::linearity(
                 "cannot take `&mut` of a string index: UTF-8",
                 span,
             ));
@@ -3629,7 +3632,7 @@ impl Checker {
                         ));
                     }
                     _ => {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::linearity(
                             format!("cannot take `&mut {root}`"),
                             span,
                         ));
@@ -3646,7 +3649,7 @@ impl Checker {
                         ));
                     }
                     OwnerState::MutBorrowed => {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::linearity(
                             format!("cannot take `&{root}`: there is already a `&mut`"),
                             span,
                         ));
@@ -3679,7 +3682,7 @@ impl Checker {
                     .iter()
                     .any(|existing| paths_conflict(existing, &path));
                 if conflict {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::linearity(
                         format!("cannot take `&{place}`: there is already a `&mut`"),
                         span,
                     ));
@@ -3766,7 +3769,7 @@ impl Checker {
                 let reference = self.infer_expr(expr)?;
                 match self.resolve(&reference) {
                     Type::Ref { inner, .. } => Ok(*inner),
-                    other => Err(Diagnostic::type_error(
+                    other => Err(Diagnostic::linearity(
                         format!("cannot dereference {other}"),
                         *span,
                     )),
@@ -3789,7 +3792,7 @@ impl Checker {
                     return Ok(ty.clone());
                 }
                 let Some(tail) = tail else {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::unknown_name(
                         format!("record has no field `{}`", field.name),
                         span,
                     ));
@@ -3822,7 +3825,7 @@ impl Checker {
                 )?;
                 Ok(field_ty)
             }
-            other => Err(Diagnostic::type_error(
+            other => Err(Diagnostic::type_mismatch(
                 format!("cannot access a field on {other}"),
                 span,
             )),
@@ -3844,7 +3847,7 @@ impl Checker {
                     if index >= 0 && (index as usize) < items.len() {
                         Ok(items[index as usize].clone())
                     } else {
-                        Err(Diagnostic::type_error("tuple index out of range", span))
+                        Err(Diagnostic::arity("tuple index out of range", span))
                     }
                 } else {
                     Err(Diagnostic::arity("tuple index must be a literal", span))
@@ -3880,7 +3883,7 @@ impl Checker {
                         inner.push(ch);
                     }
                     if !closed {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::declaration(
                             "unterminated interpolation in string",
                             span,
                         ));
@@ -3908,12 +3911,12 @@ impl Checker {
                         if let Some(suggestion) = self.suggest_name(name) {
                             message.push_str(&format!("; did you mean `{suggestion}`?"));
                         }
-                        Diagnostic::type_error(message, span)
+                        Diagnostic::unknown_name(message, span)
                     })?;
                     let ty = self.instantiate(&scheme);
                     let resolved = self.resolve(&ty);
                     if !builtin_type_supports_trait(&resolved, "Show") {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::trait_bound(
                             format!("value `{name}` cannot be interpolated: no Show"),
                             span,
                         ));
@@ -4379,7 +4382,7 @@ impl Checker {
                                 .get(&unresolved)
                                 .cloned()
                                 .unwrap_or_else(|| format!("t{}", unresolved.0));
-                            return Err(Diagnostic::type_error(
+                            return Err(Diagnostic::trait_bound(
                                 format!("could not prove bound `{trait_name}` for {name}"),
                                 *span,
                             ));
@@ -4389,7 +4392,7 @@ impl Checker {
                 ty => {
                     for trait_name in traits {
                         if !self.type_supports_trait(&ty, trait_name) {
-                            return Err(Diagnostic::type_error(
+                            return Err(Diagnostic::trait_bound(
                                 format!("type {ty} does not implement `{trait_name}`"),
                                 *span,
                             ));
@@ -4606,13 +4609,13 @@ impl Checker {
                         match self.resolve(&reference) {
                             Type::Ref { mutable: true, .. } => {}
                             Type::Ref { mutable: false, .. } => {
-                                return Err(Diagnostic::type_error(
+                                return Err(Diagnostic::linearity(
                                     "cannot write through `&T`; `&mut T` is required",
                                     *span,
                                 ));
                             }
                             other => {
-                                return Err(Diagnostic::type_error(
+                                return Err(Diagnostic::linearity(
                                     format!("cannot dereference {other}"),
                                     *span,
                                 ));
@@ -4621,7 +4624,7 @@ impl Checker {
                         self.unify_or(&target_ty, &value_ty, *span)?;
                         Ok(Type::Unit)
                     }
-                    other => Err(Diagnostic::type_error(
+                    other => Err(Diagnostic::declaration(
                         "assignment is only supported for variables",
                         other.span(),
                     )),
@@ -4631,7 +4634,7 @@ impl Checker {
             Stmt::Return { value, span } => {
                 if let Some(Expr::Lambda { body, .. }) = value {
                     if self.lambda_captures_ref(body) {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::linearity(
                             "cannot return a closure that captures a reference (M3g)",
                             *span,
                         ));
@@ -4643,7 +4646,7 @@ impl Checker {
                 };
                 let ret =
                     self.current_return.last().cloned().ok_or_else(|| {
-                        Diagnostic::type_error("`return` outside a function", *span)
+                        Diagnostic::declaration("`return` outside a function", *span)
                     })?;
                 if contains_ref(&value_ty) {
                     let Some(expr) = value else {
@@ -4701,7 +4704,7 @@ impl Checker {
                         inner
                     }
                     other => {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::type_mismatch(
                             format!("`for` cannot iterate over {other}"),
                             *span,
                         ));
@@ -4754,7 +4757,7 @@ impl Checker {
                     .rev()
                     .any(|scope| scope.contains_key(&ident.name));
                 if !is_local && !self.variant_visible_from(&ident.name, false) {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::visibility(
                         format!(
                             "variant `{}` is not visible from the current module",
                             ident.name
@@ -4770,7 +4773,7 @@ impl Checker {
                             } else {
                                 format!("module `{}`", self.current_module.join("::"))
                             };
-                            return Err(Diagnostic::type_error(
+                            return Err(Diagnostic::visibility(
                                 format!(
                                     "function `{}` is not visible from {from}; add `use {}`",
                                     ident.name, visibility.qualified
@@ -4805,7 +4808,7 @@ impl Checker {
                     .map(|segment| segment.name.as_str())
                     .unwrap_or("");
                 if !self.variant_visible_from(last_name, segments.len() > 1) {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::visibility(
                         format!("variant `{last_name}` is not visible from the current module"),
                         *span,
                     ));
@@ -4815,7 +4818,7 @@ impl Checker {
                         && visibility.module != self.current_module
                         && !self.current_module.starts_with(&visibility.module)
                     {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::visibility(
                             format!("function `{full}` is not public"),
                             *span,
                         ));
@@ -4833,7 +4836,7 @@ impl Checker {
                     if let Some(suggestion) = suggestion {
                         message.push_str(&format!("; did you mean `{suggestion}`?"));
                     }
-                    Diagnostic::type_error(message, *span)
+                    Diagnostic::unknown_name(message, *span)
                 })?;
                 Ok(self.instantiate(&scheme))
             }
@@ -4984,7 +4987,7 @@ impl Checker {
             } => {
                 let subject_ty = self.infer_expr(scrutinee)?;
                 if arms.is_empty() {
-                    return Err(Diagnostic::type_error("`match` with no arms", *span));
+                    return Err(Diagnostic::declaration("`match` with no arms", *span));
                 }
 
                 let before = self.snapshot_owners();
@@ -5048,7 +5051,7 @@ impl Checker {
                     if let Some(suggestion) = self.suggest_name(&name.name) {
                         message.push_str(&format!("; did you mean `{suggestion}`?"));
                     }
-                    Diagnostic::type_error(message, *span)
+                    Diagnostic::unknown_name(message, *span)
                 })?;
                 Ok(self.instantiate(&scheme))
             }
@@ -5061,7 +5064,7 @@ impl Checker {
                             .iter()
                             .any(|stmt| count_uses_stmt(stmt, name, false).0 > 0);
                         if used && !self.type_supports_trait(&owner.ty, "Send") {
-                            return Err(Diagnostic::type_error(
+                            return Err(Diagnostic::trait_bound(
                                 format!(
                                     "spawn: captured value `{name}` of type {} is not Send",
                                     owner.ty
@@ -5073,7 +5076,7 @@ impl Checker {
                 }
                 let ty = self.infer_block(block)?;
                 if !self.type_supports_trait(&ty, "Send") {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::trait_bound(
                         format!("spawn: result of type {ty} is not Send"),
                         *span,
                     ));
@@ -5086,7 +5089,7 @@ impl Checker {
                     Type::Adt(name, args) if name == "Task" && args.len() == 1 => {
                         Ok(args[0].clone())
                     }
-                    other => Err(Diagnostic::type_error(
+                    other => Err(Diagnostic::type_mismatch(
                         format!("await expects Task[T], got {other}"),
                         *span,
                     )),
@@ -5229,7 +5232,7 @@ impl Checker {
             .current_return
             .last()
             .cloned()
-            .ok_or_else(|| Diagnostic::type_error("`?` outside a function", span))?;
+            .ok_or_else(|| Diagnostic::declaration("`?` outside a function", span))?;
 
         match resolved {
             Type::Adt(name, args) if name == "Result" && args.len() == 2 => {
@@ -5245,11 +5248,11 @@ impl Checker {
                 self.unify_or(&ret, &expected, span)?;
                 Ok(value)
             }
-            Type::Var(_) => Err(Diagnostic::type_error(
+            Type::Var(_) => Err(Diagnostic::inference(
                 "could not infer Result/Option for `?`",
                 span,
             )),
-            other => Err(Diagnostic::type_error(
+            other => Err(Diagnostic::type_mismatch(
                 format!("`?` is only applicable to Result/Option, got {other}"),
                 span,
             )),
@@ -5461,7 +5464,7 @@ impl Checker {
             Pattern::Wildcard { .. } => Ok(()),
             Pattern::Ident(ident) => {
                 if !self.variant_visible_from(&ident.name, false) {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::visibility(
                         format!(
                             "variant `{}` is not visible from the current module",
                             ident.name
@@ -5573,7 +5576,7 @@ impl Checker {
                 for (name, pattern) in fields {
                     let Some((_, ty)) = field_types.iter().find(|(field, _)| field == &name.name)
                     else {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::unknown_name(
                             format!("record has no field `{}`", name.name),
                             *span,
                         ));
@@ -8348,6 +8351,19 @@ fn main() { println(secret()) }"#,
             ),
             ("fn main() {\n  let x = 1 | 2\n}", ErrorCode::Effect),
             ("fn main() { let x = missing_name }", ErrorCode::UnknownName),
+            (
+                "type A = Int\ntype A = Str\nfn main() {}",
+                ErrorCode::Duplicate,
+            ),
+            (
+                "mod inner { fn hidden() -> Int { 1 } }\nfn main() { println(inner::hidden()) }",
+                ErrorCode::Visibility,
+            ),
+            ("fn main() {\n  match 1 {}\n}", ErrorCode::Declaration),
+            (
+                "fn main() {\n  let f = (x -> x)\n  println(\"{f}\")\n}",
+                ErrorCode::TraitBound,
+            ),
         ] {
             let error = check_src(source).unwrap_err();
             assert_eq!(error.code, expected, "{source}\n{error:?}");

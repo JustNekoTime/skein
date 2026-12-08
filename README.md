@@ -442,7 +442,8 @@ design notes are in `docs/design.md`.
   TCP line, 1M items for `range`), and the native ceilings are checked after the
   runtime stub returned.
 - Diagnostics carry stable codes owned by `pl-diagnostics`
-  (`SKN0001/0002/0100/0101/0102/0103/0104/0105/0106/0107/0108/0200/0300/0301/0400`), print a span and a
+  (`SKN0001/0002/0100/0101/0102/0103/0104/0105/0106/0107/0108/0109/0110/0111/0112/0113/0114/`
+  `0200/0300/0301/0400`), print a span and a
   suggestion, and collect several independent errors per `skn check` — per
   declaration and per function, at statement level. Only the first error inside
   a single expression is reported, and most type errors still share `SKN0100`.

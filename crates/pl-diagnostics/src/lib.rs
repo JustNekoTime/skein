@@ -73,6 +73,18 @@ pub enum ErrorCode {
     UnknownAttribute,
     /// The type checker saw an attribute that does not match the type.
     AttributeMismatch,
+    /// A declaration collides with one that already exists.
+    Duplicate,
+    /// A name exists but is not visible from this module.
+    Visibility,
+    /// A declaration is malformed or uses a form the compiler does not support.
+    Declaration,
+    /// A logic clause is ill-formed (`is`/`not`/`?` variables).
+    LogicClause,
+    /// A required trait bound is missing (`Show`, `Send`, a user trait).
+    TraitBound,
+    /// The checker could not infer enough to continue.
+    Inference,
     /// The interpreter failed at run time.
     Runtime,
     /// Solving a logic query failed.
@@ -98,6 +110,12 @@ impl ErrorCode {
             ErrorCode::UnknownName => "SKN0101",
             ErrorCode::UnknownAttribute => "SKN0105",
             ErrorCode::AttributeMismatch => "SKN0106",
+            ErrorCode::Duplicate => "SKN0109",
+            ErrorCode::Visibility => "SKN0110",
+            ErrorCode::Declaration => "SKN0111",
+            ErrorCode::LogicClause => "SKN0112",
+            ErrorCode::TraitBound => "SKN0113",
+            ErrorCode::Inference => "SKN0114",
             ErrorCode::Runtime => "SKN0200",
             ErrorCode::Logic => "SKN0300",
             ErrorCode::Codegen => "SKN0301",
@@ -180,6 +198,38 @@ impl Diagnostic {
         Self::new(ErrorCode::UnknownName, message, span)
     }
 
+    pub fn duplicate(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::Duplicate, message, span)
+    }
+
+    pub fn visibility(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::Visibility, message, span)
+    }
+
+    pub fn declaration(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::Declaration, message, span)
+    }
+
+    pub fn logic_clause(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::LogicClause, message, span)
+    }
+
+    pub fn trait_bound(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::TraitBound, message, span)
+    }
+
+    pub fn inference(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::Inference, message, span)
+    }
+
+    pub fn unknown_attribute(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::UnknownAttribute, message, span)
+    }
+
+    pub fn attribute_mismatch(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::AttributeMismatch, message, span)
+    }
+
     pub fn manifest(message: impl Into<String>, span: Span) -> Self {
         Self::new(ErrorCode::Manifest, message, span)
     }
@@ -218,6 +268,12 @@ mod tests {
         assert_eq!(ErrorCode::AttributeMismatch.as_str(), "SKN0106");
         assert_eq!(ErrorCode::Effect.as_str(), "SKN0107");
         assert_eq!(ErrorCode::Pattern.as_str(), "SKN0108");
+        assert_eq!(ErrorCode::Duplicate.as_str(), "SKN0109");
+        assert_eq!(ErrorCode::Visibility.as_str(), "SKN0110");
+        assert_eq!(ErrorCode::Declaration.as_str(), "SKN0111");
+        assert_eq!(ErrorCode::LogicClause.as_str(), "SKN0112");
+        assert_eq!(ErrorCode::TraitBound.as_str(), "SKN0113");
+        assert_eq!(ErrorCode::Inference.as_str(), "SKN0114");
         assert_eq!(ErrorCode::Runtime.as_str(), "SKN0200");
         assert_eq!(ErrorCode::Logic.as_str(), "SKN0300");
         assert_eq!(ErrorCode::Codegen.as_str(), "SKN0301");
