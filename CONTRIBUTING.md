@@ -7,8 +7,9 @@ so feedback, bug reports, and focused patches are welcome.
 
 Skein needs Rust 1.85+ on Linux x86-64 or ARM64. `rust-toolchain.toml`
 selects `stable` with `rustfmt` and `clippy`; the declared MSRV is enforced by
-the `msrv` CI job (`cargo check --workspace --all-targets --locked` on 1.85.0),
-so raising the MSRV means bumping `rust-version` in the workspace manifest.
+the `msrv` CI job, which overrides that file and runs
+`cargo check --workspace --all-targets --locked` on 1.85.0. Raising the MSRV
+means bumping `rust-version` in the workspace manifest and this job together.
 
 ```sh
 cargo build
