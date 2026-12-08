@@ -301,18 +301,19 @@ fn run(mut command: Command, stdin: &str) -> Outcome {
 
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        match child
-            .try_wait()
-            .unwrap_or_else(|error| panic!("cannot wait for {program}: {error}"))
-        {
-            Some(_) => break,
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("{program} did not finish within {TIMEOUT:?}");
-            }
-            None => std::thread::sleep(Duration::from_millis(5)),
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(error) => panic!("cannot wait for {program}: {error}"),
         }
+
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{program} did not finish within {TIMEOUT:?}");
+        }
+
+        std::thread::sleep(Duration::from_millis(5));
     }
 
     let output = child
@@ -335,8 +336,8 @@ fn skn() -> &'static str {
 }
 
 fn collect_examples(dir: &Path, root: &Path, found: &mut Vec<String>) {
-    let entries =
-        fs::read_dir(dir).unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()));
+    let entries = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()));
 
     for entry in entries {
         let path = entry.expect("example entry").path();
@@ -350,7 +351,8 @@ fn collect_examples(dir: &Path, root: &Path, found: &mut Vec<String>) {
 }
 
 fn describe(case: &Case) -> String {
-    let mut text = format!("examples/{}", case.file);
+    let file = case.file;
+    let mut text = format!("examples/{file}");
     if !case.args.is_empty() {
         text.push_str(&format!(" args {:?}", case.args));
     }
