@@ -67,7 +67,8 @@ in the README/design documents:
   `cut`/`not` remain on the SCC-level bottom-up fallback. Answer subsumption
   applies restraint immediately and compacts tables after the fixpoint.
 - **Diagnostics:** stable codes
-  `SKN0001/SKN0002/SKN0100/SKN0101/SKN0105/SKN0106/SKN0200/SKN0300/SKN0301/SKN0400`,
+  `SKN0001/SKN0002/SKN0100/SKN0101/SKN0102/SKN0103/SKN0104/SKN0105/SKN0106/`
+  `SKN0107/SKN0108/SKN0200/SKN0300/SKN0301/SKN0400`,
   all owned by `pl-diagnostics` (`ErrorCode`), so a code cannot be invented at a
   call site;
   multiple errors are collected across independent declarations/functions
@@ -155,12 +156,13 @@ expected root (on Android `/data/data/...` is a symlink to `/data/user/0/...`).
 
 ### Still open
 
-- **The long tail of type-error codes.** `pl-diagnostics` owns `Span`, `ErrorCode`
-  and `Diagnostic`, the four struct copies are gone, and `CheckOutput` no longer
-  carries parallel vectors — but 143 of the 152 type-checker sites still report the
-  generic `SKN0100`. Giving each its own code needs a pass over the messages
-  themselves: which categories users should be able to filter on is a design
-  decision, not a rename.
+- **The long tail of type-error codes.** The categories exist and the common
+  failures carry them: `SKN0101` unknown name, `SKN0102` type mismatch, `SKN0103`
+  arity, `SKN0104` linearity, `SKN0105`/`SKN0106` attributes, `SKN0107` effect,
+  `SKN0108` pattern. Unification failures are typed (`UnifyError::Arity` vs
+  `Mismatch`), not classified by message text. 82 of the ~150 type-checker sites
+  still report the generic `SKN0100`; each remaining category needs its own
+  decision about what users should be able to filter on.
 - **Native read ceilings are post-hoc.** `read_file`/`read_file_bytes`,
   `read_stdin_bytes` and `tcp_read_line` check the length after the runtime stub
   returned, so the error matches the interpreter but the allocation already

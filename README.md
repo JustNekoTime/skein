@@ -347,191 +347,105 @@ cargo build
 cargo test
 ```
 
-## Known limitations (M3)
+## Known limitations
 
-- Pipelines are typed with row-polymorphic stack effects: values accumulate
-  on the stack, each stage consumes the top values, and `..a` is preserved.
-  Native lowering supports `map`/`where`/`fold`/`each`, sections, and
-  `\name`, but row-polymorphic stack effects (`add`/`dup`) are interpreter-
-  only for now.
-- Modules (`mod`/`use`) do not have full visibility yet: names coexist
-  globally; `pub` is parsed but does not restrict access. (See M10 for the
-  current module visibility implementation.)
-- NLL covers direct references, copies, loops, `if`/`match`, and saved
-  lambdas; complex control flow is conservative, and closures that capture
-  references cannot be returned from a function.
-- Borrow splitting covers nested fields and indices; a dynamic index
-  conflicts with any other borrow of the same root.
+Current boundaries of the implementation, grouped by area. Entries that used to
+live in per-milestone sections and have since been closed are gone; the deep
+design notes are in `docs/design.md`.
+
+### Interpreter and type system
+
+- Pipelines are typed with row-polymorphic stack effects: values accumulate on
+  the stack, each stage consumes the top values, and `..a` is preserved. The
+  native backend lowers `map`/`where`/`fold`/`each`, sections and `\name`, but
+  row-polymorphic effects (`add`/`dup`) stay interpreter-only.
+- NLL covers direct references, copies, loops, `if`/`match` and saved lambdas;
+  complex control flow is conservative, and closures that capture references
+  cannot be returned from a function.
+- Borrow splitting covers nested fields and indices; a dynamic index conflicts
+  with any other borrow of the same root.
 - Strings are indexed by bytes with UTF-8 boundary checks; `&mut` on a string
   index is rejected.
-- Move state is merged across `if`/`match`; a linear value can be consumed
-  when leaving `while true { ...; break }`, while ordinary loops are
-  conservative.
-- `return` verifies that linear values in scope have been consumed.
-- Generic parameters `T` are treated as `Copy`.
-- A linear record must be annotated: `let t: Ticket = %{...}`.
-- `write` writes at the current position; `append` and `truncate` set the
-  mode; `seek` past the end of a file is rejected.
-- `sum`, `abs`, `int`, and `float` are not overloaded for every numeric type.
+- Move state is merged across `if`/`match`; `return` verifies that linear values
+  in scope have been consumed. Generic parameters `T` are treated as `Copy`, and
+  a linear record must be annotated (`let t: Ticket = %{...}`).
+- `skn run` executes the interpreter on a thread with a 128 MiB stack; recursion
+  is bounded by `MAX_CALL_DEPTH = 512` and reports "call stack overflow".
+- `sum`, `abs`, `int` and `float` are not overloaded for every numeric type.
 
-## Known limitations (M4b)
+### Native backend
 
-- Native support includes `Int`, `Bool`, `Char`, `Str`, `Bytes`, lists
+- The native subset covers `Int`, `Bool`, `Char`, `Str`, `Bytes`, lists
   (including `[[T]]`), records, monomorphic and generic ADTs, tuples,
-  pipelines/lambdas, `Option`/`Result`/`?`, and file handles.
-- Native `match` supports ADT, tuple, list, or-, and literal patterns; a
-  failing guard falls through to the fallback branch.
-- `panic` exits with code 101; `exit(code)` uses the requested code in
-  0..255.
-- `main` receives `[Str]` arguments; argv[0] is dropped and the environment
-  is not passed to `main`.
-- Output before `exit`/`panic` is not lost in either the interpreter or
-  native builds.
-- Lists and records support nested elements; empty literals work when the
-  type is known (annotation or parameter).
-- Native interpolation supports Str/Int/Bool/Char/Float/Bytes, `{{`/`}}`,
-  and Int format specs (`{n:08x}`).
-- All native integers are 64-bit; width suffixes are currently ignored.
-- Add/sub/mul/div/mod and shifts are checked natively and report a `panic`
-  diagnostic; `i8`/`i16`/`i32`/`u*` are still 64-bit.
-- `println`/`print` natively print scalars, `Bytes`, tuples, records, lists,
-  and ADTs; `show`/`str` build strings for the same types. Interpolation
-  supports scalars, Int format specs (`x`/`X`/`b`/`o`, zero-padding), and
-  `b"..."` for Bytes.
-- The ELF is split into RX code, RW data, and RW runtime/heap; section
-  headers `.text/.data/.bss/.runtime/.heap/.symtab/.strtab/.shstrtab` exist.
-- ARM64 is supported for the whole current native subset (tested through
-  qemu-aarch64).
-- DWARF/line info, envp/auxv, static TLS, and fatal signal handlers exist.
-- The allocator is a per-process free-list plus bump allocation; task chunks
-  are reused through an arena, and native `Drop` frees owned heap values.
-  Shared-arena deep-copy values live until process exit.
-- The runtime provides `_start`, `write`, `exit`, printing, heap,
-  argv/envp/auxv, TLS, signals, and `panic`; there is no unwinding, and the
-  panic backtrace uses the shadow stack added in M9.
-- Target platforms are Linux x86-64 and ARM64; envp/auxv, TLS, and fatal
-  signals were added in M10f.9.
-- `skn run` still uses the interpreter; `skn build` uses the native path.
+  pipelines/lambdas, `Option`/`Result`/`?`, file handles, `match` (ADT, tuple,
+  list, or- and literal patterns, with guards falling through), printing,
+  `show`/`str`, interpolation (scalars, Int format specs, `b"..."`) and ELF
+  sections.
+- All native integers are 64-bit; width suffixes are parsed but ignored.
+  Add/sub/mul/div/mod and shifts are checked and report a `panic` diagnostic.
+- Native async is fork-based: `spawn`/`async fn` run in separate processes and
+  results travel through a pipe; the heap lives in a shared mmap arena.
+- The native backtrace uses a shadow stack of names (4096 frames), not DWARF;
+  when the shadow stack is full, frames are silently dropped. DWARF marks
+  function starts only — there are no variable locations or DWARF expressions.
+- The allocator is a per-process free-list plus bump allocation; task chunks are
+  reused through an arena and native `Drop` frees owned values. Shared-arena
+  values live until process exit.
+- The runtime provides `_start`, `write`, `exit`, printing, heap, argv/envp/auxv,
+  TLS, signals and `panic`; there is no unwinding.
+- Target platforms are Linux x86-64 and ARM64. `skn build` without `--target`
+  picks the host architecture, and both targets can be cross-built.
 
-## Known limitations (M5)
+### Concurrency
+
+- The work-stealing pool is task-level (per-worker deque plus stealing), not
+  stackless coroutines: migration does not happen inside `await`.
+- `Task` is linear: the handle must be awaited, and dropping a task without
+  `await` is an error.
+- `Mutex`/`RwLock` expose `mutex_get`/`mutex_set`/`mutex_update` and
+  `rw_read`/`rw_write` with no guard objects; `Shared` is immutable.
+  `mutex_update` holds the lock across its callback (that is what keeps counters
+  atomic) and reports an error instead of deadlocking when the callback
+  re-enters the same mutex.
+- `cancel` interrupts blocking TCP through the epoll reactor and eventfd, and
+  blocking fs calls through the blocking pool; the fs thread itself runs to
+  completion.
+- Native TCP keeps one epoll fd per process with cached registration and
+  eventfd wakeups, falling back to polling without eventfd.
+- `tcp_accept_opt`/`tcp_read_opt` are the non-blocking primitives; the blocking
+  variants use the same reactor.
+
+### Logic
 
 - Positive tabling strata use top-down SLG with suspension/resumption and
   answer restraint; strata with `cut`/`not` fall back to SCC-level bottom-up
-  evaluation. This is sufficient for `ancestor` and grammar examples.
-- `query goal` is an alias for `solve goal`.
-- Trailing `?` variables are typed as solution fields; unbound query
-  variables are filtered out.
-- Relations are pure: I/O, mutation, and linear values are absent from logic
-  clauses by construction.
-- The native backend lowers static `solve` to `[record]`; the engine lives in
-  `pl-logic`.
+  evaluation, which is enough for the `ancestor` and grammar examples.
+- `query goal` is an alias for `solve goal`; trailing `?` variables become
+  solution fields and unbound query variables are filtered out.
+- Relations are pure: I/O, mutation and linear values are absent from clauses by
+  construction.
+- The native backend lowers static `solve` to `[record]`; the engine itself
+  lives in `pl-logic`.
 
-## Known limitations (M6)
+### Standard library, files and diagnostics
 
-- The work-stealing pool operates at the task level (per-worker deque +
-  steal), not with stackless coroutines: migration does not happen inside
-  `await`.
-- `Task` is linear: the handle must be awaited; dropping a task without
-  `await` is an error.
-- The `Mutex`/`RwLock` API is simplified to `get`/`set`/`update`, with no
-  guard objects; `Shared` is immutable.
-- `tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write` can be interrupted by
-  `cancel` through the persistent epoll reactor with eventfd.
-- Native async is fork-based: `spawn`/`async fn` run in separate processes
-  and results are passed through a pipe.
-- `--threads N` sets the worker count; the default is
-  `available_parallelism`.
-
-## Known limitations (M7)
-
-- The standard library is implemented as interpreter builtins, not as
-  `pl-std` modules; namespaces support `mod`/`use`/`pub`, group imports, and
-  aliases, but there are no runtime module objects.
-- `Bytes` is affine: reading functions take `&Bytes`, and transforming
-  functions (`bytes_patch`, `write_u32_le`, ...) return a new `Bytes`; this
-  is a copy, not an in-place mutation.
-- The ELF parser supports only ELF64 little-endian and the section table;
-  program headers, relocations, and in-place writes are not implemented.
-  `elf_patch.kn` writes a copy to the temporary directory (`TMPDIR`, or
-  `/tmp`) and does not run the patched file.
-- `read_file`/`write_file` use UTF-8 `Str`; arbitrary bytes go through
-  `read_file_bytes`/`write_file_bytes`.
-- The calculator supports integer `+`, `-`, `*`, `/`, unary minus, and
-  parentheses in a single line; Float is not supported. Division by zero
-  panics.
-- `skn run` executes the interpreter on a thread with a larger stack
-  (128 MiB); deep recursion is limited by `MAX_CALL_DEPTH = 512` and reports
-  "call stack overflow".
-- The native backend lowers ELF sections, endian, fs/Bytes, and text/fmt;
-  async is fork-based. `skn build` without `--target` selects the host
-  architecture; an ARM64 binary can be built on x86-64 and run on Termux.
-
-## Known limitations (M8)
-
-- ELF symbols (`.symtab`/`.strtab`) provide function names for `nm` and
-  `readelf`; DWARF/line tables were added in M10c.
-- The interpreter backtrace points at the function declaration, not at the
-  exact instruction.
-- Diagnostics collect several independent errors per `skn check` (by
-  declaration/function), print a span/suggestion, and use the stable codes
-  `SKN0001`/`SKN0002`/`SKN0100`/`SKN0101`/`SKN0103`/`SKN0105`/`SKN0106`/
-  `SKN0107`/`SKN0200`/`SKN0300`/`SKN0301`/`SKN0400`; within a function, errors are
-  collected at statement level.
-- Module visibility is enforced since M10d.
-- Native ELF/text/logic are lowered; async is fork-based and the blocking
-  pool is implemented.
-- TCP: nonblocking primitives, a shared epoll reactor with eventfd, and a
-  blocking pool for fs.
-
-## Known limitations (M9)
-
-- The native backtrace stores names in a shadow stack (4096 frames) and
-  prints them on `panic`; this is not DWARF and does not recover frames from
-  frame pointers.
-- Native stack depth is limited to 4096 frames; when full, new frames are
-  silently not added.
-- Frame names are supplied by `skn build`; when codegen is called directly
-  without `trace_names`, only function names are printed.
-- DWARF line tables were added in M10c; native ELF/logic and parallel async
-  were closed in M10f.
-
-## Known limitations (M10)
-
-- Module visibility is enforced for functions, types, traits, and variants;
-  trait methods remain global names.
-- `cancel` interrupts blocking TCP through the shared epoll reactor and
-  eventfd; blocking fs calls are cancelled through the blocking pool/SIGTERM
-  (the fs thread itself runs to completion).
-  Native TCP keeps one epoll fd per process, uses cached registration
-  (MOD -> DEL+ADD), and wakes through eventfd; without eventfd it falls back
-  to 5 ms polling, with eventfd to 1 s.
-- `tcp_accept_opt`/`tcp_read_opt` are nonblocking primitives; the shared
-  epoll reactor is used by the blocking variants.
-- DWARF marks function starts, not every instruction; variable locations and
-  DWARF expressions are absent.
-- Native async is fork-based: the heap lives in a shared mmap arena, so
-  values are visible across tasks; task metadata lives in per-process slots.
-  Task chunks are returned to the free-list and reused.
-- Native `solve` is evaluated statically; non-ground `not` is allowed as
-  negation-as-failure.
-- Native `Drop` frees owned values in the per-process heap (strings, lists,
-  records, ADTs, parameters, unused locals), handle blocks for
-  `Shared`/`Mutex`/`RwLock`/`Chan`, and boxed function locals containing
-  references. Handles in aggregates/containers/`spawn` are cloned with a
-  refcount; getters copy into the heap, while set/write/recv/update free the
-  old arena value; list builtins free/clone elements;
-  `ListConcat`/`StrConcat` free temporary containers/strings. Native TCP
-  uses a shared epoll fd with cached registration and eventfd wakeups on
-  `cancel`; without eventfd it uses 5 ms polling, with eventfd a 1 s
-  fallback. `cancel` gives a task up to 20 ms to exit cooperatively, then
-  sends SIGTERM; fs calls are still not interrupted. The allocator uses a
-  per-task magazine of up to 256 B and an address-ordered free-list with
-  two-sided coalescing/top-rewind; the shared arena uses a sorted free-list
-  with coalescing.
-- Native text: `slice` checks UTF-8 boundaries, `trim` and
-  `split_whitespace` understand Unicode whitespace; `split("")` and
-  `replace("", ...)` match Rust.
-
+- The standard library is implemented as interpreter builtins, not as `pl-std`
+  modules. Namespaces support `mod`/`use`/`pub`, group imports and aliases, but
+  there are no runtime module objects, and trait methods remain global names.
+- `Bytes` is affine: reading functions take `&Bytes` and transforming functions
+  (`bytes_patch`, `write_u32_le`, ...) return a new value rather than mutating.
+- The ELF parser supports ELF64 little-endian and the section table only;
+  program headers, relocations and in-place writes are not implemented.
+  `elf_patch.kn` writes a copy into `TMPDIR` (or `/tmp`) and does not run it.
+- `read_file`/`write_file` are UTF-8; arbitrary bytes go through
+  `read_file_bytes`/`write_file_bytes`. Reads are capped (512 MiB, 1 MiB for a
+  TCP line, 1M items for `range`), and the native ceilings are checked after the
+  runtime stub returned.
+- Diagnostics carry stable codes owned by `pl-diagnostics`
+  (`SKN0001/0002/0100/0101/0102/0103/0104/0105/0106/0107/0108/0200/0300/0301/0400`), print a span and a
+  suggestion, and collect several independent errors per `skn check` — per
+  declaration and per function, at statement level. Only the first error inside
+  a single expression is reported, and most type errors still share `SKN0100`.
 ## Repository layout
 
 Crate names keep the historical `pl-` prefix; the installed CLI is `skn`.

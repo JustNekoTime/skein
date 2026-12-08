@@ -65,7 +65,9 @@ fn main(args: [Str]) -> Result[(), Error] {
 ### Goals
 
 1. Write CLI utilities, parsers, compilers, and binary patchers without pain.
-2. Native performance without GC and without libc.
+2. Native performance without GC and without libc. (This is about the *generated*
+   binaries: they talk to the kernel through syscall stubs. The toolchain itself —
+   `pl-interp` — links libc for epoll/eventfd/`accept4` and uses `unsafe` there.)
 3. Static safety: types, linearity, borrowing, no
    `unsafe` in user code.
 4. Logic is a full language subsystem, not a bolt-on library.
@@ -761,22 +763,23 @@ pl/
   Cargo.toml
   crates/
     pl-lexer/    # done: tokens, spans, lexer
+    pl-diagnostics/ # done: shared Span, typed ErrorCode, Diagnostic
     pl-ast/      # done: common AST nodes
     pl-parser/   # done: recursive descent, diagnostics
     pl-types/    # M2–M3h: HM, ADT, traits, records, move/linear/borrow/NLL
     pl-interp/   # M1: tree-walking interpreter
     pl-ir/       # M4a: core IR and lowering from AST
+    pl-logic/    # M5: relations, unification, SLG tabling
     pl-project/  # done: skein.skn manifest, project discovery, build paths
     pl-codegen/  # M4a: Cranelift, syscall stubs, ELF linker
     pl-cli/      # done: init / lex / parse / check / run / build / clean
-    # planned:
+    # planned, not started (the functionality exists inside the crates above):
     pl-hir/      # desugar, resolution
     pl-linear/   # linearity, borrow check, drop
-    pl-logic/    # relation types, clause compilation
     pl-linker/   # extract the ELF linker from pl-codegen
-    pl-runtime/  # _start, syscalls, allocator, executor
+    pl-runtime/  # _start, syscalls, allocator, executor (today: pl-codegen stubs)
     pl-driver/   # build pipeline
-    pl-std/      # stdlib sources in Skein
+    pl-std/      # stdlib sources in Skein (today: interpreter builtins)
   docs/
     design.md
   examples/

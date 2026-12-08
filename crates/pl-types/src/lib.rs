@@ -466,6 +466,50 @@ struct Checker {
     direct_lambda: bool,
 }
 
+/// Why two types failed to unify.
+///
+/// The message is still formatted at the failure site (it carries the two types),
+/// but the *kind* is typed, so the diagnostic gets a code from the fact rather
+/// than from a substring of the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnifyError {
+    /// Same shape, different number of parts (function arguments, ADT arguments).
+    Arity(String),
+    /// Everything else: incompatible types, kinds, lifetimes, record fields.
+    Mismatch(String),
+}
+
+impl UnifyError {
+    fn mismatch(message: impl Into<String>) -> Self {
+        Self::Mismatch(message.into())
+    }
+    fn code(&self) -> ErrorCode {
+        match self {
+            UnifyError::Arity(_) => ErrorCode::Arity,
+            UnifyError::Mismatch(_) => ErrorCode::TypeMismatch,
+        }
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            UnifyError::Arity(message) | UnifyError::Mismatch(message) => message,
+        }
+    }
+}
+
+/// A bare message carries no kind, so it is treated as a mismatch.
+impl From<&str> for UnifyError {
+    fn from(message: &str) -> Self {
+        UnifyError::Mismatch(message.to_string())
+    }
+}
+
+impl From<String> for UnifyError {
+    fn from(message: String) -> Self {
+        UnifyError::Mismatch(message)
+    }
+}
+
 impl Checker {
     fn new() -> Self {
         Self {
@@ -896,7 +940,7 @@ impl Checker {
     fn resolve_type_body(&mut self, name: &str) -> Result<Type, TypeError> {
         let (kind, expr, params, param_names, cached) = {
             let def = self.type_defs.get(name).ok_or_else(|| {
-                Diagnostic::type_error(format!("unknown type `{name}`"), Span::default())
+                Diagnostic::unknown_name(format!("unknown type `{name}`"), Span::default())
                     .with_code(ErrorCode::UnknownName)
             })?;
             (
@@ -990,7 +1034,7 @@ impl Checker {
                 } = &expr
                 else {
                     self.resolving_types.remove(name);
-                    return Err(Diagnostic::type_error("expected a record", expr.span()));
+                    return Err(Diagnostic::type_mismatch("expected a record", expr.span()));
                 };
                 let mut resolved = Vec::new();
                 for (field, ty) in fields {
@@ -2146,13 +2190,13 @@ impl Checker {
                 ));
             }
             let Some(trait_def) = self.traits.get(&trait_name).cloned() else {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::unknown_name(
                     format!("unknown trait `{trait_name}`"),
                     decl.trait_name.span,
                 ));
             };
             if decl.trait_args.len() != 1 {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::arity(
                     "in v1, an impl must specify exactly one type argument",
                     decl.span,
                 ));
@@ -2377,13 +2421,13 @@ impl Checker {
         collect_fact_decls(&program.items, &mut facts);
         for fact in facts {
             let Some(relation) = self.relations.get(&fact.name.name).cloned() else {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::unknown_name(
                     format!("fact for unknown relation `{}`", fact.name.name),
                     fact.name.span,
                 ));
             };
             if relation.params.len() != fact.args.len() {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::arity(
                     format!(
                         "fact `{}` expects {} arguments, got {}",
                         fact.name.name,
@@ -2404,13 +2448,13 @@ impl Checker {
         collect_table_decls(&program.items, &mut tables);
         for table in tables {
             let Some(relation) = self.relations.get_mut(&table.name.name) else {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::unknown_name(
                     format!("table for unknown relation `{}`", table.name.name),
                     table.name.span,
                 ));
             };
             if relation.params.len() != table.arity {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::arity(
                     format!(
                         "table `{}` expects arity {}, the relation has {}",
                         table.name.name,
@@ -2472,13 +2516,13 @@ impl Checker {
             LogicGoal::True { .. } | LogicGoal::Cut { .. } => Ok(()),
             LogicGoal::Atom { name, args, span } => {
                 let Some(relation) = self.relations.get(name).cloned() else {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::unknown_name(
                         format!("unknown relation `{name}`"),
                         *span,
                     ));
                 };
                 if relation.params.len() != args.len() {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::arity(
                         format!(
                             "relation `{name}` expects {} arguments, got {}",
                             relation.params.len(),
@@ -2719,7 +2763,7 @@ impl Checker {
                 let mut traits = Vec::new();
                 for bound in &param.bounds {
                     if !self.is_known_trait(&bound.name) {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::unknown_name(
                             format!("unknown trait `{}`", bound.name),
                             bound.span,
                         ));
@@ -2984,7 +3028,7 @@ impl Checker {
             self.current_module = function.module.clone();
             if function.name == "main" {
                 if function.params.len() > 1 {
-                    errors.push(Diagnostic::type_error(
+                    errors.push(Diagnostic::arity(
                         "`main` may take 0 or 1 arguments",
                         function.span,
                     ));
@@ -3147,7 +3191,7 @@ impl Checker {
 
         for (name, owner) in owners {
             if owner.linear && owner.state != OwnerState::Moved {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::linearity(
                     format!("linear value `{name}` is not consumed"),
                     owner.span,
                 ));
@@ -3195,7 +3239,7 @@ impl Checker {
         for scope in &self.owners {
             for (name, owner) in scope {
                 if owner.linear && owner.state != OwnerState::Moved {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::linearity(
                         format!("linear value `{name}` is not consumed before return"),
                         span,
                     ));
@@ -3339,7 +3383,7 @@ impl Checker {
                     let moved = state_a == OwnerState::Moved || state_b == OwnerState::Moved;
                     if moved {
                         if owner.linear {
-                            return Err(Diagnostic::type_error(
+                            return Err(Diagnostic::linearity(
                                 format!("linear value `{name}` is not consumed in all branches"),
                                 span,
                             ));
@@ -3419,7 +3463,7 @@ impl Checker {
             Some(Stmt::Return {
                 value: Some(expr), ..
             }) => self.ensure_ref_return(expr, expr.span()),
-            _ => Err(Diagnostic::type_error(
+            _ => Err(Diagnostic::linearity(
                 "a reference return must be a direct ref-parameter expression (M3c)",
                 block.span,
             )),
@@ -3453,7 +3497,7 @@ impl Checker {
             }
         }
 
-        Err(Diagnostic::type_error(
+        Err(Diagnostic::linearity(
             "a reference return is only allowed directly from a ref parameter (M3d)",
             span,
         ))
@@ -3464,15 +3508,15 @@ impl Checker {
             return Ok(());
         };
         match owner.state {
-            OwnerState::Moved => Err(Diagnostic::type_error(
+            OwnerState::Moved => Err(Diagnostic::linearity(
                 format!("value `{name}` has already been moved"),
                 span,
             )),
-            OwnerState::MutBorrowed => Err(Diagnostic::type_error(
+            OwnerState::MutBorrowed => Err(Diagnostic::linearity(
                 format!("`{name}` is borrowed as `&mut`"),
                 span,
             )),
-            OwnerState::Shared(_) if !Self::is_copy_type(&owner.ty) => Err(Diagnostic::type_error(
+            OwnerState::Shared(_) if !Self::is_copy_type(&owner.ty) => Err(Diagnostic::linearity(
                 format!("cannot move `{name}`: it is borrowed"),
                 span,
             )),
@@ -3485,15 +3529,15 @@ impl Checker {
             return Ok(());
         };
         match owner.state {
-            OwnerState::Moved => Err(Diagnostic::type_error(
+            OwnerState::Moved => Err(Diagnostic::linearity(
                 format!("value `{name}` has already been moved"),
                 span,
             )),
-            OwnerState::MutBorrowed => Err(Diagnostic::type_error(
+            OwnerState::MutBorrowed => Err(Diagnostic::linearity(
                 format!("`{name}` is borrowed as `&mut`"),
                 span,
             )),
-            OwnerState::Shared(_) if !Self::is_copy_type(&owner.ty) => Err(Diagnostic::type_error(
+            OwnerState::Shared(_) if !Self::is_copy_type(&owner.ty) => Err(Diagnostic::linearity(
                 format!("cannot move `{name}`: it is borrowed"),
                 span,
             )),
@@ -3501,7 +3545,7 @@ impl Checker {
                 if !Self::is_copy_type(&owner.ty)
                     && (!owner.field_shared.is_empty() || !owner.field_mut.is_empty())
                 {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::linearity(
                         format!("cannot move `{name}`: its fields are borrowed"),
                         span,
                     ));
@@ -3556,7 +3600,7 @@ impl Checker {
         }
 
         let Some(owner) = self.find_owner_mut(&root) else {
-            return Err(Diagnostic::type_error(
+            return Err(Diagnostic::linearity(
                 format!("cannot borrow `{root}`"),
                 span,
             ));
@@ -3570,7 +3614,7 @@ impl Checker {
 
         if path.is_empty() {
             if !owner.field_shared.is_empty() || !owner.field_mut.is_empty() {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::linearity(
                     format!("cannot borrow `{root}` as a whole: its fields are borrowed"),
                     span,
                 ));
@@ -3579,7 +3623,7 @@ impl Checker {
                 match owner.state {
                     OwnerState::Available => owner.state = OwnerState::MutBorrowed,
                     OwnerState::Moved => {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::linearity(
                             format!("value `{root}` has already been moved"),
                             span,
                         ));
@@ -3596,7 +3640,7 @@ impl Checker {
                     OwnerState::Available => owner.state = OwnerState::Shared(1),
                     OwnerState::Shared(count) => owner.state = OwnerState::Shared(count + 1),
                     OwnerState::Moved => {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::linearity(
                             format!("value `{root}` has already been moved"),
                             span,
                         ));
@@ -3611,7 +3655,7 @@ impl Checker {
             }
         } else {
             if owner.state != OwnerState::Available {
-                return Err(Diagnostic::type_error(
+                return Err(Diagnostic::linearity(
                     format!("cannot borrow `{place}`: the record is borrowed"),
                     span,
                 ));
@@ -3623,7 +3667,7 @@ impl Checker {
                     .chain(owner.field_shared.keys())
                     .any(|existing| paths_conflict(existing, &path));
                 if conflict {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::linearity(
                         format!("`{place}` is already borrowed"),
                         span,
                     ));
@@ -3677,7 +3721,7 @@ impl Checker {
                     } else {
                         format!("{root}.{}", path.join("."))
                     };
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::linearity(
                         format!("`{place}` is borrowed as `&mut`"),
                         span,
                     ));
@@ -3692,11 +3736,11 @@ impl Checker {
             Expr::Ident(ident) => {
                 if let Some(owner) = self.find_owner(&ident.name) {
                     match owner.state {
-                        OwnerState::Moved => Err(Diagnostic::type_error(
+                        OwnerState::Moved => Err(Diagnostic::linearity(
                             format!("value `{}` has already been moved", ident.name),
                             ident.span,
                         )),
-                        OwnerState::MutBorrowed => Err(Diagnostic::type_error(
+                        OwnerState::MutBorrowed => Err(Diagnostic::linearity(
                             format!("`{}` is borrowed as `&mut`", ident.name),
                             ident.span,
                         )),
@@ -3803,10 +3847,7 @@ impl Checker {
                         Err(Diagnostic::type_error("tuple index out of range", span))
                     }
                 } else {
-                    Err(Diagnostic::type_error(
-                        "tuple index must be a literal",
-                        span,
-                    ))
+                    Err(Diagnostic::arity("tuple index must be a literal", span))
                 }
             }
             Type::Var(_) => {
@@ -3814,7 +3855,7 @@ impl Checker {
                 self.unify_or(base_ty, &Type::List(Box::new(inner.clone())), span)?;
                 Ok(inner)
             }
-            other => Err(Diagnostic::type_error(
+            other => Err(Diagnostic::type_mismatch(
                 format!("indexing is not applicable to {other}"),
                 span,
             )),
@@ -3847,10 +3888,17 @@ impl Checker {
                     let name = inner.split(':').next().unwrap_or("").trim();
                     if name.is_empty()
                         || !name.chars().enumerate().all(|(index, ch)| {
-                            ch == '_' || ch.is_alphanumeric() && (index > 0 || !ch.is_ascii_digit())
+                            // The lexer's rule, so an interpolated name is an
+                            // identifier by the same definition: `_` or a Unicode
+                            // letter first, then letters, digits and `_`.
+                            if index == 0 {
+                                ch == '_' || ch.is_alphabetic()
+                            } else {
+                                ch == '_' || ch.is_alphanumeric()
+                            }
                         })
                     {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::type_mismatch(
                             format!("expected a variable name in interpolation, got `{name}`"),
                             span,
                         ));
@@ -4073,7 +4121,7 @@ impl Checker {
         }
     }
 
-    fn unify(&mut self, left: &Type, right: &Type) -> Result<(), String> {
+    fn unify(&mut self, left: &Type, right: &Type) -> Result<(), UnifyError> {
         let left = self.resolve(left);
         let right = self.resolve(right);
 
@@ -4088,11 +4136,11 @@ impl Checker {
                     return Ok(());
                 }
                 if self.rigid.contains(a) && self.rigid.contains(b) {
-                    return Err(format!(
+                    return Err(UnifyError::mismatch(format!(
                         "cannot equate type parameters {} and {}",
                         self.var_label(*a),
                         self.var_label(*b)
-                    ));
+                    )));
                 }
                 if self.rigid.contains(a) {
                     self.subst.insert(*b, Type::Var(*a));
@@ -4103,26 +4151,32 @@ impl Checker {
             }
             (Type::Var(var), ty) => {
                 if self.rigid.contains(var) {
-                    return Err(format!(
+                    return Err(UnifyError::mismatch(format!(
                         "type parameter {} cannot be specialized to {ty}",
                         self.var_label(*var)
-                    ));
+                    )));
                 }
                 if self.occurs(*var, ty) {
-                    return Err(format!("recursive type: {} = {ty}", self.var_label(*var)));
+                    return Err(UnifyError::mismatch(format!(
+                        "recursive type: {} = {ty}",
+                        self.var_label(*var)
+                    )));
                 }
                 self.subst.insert(*var, ty.clone());
                 Ok(())
             }
             (ty, Type::Var(var)) => {
                 if self.rigid.contains(var) {
-                    return Err(format!(
+                    return Err(UnifyError::mismatch(format!(
                         "type parameter {} cannot be specialized to {ty}",
                         self.var_label(*var)
-                    ));
+                    )));
                 }
                 if self.occurs(*var, ty) {
-                    return Err(format!("recursive type: {} = {ty}", self.var_label(*var)));
+                    return Err(UnifyError::mismatch(format!(
+                        "recursive type: {} = {ty}",
+                        self.var_label(*var)
+                    )));
                 }
                 self.subst.insert(*var, ty.clone());
                 Ok(())
@@ -4137,7 +4191,9 @@ impl Checker {
             (Type::List(a), Type::List(b)) => self.unify(a, b),
             (Type::Tuple(a), Type::Tuple(b)) => {
                 if a.len() != b.len() {
-                    return Err(format!("tuple lengths differ: {left} and {right}"));
+                    return Err(UnifyError::mismatch(format!(
+                        "tuple lengths differ: {left} and {right}"
+                    )));
                 }
                 for (a, b) in a.iter().zip(b.iter()) {
                     self.unify(a, b)?;
@@ -4169,18 +4225,24 @@ impl Checker {
                 },
             ) => {
                 if a_mutable != b_mutable {
-                    return Err(format!("different reference kinds: {left} and {right}"));
+                    return Err(UnifyError::mismatch(format!(
+                        "different reference kinds: {left} and {right}"
+                    )));
                 }
                 if let (Some(a), Some(b)) = (a_lifetime, b_lifetime) {
                     if a != b {
-                        return Err(format!("different lifetimes: '{a} and '{b}"));
+                        return Err(UnifyError::mismatch(format!(
+                            "different lifetimes: '{a} and '{b}"
+                        )));
                     }
                 }
                 self.unify(a_inner, b_inner)
             }
             (Type::Function(a_args, a_ret), Type::Function(b_args, b_ret)) => {
                 if a_args.len() != b_args.len() {
-                    return Err(format!("function arities differ: {left} and {right}"));
+                    return Err(UnifyError::Arity(format!(
+                        "function arities differ: {left} and {right}"
+                    )));
                 }
                 for (a, b) in a_args.iter().zip(b_args.iter()) {
                     self.unify(a, b)?;
@@ -4189,14 +4251,18 @@ impl Checker {
             }
             (Type::Adt(a_name, a_args), Type::Adt(b_name, b_args)) => {
                 if a_name != b_name || a_args.len() != b_args.len() {
-                    return Err(format!("different types: {left} and {right}"));
+                    return Err(UnifyError::mismatch(format!(
+                        "different types: {left} and {right}"
+                    )));
                 }
                 for (a, b) in a_args.iter().zip(b_args.iter()) {
                     self.unify(a, b)?;
                 }
                 Ok(())
             }
-            _ => Err(format!("incompatible types: {left} and {right}")),
+            _ => Err(UnifyError::mismatch(format!(
+                "incompatible types: {left} and {right}"
+            ))),
         }
     }
 
@@ -4206,7 +4272,7 @@ impl Checker {
         a_tail: Option<TypeVar>,
         b_fields: &[(String, Type)],
         b_tail: Option<TypeVar>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UnifyError> {
         for (name, ty) in a_fields {
             if let Some((_, other)) = b_fields.iter().find(|(field, _)| field == name) {
                 self.unify(ty, other)?;
@@ -4234,7 +4300,9 @@ impl Checker {
             }
             (Some(var), None) => {
                 if let Some((name, _)) = extra_a.first() {
-                    return Err(format!("record is missing field `{name}`"));
+                    return Err(UnifyError::mismatch(format!(
+                        "record is missing field `{name}`"
+                    )));
                 }
                 self.unify(
                     &Type::Var(var),
@@ -4246,7 +4314,9 @@ impl Checker {
             }
             (None, Some(var)) => {
                 if let Some((name, _)) = extra_b.first() {
-                    return Err(format!("record is missing field `{name}`"));
+                    return Err(UnifyError::mismatch(format!(
+                        "record is missing field `{name}`"
+                    )));
                 }
                 self.unify(
                     &Type::Var(var),
@@ -4267,7 +4337,7 @@ impl Checker {
 
     fn unify_or(&mut self, left: &Type, right: &Type, span: Span) -> Result<(), TypeError> {
         self.unify(left, right)
-            .map_err(|message| Diagnostic::type_error(message, span))
+            .map_err(|error| Diagnostic::new(error.code(), error.message(), span))
     }
 
     fn instantiate(&mut self, scheme: &Scheme) -> Type {
@@ -4480,7 +4550,7 @@ impl Checker {
                 match target {
                     Expr::Ident(ident) => {
                         let scheme = self.lookup(&ident.name).ok_or_else(|| {
-                            Diagnostic::type_error(
+                            Diagnostic::unknown_name(
                                 format!("unknown variable `{}`", ident.name),
                                 ident.span,
                             )
@@ -4489,13 +4559,13 @@ impl Checker {
                         self.unify_or(&target_ty, &value_ty, target.span())?;
 
                         let Some(owner) = self.find_owner_mut(&ident.name) else {
-                            return Err(Diagnostic::type_error(
+                            return Err(Diagnostic::unknown_name(
                                 format!("unknown variable `{}`", ident.name),
                                 ident.span,
                             ));
                         };
                         if !owner.field_shared.is_empty() || !owner.field_mut.is_empty() {
-                            return Err(Diagnostic::type_error(
+                            return Err(Diagnostic::linearity(
                                 format!(
                                     "cannot assign to `{}`: its fields are borrowed",
                                     ident.name
@@ -4504,19 +4574,19 @@ impl Checker {
                             ));
                         }
                         match owner.state {
-                            OwnerState::Moved => Err(Diagnostic::type_error(
+                            OwnerState::Moved => Err(Diagnostic::linearity(
                                 format!("value `{}` has already been moved", ident.name),
                                 ident.span,
                             )),
                             OwnerState::MutBorrowed | OwnerState::Shared(_) => {
-                                Err(Diagnostic::type_error(
+                                Err(Diagnostic::linearity(
                                     format!("cannot assign to `{}`: it is borrowed", ident.name),
                                     ident.span,
                                 ))
                             }
                             OwnerState::Available => {
                                 if owner.linear {
-                                    Err(Diagnostic::type_error(
+                                    Err(Diagnostic::linearity(
                                         "cannot reassign a linear value; consume it first",
                                         ident.span,
                                     ))
@@ -4577,7 +4647,7 @@ impl Checker {
                     })?;
                 if contains_ref(&value_ty) {
                     let Some(expr) = value else {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::linearity(
                             "reference return without an expression",
                             *span,
                         ));
@@ -4720,7 +4790,7 @@ impl Checker {
                     if let Some(suggestion) = self.suggest_name(&ident.name) {
                         message.push_str(&format!("; did you mean `{suggestion}`?"));
                     }
-                    Diagnostic::type_error(message, ident.span)
+                    Diagnostic::unknown_name(message, ident.span)
                 })?;
                 Ok(self.instantiate(&scheme))
             }
@@ -5042,7 +5112,7 @@ impl Checker {
         // `..a`: values above the row are consumed and produced by the stages,
         // while the row itself stays untouched (row polymorphism).
         let Some(first) = stages.first() else {
-            return Err(Diagnostic::type_error("empty pipeline", span));
+            return Err(Diagnostic::effect("empty pipeline", span));
         };
         let mut stack = vec![self.infer_expr(first)?];
 
@@ -5051,7 +5121,7 @@ impl Checker {
                 let callee_ty = self.infer_expr(callee)?;
                 let (params, ret) = self.stage_signature(&callee_ty, stage.span())?;
                 if args.len() > params.len() {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::arity(
                         format!(
                             "stage receives {} explicit arguments but the function takes {}",
                             args.len(),
@@ -5077,7 +5147,7 @@ impl Checker {
         }
 
         if stack.len() != 1 {
-            return Err(Diagnostic::type_error(
+            return Err(Diagnostic::effect(
                 format!(
                     "pipeline leaves {} values on the stack; exactly one result is required",
                     stack.len()
@@ -5091,7 +5161,7 @@ impl Checker {
     fn stage_signature(&self, ty: &Type, span: Span) -> Result<(Vec<Type>, Type), TypeError> {
         match self.resolve(ty) {
             Type::Function(params, ret) => Ok((params, *ret)),
-            other => Err(Diagnostic::type_error(
+            other => Err(Diagnostic::type_mismatch(
                 format!("a pipeline stage must be a function, got {other}"),
                 span,
             )),
@@ -5112,7 +5182,7 @@ impl Checker {
             } else {
                 available.join(" ")
             };
-            return Err(Diagnostic::type_error(
+            return Err(Diagnostic::effect(
                 format!(
                     "not enough values on the stack for the stage: need {}, available {} [{available}] (effect {})",
                     params.len(),
@@ -5124,10 +5194,11 @@ impl Checker {
         }
         let start = stack.len() - params.len();
         for (expected, actual) in params.iter().zip(stack[start..].iter()) {
-            self.unify(expected, actual).map_err(|message| {
-                Diagnostic::type_error(
+            self.unify(expected, actual).map_err(|error| {
+                Diagnostic::effect(
                     format!(
-                        "{message} (stage effect {})",
+                        "{} (stage effect {})",
+                        error.message(),
                         self.effect_string(params, ret)
                     ),
                     stage.span(),
@@ -5223,7 +5294,7 @@ impl Checker {
                 if missing.is_empty() {
                     Ok(())
                 } else {
-                    Err(Diagnostic::type_error(
+                    Err(Diagnostic::pattern(
                         format!("non-exhaustive match: missing {}", missing.join(", ")),
                         span,
                     ))
@@ -5232,7 +5303,7 @@ impl Checker {
             Type::Adt(name, _) => {
                 let variants = self.adt_variant_names(name);
                 if variants.is_empty() {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::pattern(
                         "non-exhaustive match: add `_` or an arm for every variant",
                         span,
                     ));
@@ -5244,7 +5315,7 @@ impl Checker {
                 if missing.is_empty() {
                     Ok(())
                 } else {
-                    Err(Diagnostic::type_error(
+                    Err(Diagnostic::pattern(
                         format!(
                             "non-exhaustive match: missing variant {}",
                             missing
@@ -5271,13 +5342,13 @@ impl Checker {
                 if missing.is_empty() {
                     Ok(())
                 } else {
-                    Err(Diagnostic::type_error(
+                    Err(Diagnostic::pattern(
                         format!("non-exhaustive match: missing {}", missing.join(", ")),
                         span,
                     ))
                 }
             }
-            _ => Err(Diagnostic::type_error(
+            _ => Err(Diagnostic::pattern(
                 "non-exhaustive match: add a `_` arm",
                 span,
             )),
@@ -5408,7 +5479,7 @@ impl Checker {
                         let ty = self.instantiate(&scheme);
                         let resolved = self.resolve(&ty);
                         if let Type::Function(_, _) = resolved {
-                            return Err(Diagnostic::type_error(
+                            return Err(Diagnostic::arity(
                                 format!("constructor `{}` requires arguments", ident.name),
                                 ident.span,
                             ));
@@ -5455,14 +5526,14 @@ impl Checker {
                         types
                     }
                     other => {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::pattern(
                             format!("tuple pattern does not match {other}"),
                             *span,
                         ));
                     }
                 };
                 if types.len() != items.len() {
-                    return Err(Diagnostic::type_error("tuple length mismatch", *span));
+                    return Err(Diagnostic::pattern("tuple length mismatch", *span));
                 }
                 for (pattern, ty) in items.iter().zip(types.iter()) {
                     self.infer_pattern(pattern, ty)?;
@@ -5492,7 +5563,7 @@ impl Checker {
                         types
                     }
                     other => {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::pattern(
                             format!("record pattern does not match {other}"),
                             *span,
                         ));
@@ -5517,7 +5588,7 @@ impl Checker {
             Pattern::Constructor { path, args, span } => {
                 let name = path.last().map(|p| p.name.clone()).unwrap_or_default();
                 let scheme = self.lookup(&name).ok_or_else(|| {
-                    Diagnostic::type_error(format!("unknown constructor `{name}`"), *span)
+                    Diagnostic::unknown_name(format!("unknown constructor `{name}`"), *span)
                 })?;
                 let constructor_ty = self.instantiate(&scheme);
                 let resolved = self.resolve(&constructor_ty);
@@ -5527,13 +5598,13 @@ impl Checker {
                 }
 
                 let Type::Function(fields, result) = resolved else {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::arity(
                         format!("constructor `{name}` takes no arguments"),
                         *span,
                     ));
                 };
                 if fields.len() != args.len() {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::arity(
                         format!("constructor `{name}` expects {} arguments", fields.len()),
                         *span,
                     ));
@@ -5583,7 +5654,7 @@ impl Checker {
                     right_names.difference(&before_names).cloned().collect();
 
                 if left_bindings != right_bindings {
-                    return Err(Diagnostic::type_error(
+                    return Err(Diagnostic::pattern(
                         "or-pattern branches must bind the same names",
                         *span,
                     ));
@@ -5613,7 +5684,7 @@ impl Checker {
                         self.unify_or(&ty, &Type::Int(IntWidth::I64), span)?;
                         Ok(Type::Int(IntWidth::I64))
                     }
-                    other => Err(Diagnostic::type_error(
+                    other => Err(Diagnostic::type_mismatch(
                         format!("`-` is not applicable to {other}"),
                         span,
                     )),
@@ -5628,14 +5699,14 @@ impl Checker {
                 match resolved {
                     Type::Ref { inner, .. } => {
                         if !Self::is_copy_type(&inner) {
-                            return Err(Diagnostic::type_error(
+                            return Err(Diagnostic::linearity(
                                 "cannot move a value out from behind a reference",
                                 span,
                             ));
                         }
                         Ok(*inner)
                     }
-                    other => Err(Diagnostic::type_error(
+                    other => Err(Diagnostic::type_mismatch(
                         format!("`*` is not applicable to {other}"),
                         span,
                     )),
@@ -5669,7 +5740,7 @@ impl Checker {
                         self.unify_or(&left, &Type::Int(IntWidth::I64), span)?;
                     }
                     other => {
-                        return Err(Diagnostic::type_error(
+                        return Err(Diagnostic::type_mismatch(
                             format!("comparison is not applicable to {other}"),
                             span,
                         ));
@@ -5714,7 +5785,7 @@ impl Checker {
                     Ok(resolved)
                 }
             }
-            _ => Err(Diagnostic::type_error(
+            _ => Err(Diagnostic::type_mismatch(
                 format!("`+` is not applicable to {left_resolved} and {right_resolved}"),
                 span,
             )),
@@ -5740,7 +5811,7 @@ impl Checker {
                     Ok(resolved)
                 }
             }
-            _ => Err(Diagnostic::type_error(
+            _ => Err(Diagnostic::type_mismatch(
                 format!("arithmetic is not applicable to {left_resolved} and {right_resolved}"),
                 span,
             )),
@@ -6671,7 +6742,16 @@ mod tests {
         .expect("parse");
         let report = check_all(&program);
         assert_eq!(report.errors.len(), 3, "{:?}", report.errors);
-        assert!(report.errors.iter().all(|error| error.code == "SKN0100"));
+        // The exact codes differ per error; what matters is that every one is a
+        // type-checker diagnostic.
+        assert!(
+            report
+                .errors
+                .iter()
+                .all(|error| error.code.as_str().starts_with("SKN01")),
+            "{:?}",
+            report.errors
+        );
     }
 
     #[test]
@@ -6680,7 +6760,16 @@ mod tests {
             .expect("parse");
         let report = check_all(&program);
         assert_eq!(report.errors.len(), 2, "{:?}", report.errors);
-        assert!(report.errors.iter().all(|error| error.code == "SKN0100"));
+        // The exact codes differ per error; what matters is that every one is a
+        // type-checker diagnostic.
+        assert!(
+            report
+                .errors
+                .iter()
+                .all(|error| error.code.as_str().starts_with("SKN01")),
+            "{:?}",
+            report.errors
+        );
         assert!(report.errors[0].span.start < report.errors[1].span.start);
     }
 
@@ -7147,8 +7236,13 @@ fn main() { println(secret()) }"#,
 
     #[test]
     fn checks_stdlib_bytes_text_and_fmt() {
-        expect_ok(
-            r#"fn main() {
+        // A real temp dir: `/tmp` does not exist on every host (Android, Windows).
+        let dir = std::env::temp_dir().join(format!("pl_m7_type_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let text_path = dir.join("text.txt");
+        let bytes_path = dir.join("bytes.bin");
+        expect_ok(&format!(
+            r#"fn main() {{
   let data = b"ABCD"
   let patched = bytes_patch(&data, 1, b"xy")
   println(bytes_len(&data) + bytes_get(&data, 0))
@@ -7168,15 +7262,18 @@ fn main() { println(secret()) }"#,
   println(parse_int(&" 42 "))
   println(parse_float(&" 2.5 "))
 
-  write_file("/tmp/pl_m7_type_text.txt", "hello")
-  println(read_file("/tmp/pl_m7_type_text.txt"))
+  write_file("{text}", "hello")
+  println(read_file("{text}"))
   let bytes = str_bytes("payload")
-  write_file_bytes("/tmp/pl_m7_type_bytes.bin", bytes)
-  let readback = read_file_bytes("/tmp/pl_m7_type_bytes.bin")
-  println(file_exists("/tmp/pl_m7_type_bytes.bin"))
+  write_file_bytes("{bytes}", bytes)
+  let readback = read_file_bytes("{bytes}")
+  println(file_exists("{bytes}"))
   println(bytes_to_str(&bytes_slice(&readback, 0, 3)))
-}"#,
-        );
+}}"#,
+            text = text_path.display(),
+            bytes = bytes_path.display()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -8229,5 +8326,31 @@ fn main() { println(secret()) }"#,
         )
         .unwrap_err();
         assert!(error.message.contains("true"), "{error:?}");
+    }
+
+    #[test]
+    fn diagnostics_use_specific_codes() {
+        // The code is part of the interface: an editor or a CI script has to be
+        // able to tell a linearity problem from a typo without parsing English.
+        for (source, expected) in [
+            ("fn main() { let x: Int = \"s\" }", ErrorCode::TypeMismatch),
+            (
+                "fn f(a: Int) -> Int { a }\nfn main() { println(f(1, 2)) }",
+                ErrorCode::Arity,
+            ),
+            (
+                "fn main() {\n  let t = spawn { 42 }\n  cancel(t)\n  println(await t)\n}",
+                ErrorCode::Linearity,
+            ),
+            (
+                "fn f(value: Option[Int]) -> Int {\n  match value {\n    Some(number) => number\n  }\n}",
+                ErrorCode::Pattern,
+            ),
+            ("fn main() {\n  let x = 1 | 2\n}", ErrorCode::Effect),
+            ("fn main() { let x = missing_name }", ErrorCode::UnknownName),
+        ] {
+            let error = check_src(source).unwrap_err();
+            assert_eq!(error.code, expected, "{source}\n{error:?}");
+        }
     }
 }

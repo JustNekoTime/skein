@@ -57,6 +57,16 @@ pub enum ErrorCode {
     Parse,
     /// The type checker found a problem it has no more specific code for.
     Type,
+    /// A value's type does not match what the context needs.
+    TypeMismatch,
+    /// A call, pattern or literal has the wrong number of parts.
+    Arity,
+    /// A linear value was moved, borrowed twice, or used after a move.
+    Linearity,
+    /// A stack effect or pipeline does not line up.
+    Effect,
+    /// A `match` is not exhaustive or a pattern cannot match.
+    Pattern,
     /// The type checker could not resolve a name.
     UnknownName,
     /// The type checker saw an unknown attribute.
@@ -80,6 +90,11 @@ impl ErrorCode {
             ErrorCode::Lex => "SKN0001",
             ErrorCode::Parse => "SKN0002",
             ErrorCode::Type => "SKN0100",
+            ErrorCode::TypeMismatch => "SKN0102",
+            ErrorCode::Arity => "SKN0103",
+            ErrorCode::Linearity => "SKN0104",
+            ErrorCode::Effect => "SKN0107",
+            ErrorCode::Pattern => "SKN0108",
             ErrorCode::UnknownName => "SKN0101",
             ErrorCode::UnknownAttribute => "SKN0105",
             ErrorCode::AttributeMismatch => "SKN0106",
@@ -141,6 +156,30 @@ impl Diagnostic {
         Self::new(ErrorCode::Type, message, span)
     }
 
+    pub fn type_mismatch(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::TypeMismatch, message, span)
+    }
+
+    pub fn arity(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::Arity, message, span)
+    }
+
+    pub fn linearity(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::Linearity, message, span)
+    }
+
+    pub fn effect(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::Effect, message, span)
+    }
+
+    pub fn pattern(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::Pattern, message, span)
+    }
+
+    pub fn unknown_name(message: impl Into<String>, span: Span) -> Self {
+        Self::new(ErrorCode::UnknownName, message, span)
+    }
+
     pub fn manifest(message: impl Into<String>, span: Span) -> Self {
         Self::new(ErrorCode::Manifest, message, span)
     }
@@ -172,8 +211,13 @@ mod tests {
         assert_eq!(ErrorCode::Parse.as_str(), "SKN0002");
         assert_eq!(ErrorCode::Type.as_str(), "SKN0100");
         assert_eq!(ErrorCode::UnknownName.as_str(), "SKN0101");
+        assert_eq!(ErrorCode::TypeMismatch.as_str(), "SKN0102");
+        assert_eq!(ErrorCode::Arity.as_str(), "SKN0103");
+        assert_eq!(ErrorCode::Linearity.as_str(), "SKN0104");
         assert_eq!(ErrorCode::UnknownAttribute.as_str(), "SKN0105");
         assert_eq!(ErrorCode::AttributeMismatch.as_str(), "SKN0106");
+        assert_eq!(ErrorCode::Effect.as_str(), "SKN0107");
+        assert_eq!(ErrorCode::Pattern.as_str(), "SKN0108");
         assert_eq!(ErrorCode::Runtime.as_str(), "SKN0200");
         assert_eq!(ErrorCode::Logic.as_str(), "SKN0300");
         assert_eq!(ErrorCode::Codegen.as_str(), "SKN0301");

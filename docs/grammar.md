@@ -13,7 +13,9 @@ source of truth.
 
 - Comments: `# ...` to the end of the line.
 - Identifiers: ASCII/Unicode letters, digits, `_`; they cannot start with a
-  digit.
+  digit. Letters come from `char::is_alphabetic`, so combining marks (a
+  decomposed `é`) are not part of an identifier — that would need an
+  `XID_Continue` table.
 - Int: decimal, with `_` separators; Float: `1.5`, `1e3`; Bool:
   `true`/`false`.
 - Str: `"..."` with escape sequences and `{name}` / `{name:spec}`

@@ -921,12 +921,21 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// Identifiers may start with `_` or any Unicode letter.
+///
+/// `docs/grammar.md` promises Unicode identifiers, and the type checker already
+/// accepts them in interpolation, so the lexer is the one that has to follow:
+/// restricting it to ASCII made the three descriptions disagree.
 fn is_ident_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_'
+    c == '_' || c.is_alphabetic()
 }
 
+/// Continuation: `_`, any Unicode letter or any Unicode digit.
+///
+/// Combining marks (e.g. a decomposed `é`) are not included — that would need
+/// `XID_Continue`, which lives in a crate we do not depend on.
 fn is_ident_continue(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    c == '_' || c.is_alphanumeric()
 }
 
 fn keyword(text: &str) -> Option<TokenKind> {
@@ -1130,5 +1139,88 @@ mod tests {
     fn unterminated_string_is_an_error() {
         let error = tokenize("\"oops").unwrap_err();
         assert!(error.message.contains("unterminated"));
+    }
+
+    #[test]
+    fn unicode_identifiers_are_lexed() {
+        // `docs/grammar.md` promises them, and `pl-types` accepts them in
+        // interpolation; the lexer used to be ASCII-only.
+        let src = "let имя = 1\nfn привет(å) { übung }";
+        let tokens = tokenize(src).unwrap();
+        let idents: Vec<&str> = tokens
+            .iter()
+            .filter(|token| matches!(token.kind, TokenKind::Ident(_)))
+            .map(|token| &src[token.span.start..token.span.end])
+            .collect();
+        assert_eq!(idents, ["имя", "привет", "å", "übung"]);
+
+        // A Unicode digit cannot start an identifier, but may continue one.
+        assert!(tokenize("٣x").is_err());
+        assert!(tokenize("x٣").is_ok());
+        // ASCII keywords are still keywords, not identifiers.
+        assert!(matches!(kinds("fn")[0], TokenKind::Fn));
+    }
+
+    /// Deterministic xorshift, so a failure is reproducible from the seed alone.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn pick(&mut self, choices: &[char]) -> char {
+            choices[(self.next() % choices.len() as u64) as usize]
+        }
+    }
+
+    /// Everything the lexer has special cases for, plus characters that are easy
+    /// to get wrong (multi-byte, control, lone combining marks).
+    const FUZZ_ALPHABET: &[char] = &[
+        'a', 'Z', '_', '0', '9', ' ', '\n', '\t', '"', '\\', '{', '}', '(', ')', '[', ']', ',',
+        ':', ';', '.', '+', '-', '*', '/', '%', '<', '>', '=', '!', '&', '|', '^', '~', '?', '@',
+        '#', '$', 'é', 'ß', '日', '𝒜', '٣', '\u{0}', '\u{7f}', '😀', '\u{301}',
+    ];
+
+    #[test]
+    fn never_panics_on_arbitrary_input() {
+        // The lexer is the first stage every source file touches: garbage has to
+        // become a diagnostic, never a panic, and the result has to be stable.
+        let mut rng = Rng(0x5eed_1234_9abc_def0);
+        for _ in 0..500 {
+            let length = (rng.next() % 48) as usize;
+            let source: String = (0..length).map(|_| rng.pick(FUZZ_ALPHABET)).collect();
+            let first = tokenize(&source);
+            let second = tokenize(&source);
+            assert_eq!(first, second, "lexing is not deterministic for {source:?}");
+            let Ok(tokens) = first else { continue };
+            let mut previous_end = 0;
+            for token in &tokens {
+                assert!(token.span.start <= token.span.end, "{source:?}");
+                assert!(token.span.end <= source.len(), "{source:?}");
+                assert!(
+                    token.span.start >= previous_end,
+                    "tokens overlap or move backwards for {source:?}"
+                );
+                previous_end = token.span.end;
+            }
+        }
+    }
+
+    #[test]
+    fn never_panics_on_truncated_input() {
+        // Editors re-lex half-written files on every keystroke.
+        let source = "fn main() { let x = \"a{b}c\"\n println(é + 1) }";
+        for end in 0..=source.len() {
+            if !source.is_char_boundary(end) {
+                continue;
+            }
+            let _ = tokenize(&source[..end]);
+        }
     }
 }

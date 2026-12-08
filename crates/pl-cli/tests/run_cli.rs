@@ -156,7 +156,8 @@ fn reports_multiple_type_errors_with_codes() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("error[SKN0100]:").count(), 2, "{stderr}");
+    // Both are type mismatches, and the code says so.
+    assert_eq!(stderr.matches("error[SKN0102]:").count(), 2, "{stderr}");
     assert!(stderr.contains(" --> "), "{stderr}");
 }
 
@@ -195,7 +196,7 @@ fn reports_multiple_statement_errors_with_codes() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("error[SKN0100]:").count(), 3, "{stderr}");
+    assert_eq!(stderr.matches("error[SKN0102]:").count(), 3, "{stderr}");
 }
 
 #[test]

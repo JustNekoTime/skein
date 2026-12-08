@@ -3053,4 +3053,74 @@ mod tests {
         let error = parse_source("fn main() { let x = 1").unwrap_err();
         assert!(error.message.contains("unterminated block"));
     }
+
+    /// Deterministic xorshift, so a failure is reproducible from the seed alone.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn pick(&mut self, choices: &[char]) -> char {
+            choices[(self.next() % choices.len() as u64) as usize]
+        }
+    }
+
+    const FUZZ_ALPHABET: &[char] = &[
+        'a', 'Z', '_', '0', '9', ' ', '\n', '\t', '"', '\\', '{', '}', '(', ')', '[', ']', ',',
+        ':', ';', '.', '+', '-', '*', '/', '%', '<', '>', '=', '!', '&', '|', '^', '~', '?', '@',
+        '#', '$', 'é', '日', '٣', '\u{0}', '\u{7f}', '😀',
+    ];
+
+    #[test]
+    fn never_panics_on_arbitrary_input() {
+        // The parser sees whatever survived the lexer, including half-written
+        // files and nonsense. A panic here takes the whole `skn` process down.
+        let mut rng = Rng(0x0f1e_2d3c_4b5a_6978);
+        for _ in 0..300 {
+            let length = (rng.next() % 40) as usize;
+            let source: String = (0..length).map(|_| rng.pick(FUZZ_ALPHABET)).collect();
+            let first = parse_source(&source);
+            let second = parse_source(&source);
+            assert_eq!(
+                first.as_ref().err().map(|error| error.message.clone()),
+                second.as_ref().err().map(|error| error.message.clone()),
+                "parsing is not deterministic for {source:?}"
+            );
+            // A diagnostic always names the stage that produced it: the parser
+            // reports `Parse`, and a lexer failure that reaches here keeps `Lex`.
+            if let Err(error) = &first {
+                assert!(
+                    matches!(
+                        error.code,
+                        pl_diagnostics::ErrorCode::Parse | pl_diagnostics::ErrorCode::Lex
+                    ),
+                    "{error:?} for {source:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn never_panics_on_truncated_examples() {
+        // An editor asks for diagnostics on every prefix of a file.
+        let example = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/pipeline.kn"
+        ))
+        .expect("read examples/pipeline.kn");
+        assert!(example.len() > 100, "example is suspiciously small");
+        for end in 0..=example.len() {
+            if !example.is_char_boundary(end) {
+                continue;
+            }
+            let _ = parse_source(&example[..end]);
+        }
+    }
 }
