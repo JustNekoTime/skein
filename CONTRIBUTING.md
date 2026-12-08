@@ -61,6 +61,17 @@ list in `scripts/verify.sh`).
 Note that `crates/pl-parser/tests/examples.rs` walks `examples/` recursively,
 so a new example is covered by `cargo test` even before you run the full gate.
 
+`crates/pl-cli/tests/differential.rs` runs every example twice — once through
+`skn run` and once as a compiled binary — and requires identical stdout and exit
+status, because the standard library is implemented separately in `pl-interp`
+and in the native runtime. A new example must therefore be added to its `CASES`
+table; if it genuinely cannot be compared between the backends (blocking on a
+peer, output depending on the binary image), add it to `SKIPPED` with the
+reason. `every_example_is_classified` fails on an unclassified example, so
+coverage cannot shrink silently. When the two backends disagree, fix whichever
+one is wrong instead of editing the expectation: nothing in that test is a
+golden output.
+
 ## Dependencies
 
 Dependabot opens weekly grouped PRs for the Rust dependencies and for the
