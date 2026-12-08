@@ -547,7 +547,7 @@ crates/
   pl-ir/       # M4a: core IR and lowering from the AST
   pl-project/  # `skein.skn` manifest, project discovery, build paths
   pl-codegen/  # Cranelift, x86-64/ARM64 syscalls/backtraces, DWARF, ELF linker
-  pl-cli/      # CLI: lex / parse / check / run / build
+  pl-cli/      # CLI: lex / parse / check / run / build, differential test
 docs/
   design.md    # language design and architecture
   projects.md  # project manifest, build steps, Zig-inspired design notes
@@ -605,6 +605,8 @@ examples/
   network/echo_server.kn
 crates/pl-parser/tests/
   examples.rs  # every example must parse (recursive)
+crates/pl-cli/tests/
+  differential.rs  # interpreter and native backend must agree on every example
 ```
 
 ## Roadmap
