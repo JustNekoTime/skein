@@ -179,8 +179,7 @@ expected root (on Android `/data/data/...` is a symlink to `/data/user/0/...`).
 - **Docs:** `docs/design.md` still calls `pl-logic`/`pl-linker`/`pl-hir`/`pl-runtime`
   "planned" and claims "no libc and no `unsafe`", which is false for `pl-interp`
   (epoll/eventfd/`accept4`).
-- **The differential test still has not run on x86-64.** `differential.rs` and
-  `native_build.rs` are `#![cfg(all(target_os = "linux", target_arch = "x86_64"))]`,
-  so on ARM64 they compile to nothing and "pass". They need a CI run on
-  `ubuntu-latest`; alternatively they could use `host_target()` and run natively on
-  ARM64, which would make the host-gated set meaningful there.
+- **The differential test covers one architecture per run.** It now builds for
+  the host (`Target::host()`) instead of being gated to x86-64, so ARM64 runs the
+  47 cases for real; a CI run on `ubuntu-latest` still adds the x86-64 side, and a
+  cross-target comparison needs qemu.

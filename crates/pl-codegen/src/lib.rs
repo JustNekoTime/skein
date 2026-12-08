@@ -62,6 +62,19 @@ pub enum Target {
 }
 
 impl Target {
+    /// The target that runs natively on this host.
+    ///
+    /// Tests and the CLI default to it, so the same code path produces a binary
+    /// that can be executed (and compared against the interpreter) instead of one
+    /// that needs an emulator.
+    pub fn host() -> Self {
+        if cfg!(target_arch = "aarch64") {
+            Target::Aarch64
+        } else {
+            Target::X86_64
+        }
+    }
+
     fn isa_name(self) -> &'static str {
         match self {
             Target::X86_64 => "x86_64-unknown-linux-gnu",
@@ -3733,7 +3746,7 @@ fn write_elf_header(
     }
 }
 
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::process::{Command, Output};
@@ -3743,7 +3756,7 @@ mod tests {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn compile_src(source: &str) -> Vec<u8> {
-        compile_src_with(source, Target::X86_64)
+        compile_src_with(source, Target::host())
     }
 
     fn compile_src_with(source: &str, target: Target) -> Vec<u8> {
@@ -3811,6 +3824,27 @@ mod tests {
         panic!("run native binary: Text file busy");
     }
 
+    /// Command that runs a binary built for `target` on this host.
+    ///
+    /// The host target runs directly; a cross target needs an emulator, and the
+    /// caller skips the test when there is none. Hard-coding one target used to
+    /// make these tests pass by doing nothing on the other architecture.
+    fn runner(target: Target, path: &std::path::Path) -> Option<Command> {
+        if target == Target::host() {
+            return Some(Command::new(path));
+        }
+        let emulator = match target {
+            Target::X86_64 => "qemu-x86_64-static",
+            Target::Aarch64 => "qemu-aarch64-static",
+        };
+        if Command::new(emulator).arg("--version").output().is_err() {
+            return None;
+        }
+        let mut command = Command::new(emulator);
+        command.arg(path);
+        Some(command)
+    }
+
     fn run_elf(bytes: &[u8]) -> Output {
         let path = std::env::temp_dir().join(format!(
             "pl_native_{}_{}.elf",
@@ -3842,6 +3876,7 @@ mod tests {
                     line: 1,
                     column: 1,
                 }],
+                target: Target::host(),
                 ..Options::default()
             },
         )
@@ -4110,7 +4145,7 @@ mod tests {
              fn main() {\n\
              \x20 println(inner())\n\
              }",
-            Target::X86_64,
+            Target::host(),
             &[
                 ("inner", "inner (demo.kn:1:1)"),
                 ("main", "main (demo.kn:4:1)"),
@@ -4885,8 +4920,10 @@ mod tests {
              \x20 await c\n\
              \x20 println(\"done\")\n\
              }";
-        let started = std::time::Instant::now();
+        // Compile first: the assertion is about two `slow()` calls running in
+        // parallel, and Cranelift's compile time is host dependent noise.
         let elf = compile_src(source);
+        let started = std::time::Instant::now();
         let output = run_elf(&elf);
         let elapsed = started.elapsed();
         assert_eq!(
@@ -4966,8 +5003,9 @@ mod tests {
              \x20 println(len(await outer))\n\
              }";
         let expected = "3\nAda\n9\n4\n2\n";
-        let started = std::time::Instant::now();
+        // Same reason as above: measure the program, not the compiler.
         let elf = compile_src(source);
+        let started = std::time::Instant::now();
         let output = run_elf(&elf);
         let elapsed = started.elapsed();
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
@@ -5784,7 +5822,7 @@ mod tests {
                 "12\n7\n7\n",
             ),
         ];
-        exercise(&programs, Target::X86_64);
+        exercise(&programs, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -5884,7 +5922,7 @@ mod tests {
              \x20 println(\"done\")\n\
              }",
         ];
-        exercise(&programs, Target::X86_64);
+        exercise(&programs, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6077,7 +6115,7 @@ mod tests {
              \x20 println(\"done\")\n\
              }",
         ];
-        exercise(&programs, Target::X86_64);
+        exercise(&programs, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6131,7 +6169,7 @@ mod tests {
              \x20 println(\"cancelled\")\n\
              }";
         for source in [read_source, write_source] {
-            exercise(source, Target::X86_64);
+            exercise(source, Target::host());
             if Command::new("qemu-aarch64-static")
                 .arg("--version")
                 .output()
@@ -6245,7 +6283,7 @@ mod tests {
              \x20 println(\"done\")\n\
              }",
         ];
-        exercise(&programs, Target::X86_64);
+        exercise(&programs, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6288,7 +6326,7 @@ mod tests {
              }",
         ];
         for source in sources {
-            exercise(source, Target::X86_64);
+            exercise(source, Target::host());
             if Command::new("qemu-aarch64-static")
                 .arg("--version")
                 .output()
@@ -6317,7 +6355,7 @@ mod tests {
              \x20 *rec.r := 3\n\
              \x20 println(*rec.r)\n\
              }";
-        exercise(source, Target::X86_64);
+        exercise(source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6362,7 +6400,7 @@ mod tests {
              \x20 println(strs.xs | join(\",\"))\n\
              \x20 println(len(strs.xs))\n\
              }";
-        exercise(source, Target::X86_64);
+        exercise(source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6397,7 +6435,7 @@ mod tests {
              \x20 println(bytes_to_str(&copy))\n\
              \x20 println(bytes_len(&data))\n\
              }";
-        exercise(source, Target::X86_64);
+        exercise(source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6433,31 +6471,19 @@ mod tests {
                     .expect("chmod");
             }
 
-            let file_output = match target {
-                Target::X86_64 => {
-                    let mut command = Command::new(&path);
-                    command.arg(&data_path);
-                    run_command(command)
-                }
-                Target::Aarch64 => {
-                    let mut command = Command::new("qemu-aarch64-static");
-                    command.arg(&path).arg(&data_path);
-                    run_command(command)
-                }
+            let Some(mut file_command) = runner(target, &path) else {
+                return;
             };
+            file_command.arg(&data_path);
+            let file_output = run_command(file_command);
             assert_eq!(
                 String::from_utf8_lossy(&file_output.stdout),
                 "00000000  48 65 6c 6c 6f 2c 20 68  65 78 64 75 6d 70 21 0a  |Hello, hexdump!.|\n00000010  6d 6f 72 65                                       |more            |\n"
             );
             assert_eq!(file_output.status.code(), Some(0));
 
-            let mut stdin_command = match target {
-                Target::X86_64 => Command::new(&path),
-                Target::Aarch64 => {
-                    let mut command = Command::new("qemu-aarch64-static");
-                    command.arg(&path);
-                    command
-                }
+            let Some(mut stdin_command) = runner(target, &path) else {
+                return;
             };
             let mut child = stdin_command
                 .stdin(Stdio::piped())
@@ -6486,7 +6512,7 @@ mod tests {
             "/../../examples/hexdump.kn"
         ))
         .expect("read hexdump example");
-        exercise(&source, Target::X86_64);
+        exercise(&source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6513,7 +6539,7 @@ mod tests {
             "/../../examples/base64.kn"
         ))
         .expect("read base64 example");
-        exercise(&source, Target::X86_64);
+        exercise(&source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6534,7 +6560,7 @@ mod tests {
 
         let source = "fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }\n\
              fn main() { println(apply((y -> y + 1), 1)) }";
-        exercise(source, Target::X86_64);
+        exercise(source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6568,7 +6594,7 @@ mod tests {
              \x20 println(apply2(inc, 10))\n\
              \x20 println(get()(5))\n\
              }";
-        exercise(source, Target::X86_64);
+        exercise(source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6602,7 +6628,7 @@ mod tests {
              \x20 mutex_set(n, 2)\n\
              \x20 println(mutex_get(m))\n\
              }";
-        exercise(source, Target::X86_64);
+        exercise(source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6638,7 +6664,7 @@ mod tests {
              \x20 cancel(worker)\n\
              \x20 println(\"cancelled\")\n\
              }";
-        exercise(source, Target::X86_64);
+        exercise(source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()
@@ -6676,7 +6702,7 @@ mod tests {
              \x20 println(\"cancelled\")\n\
              \x20 tcp_close(listener)\n\
              }";
-        exercise(source, Target::X86_64);
+        exercise(source, Target::host());
         if Command::new("qemu-aarch64-static")
             .arg("--version")
             .output()

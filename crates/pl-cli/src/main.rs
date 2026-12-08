@@ -842,11 +842,7 @@ fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
 }
 
 fn host_target() -> pl_codegen::Target {
-    if cfg!(target_arch = "aarch64") {
-        pl_codegen::Target::Aarch64
-    } else {
-        pl_codegen::Target::X86_64
-    }
+    pl_codegen::Target::host()
 }
 
 fn parse_target(value: &str) -> Result<pl_codegen::Target, String> {

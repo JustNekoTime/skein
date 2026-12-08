@@ -15,7 +15,7 @@
 //! backends against each other. Two identically wrong backends still pass, so it
 //! complements, and does not replace, the golden tests.
 
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::io::Write;

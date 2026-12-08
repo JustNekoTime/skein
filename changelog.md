@@ -3,6 +3,22 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-08 21:40–22:05 — Native tests run on the host architecture
+
+- `Target::host()` in `pl-codegen`; the CLI now delegates to it instead of
+  repeating the `cfg!` check.
+- Dropped `target_arch = "x86_64"` from the gates of `differential.rs`,
+  `native_build.rs` and the `pl-codegen` test module. On ARM64 those files used
+  to compile to nothing and "pass" without checking anything — including the
+  47-case differential test, which is the only thing comparing the two backends.
+- Tests that hard-coded `Target::X86_64` now build for the host, and a new
+  `runner()` helper picks an emulator only for a cross target (and skips the test
+  when there is none, instead of failing or silently doing nothing).
+- Two timing assertions no longer include Cranelift's compile time; they measure
+  the program they claim to measure. The ARM64 host made that visible.
+- Result: 351 workspace tests on ARM64 (was 272: the native ones now really run),
+  clippy and fmt clean.
+
 ## 2026-12-08 21:10–21:30 — Cancellable locks and a stdin ceiling
 
 Two leftovers from the runtime audit.
