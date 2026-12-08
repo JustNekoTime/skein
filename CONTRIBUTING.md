@@ -5,7 +5,10 @@ so feedback, bug reports, and focused patches are welcome.
 
 ## Development setup
 
-Skein needs Rust 1.85+ on Linux x86-64 or ARM64.
+Skein needs Rust 1.85+ on Linux x86-64 or ARM64. `rust-toolchain.toml`
+selects `stable` with `rustfmt` and `clippy`; the declared MSRV is enforced by
+the `msrv` CI job (`cargo check --workspace --all-targets --locked` on 1.85.0),
+so raising the MSRV means bumping `rust-version` in the workspace manifest.
 
 ```sh
 cargo build
@@ -27,10 +30,13 @@ The full local gate is:
 ./scripts/verify.sh
 ```
 
-It runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test`, checks and runs every example, builds every example natively for
-x86-64 and (when `qemu-aarch64-static` is available) ARM64, and smoke-tests
-the release binary.
+It runs `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked
+-- -D warnings`, `cargo test --workspace --locked`, checks and runs every
+example, builds every example natively for x86-64 and (when
+`qemu-aarch64-static` is available) ARM64, and smoke-tests the release binary.
+
+All cargo invocations in the gate use `--locked`. If a change needs a new
+dependency, update `Cargo.lock` in the same commit or the gate fails.
 
 ## Code style
 
@@ -44,9 +50,22 @@ the release binary.
 
 ## Examples
 
-Every `examples/*.kn` file is parsed, type-checked, run, and built by
-`verify.sh`. If you add an example, make sure it works in both the
-interpreter and the native backend.
+Every `examples/*.kn` file — including nested directories such as
+`examples/network/` — is parsed, type-checked, and built by `verify.sh`, which
+also runs the ones that do not need a peer process. If you add an example, make
+sure it works in both the interpreter and the native backend, and put anything
+that blocks on external input under `examples/network/` (or add it to the skip
+list in `scripts/verify.sh`).
+
+Note that `crates/pl-parser/tests/examples.rs` walks `examples/` recursively,
+so a new example is covered by `cargo test` even before you run the full gate.
+
+## Dependencies
+
+Dependabot opens weekly grouped PRs for the Rust dependencies and for the
+actions used by CI. Cranelift upgrades need care: each minor release raises its
+MSRV (0.121 needs 1.85, 0.138 needs 1.97), so treat a Cranelift bump as an MSRV
+decision and update `rust-version` in `Cargo.toml` deliberately.
 
 ## Commits
 
