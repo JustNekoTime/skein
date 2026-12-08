@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 /// Collect every `.kn` file under `dir`, descending into subdirectories.
 fn collect_examples(dir: &Path, found: &mut Vec<PathBuf>) {
-    let entries = fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()));
+    let entries =
+        fs::read_dir(dir).unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()));
 
     for entry in entries {
         let path = entry.expect("example entry").path();

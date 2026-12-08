@@ -3,6 +3,53 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-08 18:45–19:50 — Runtime hardening: hangs, panics and limits
+
+Item 3 of the interpreter audit (`crates/pl-interp`): ten places where a
+recoverable runtime error turned into a hang, a killed process or an unbounded
+allocation. Each fix carries a regression test that fails on the old code.
+
+- `recv` no longer blocks under the channel mutex. It waits in 50 ms slices with
+  `check_cancelled()` between them, so a cancelled task leaves the call and other
+  receivers of the same channel are not stuck behind its lock.
+- `cancel` no longer joins the target without a bound: it marks the task, waits at
+  most 500 ms and detaches a target that does not unwind. A task cancelling its own
+  handle returns instead of joining itself.
+- `await` waits in slices as well, so a cancelled waiter stops waiting.
+- The blocking pool contains job panics (`catch_unwind`). A panicking fs job used
+  to kill pool threads until the pool starved and every later job waited forever;
+  job panics now surface as "blocking job panicked".
+- The pools and user-level mutexes are poison tolerant (`lock_or_recover`).
+- `mutex_update` keeps its guard — that is what makes a counter atomic — but
+  records the mutex in a thread-local set, so a callback that re-enters the same
+  mutex reports an error instead of deadlocking.
+- `tcp_read`, `tcp_read_line`, `tcp_write` and `tcp_accept` no longer hold the
+  stream or listener lock while waiting for readiness, and perform the syscall with
+  `MSG_DONTWAIT`/`accept4`: a second waiter can no longer park in the kernel where
+  cancellation cannot reach it.
+- The epoll reactor is thread-local (it was one instance for the whole pool): two
+  tasks waiting on different sockets could observe each other's readiness, and two
+  waits on the same fd failed with `EEXIST`. Registrations now tolerate `EEXIST`
+  through `EPOLL_CTL_MOD`, use unique tokens and read up to four events per wait.
+- New ceilings: `range` (1M items), `read_file`/`read_file_bytes` (512 MiB — above a
+  debug `skn`, which `examples/elf_patch.kn` reads from `/proc/self/exe`),
+  `tcp_read_line` (1 MiB) and the task queue (16 384 per worker).
+- `elf_section_info` walks the file with `checked_*` and bounds checks; a corrupted
+  header is a runtime error, not a panic.
+- `os_raise` refuses `SIGKILL`, `SIGSTOP` and out-of-range signals.
+- Tests: 10 new interpreter regressions (a new `run_src_within` helper fails a hang
+  in seconds instead of blocking the harness) and 6 executor unit tests.
+  `runs_nonblocking_tcp` is deterministic now (a marker file instead of sleep
+  ordering) and the `pl-project` discovery test canonicalises the expected root
+  (on Android `/data/data/...` is a symlink to `/data/user/0/...`).
+- Result: 82 tests in `pl-interp` (16 new), workspace tests, clippy and fmt clean,
+  `./scripts/verify.sh` green on Termux/ARM64.
+- MSRV re-verified on ARM64/musl, which CI only does on `ubuntu-latest`:
+  `RUSTUP_TOOLCHAIN=1.85.0 cargo check --workspace --all-targets --locked` and
+  `cargo test --workspace --locked` both pass (272 tests), cranelift 0.121.2 and
+  `pl-codegen` included. The floor stays at 1.85; stable (1.100.1 at the time)
+  remains what local builds use.
+
 ## 2026-12-07 02:40–03:20 — Skein 0.2.1 portability release
 
 - Fixed Termux/Android: the file-write tests now use

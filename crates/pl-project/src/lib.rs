@@ -444,11 +444,14 @@ mod tests {
         let project = Project::discover(&nested)
             .expect("discover project")
             .expect("project exists");
-        assert_eq!(project.root, root);
+        // `discover` canonicalises: on Android `/data/data/...` is a symlink to
+        // `/data/user/0/...`, and on macOS `/tmp` is `/private/tmp`.
+        let canonical_root = fs::canonicalize(&root).expect("canonical root");
+        assert_eq!(project.root, canonical_root);
         assert_eq!(project.manifest.name, "hello");
-        assert_eq!(project.entry_path(), root.join("src/main.kn"));
-        assert_eq!(project.binary_path(), root.join("out/bin/hello"));
-        assert_eq!(project.cache_dir(), root.join(".skein-cache"));
+        assert_eq!(project.entry_path(), canonical_root.join("src/main.kn"));
+        assert_eq!(project.binary_path(), canonical_root.join("out/bin/hello"));
+        assert_eq!(project.cache_dir(), canonical_root.join(".skein-cache"));
 
         let _ = fs::remove_dir_all(root);
     }

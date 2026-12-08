@@ -124,3 +124,61 @@ backtraces plus the new arithmetic checks were verified on both
 architectures.
 
 The current release gate is **330 tests**; see `docs/release.md`.
+
+## Runtime hardening follow-up (2026-12-08)
+
+**Scope:** `crates/pl-interp` — the runtime half of the audit. Ten defects where
+a recoverable error became a hang, a killed process or an unbounded allocation.
+
+### Fixed
+
+| Finding | Fix and regression test |
+|---|---|
+| `recv` blocked in `Receiver::recv` while holding the channel mutex: a cancelled task never left the call, and every other receiver queued behind the same lock. | Waits in 50 ms slices, re-locking per attempt, with `check_cancelled()` between them. `recv_returns_when_the_task_is_cancelled`, `concurrent_receivers_are_not_behind_one_lock`. |
+| `cancel` called `JoinHandle::join`: self-cancellation deadlocked, and cancelling a stuck target blocked the caller forever. | The target is marked, then waited on for at most 500 ms (`CANCEL_JOIN_TIMEOUT`) via `TaskHandle::join_within`; self-cancellation (`Arc::ptr_eq` on the cancel handle) returns without joining; an unresponsive target is detached. Covered by the two tests above plus `await_returns_when_the_waiting_task_is_cancelled`. |
+| `await` waited without a cancellation check. | Same sliced wait as `recv`. `await_returns_when_the_waiting_task_is_cancelled`. |
+| A panic in a blocking-pool job killed the thread; enough panics starved the pool and later jobs never ran. | `catch_unwind` per job, and the panic travels back to the caller as "blocking job panicked" instead of a disconnected channel. `executor::tests::panicking_blocking_jobs_do_not_starve_the_pool`. |
+| `Mutex` guards were `lock().expect(...)`/`map_err`, so a poisoned lock bricked the runtime. | `executor::lock_or_recover` (`PoisonError::into_inner`) everywhere the runtime locks. `executor::tests::tasks_run_after_a_poisoned_lock`. |
+| `mutex_update` held the guard across user code: re-entering the same mutex deadlocked. | The guard is still held (that is what keeps `mutex_update(m, x -> x + 1)` atomic), but locked mutexes are tracked per thread, so re-entry reports an error. `mutex_update_reentry_reports_an_error`. |
+| `tcp_read`/`tcp_read_line`/`tcp_write` held the stream mutex while waiting in epoll; `tcp_accept` blocked in the kernel after wake-up. | Wait for readiness without the lock, then `recv`/`send` with `MSG_DONTWAIT` and `accept4` with `SOCK_NONBLOCK`; losers of the race loop back to the wait instead of sleeping in the kernel. `tcp_read_releases_the_stream_lock_while_waiting`. |
+| One epoll reactor shared by the pool: `EPOLL_CTL_ADD` on an fd already registered returned `EEXIST`, `maxevents = 1` could hide an event, and readiness was not per-task. | The reactor is thread-local, registrations carry unique tokens, `EEXIST` falls back to `EPOLL_CTL_MOD`, registrations are removed by an RAII guard and each wait reads up to four events. `two_tasks_accept_from_the_same_listener`. |
+| Unbounded `range`, `read_file`/`read_file_bytes`, `tcp_read_line` and task queue: OOM instead of an error. | Ceilings of 1M items, 512 MiB, 1 MiB and 16 384 queued tasks per worker. `range_refuses_oversized_lists`, `read_file_refuses_oversized_files`, `executor::tests::queued_tasks_are_capped`. |
+| `elf_section_info` did unchecked arithmetic on file-supplied offsets. | `checked_mul`/`checked_add` and bounds checks throughout; a corrupted header is a `RuntimeError`. `elf_parser_rejects_corrupted_headers`. |
+| `os_raise` accepted `SIGKILL`/`SIGSTOP`, which cannot be caught and take down (or freeze) the whole process — in tests, the runner. | Both are refused, as are signals outside `1..=SIGRTMAX`. `os_raise_refuses_signals_it_cannot_catch`. |
+
+The gate also stopped being flaky: `runs_nonblocking_tcp` synchronises with the
+program through a marker file instead of sleep ordering, and
+`pl-project::discovers_nearest_manifest_from_nested_directory` canonicalises the
+expected root (on Android `/data/data/...` is a symlink to `/data/user/0/...`).
+
+### Still open
+
+- **Diagnostics:** `TypeError::new` is called 152 times but `with_code` only 9, so
+  ~143 distinct errors share `SKN0100`; `LexError` is always `SKN0001` and
+  `ParseError` always `SKN0002`. Three copies of `{message, span, code}` should
+  become a `pl-diagnostics` crate with a typed `ErrorCode`. The parallel
+  `functions`/`effects` vectors in `CheckOutput` (`crates/pl-types/src/lib.rs`) are
+  zipped by index in `crates/pl-cli/src/main.rs`.
+- **Backend parity for the new guards:** `os_raise`'s signal check, the `range`,
+  file and line ceilings exist only in the interpreter; `pl-ir`/`pl-codegen` still
+  emit the unguarded operations, so the differential test would not catch a
+  divergence here.
+- **`read_stdin_bytes` is still unbounded** (only `read_file*` was capped).
+- **`RwLock` has the same reentrancy deadlock** that `Mutex` had; only `Mutex` is
+  tracked today.
+- **God files:** `FunctionLowerer` in `crates/pl-ir/src/lib.rs` is ~9400 lines
+  (`lower_expr`'s `Expr::Call` arm alone is 640); `pl-types` (8217) and
+  `pl-codegen` (6983) are the same class.
+- **Property/fuzz tests** for the lexer and parser (11 + 21 unit tests today).
+- **`/tmp` hard-coded** in tests of `crates/pl-types/src/lib.rs`.
+- **Unicode identifiers:** `docs/grammar.md` promises them, `pl-lexer`
+  (`is_ident_start`) is ASCII-only, and `pl-types` accepts Unicode-alphanumerics in
+  interpolation. Three sources disagree.
+- **Docs:** `docs/design.md` still calls `pl-logic`/`pl-linker`/`pl-hir`/`pl-runtime`
+  "planned" and claims "no libc and no `unsafe`", which is false for `pl-interp`
+  (epoll/eventfd/`accept4`).
+- **The differential test still has not run on x86-64.** `differential.rs` and
+  `native_build.rs` are `#![cfg(all(target_os = "linux", target_arch = "x86_64"))]`,
+  so on ARM64 they compile to nothing and "pass". They need a CI run on
+  `ubuntu-latest`; alternatively they could use `host_target()` and run natively on
+  ARM64, which would make the host-gated set meaningful there.

@@ -9,11 +9,11 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::mpsc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, RwLock};
@@ -22,7 +22,7 @@ use std::time::Duration;
 mod executor;
 use pl_logic as logic;
 
-use executor::{Executor, TaskHandle};
+use executor::{Executor, TaskHandle, lock_or_recover};
 
 use logic::LogicProgram;
 
@@ -33,6 +33,31 @@ use pl_ast::{
 use pl_lexer::Span;
 
 const MAX_CALL_DEPTH: usize = 512;
+
+/// How long a single channel or task wait may hold its lock.
+///
+/// Every wait is sliced so cancellation is noticed and so a second waiter is
+/// never blocked for longer than one slice.
+const WAIT_SLICE: Duration = Duration::from_millis(50);
+
+/// How long `cancel` waits for the target to unwind before giving up.
+///
+/// `cancel` used to wait for the target indefinitely; a target stuck outside a
+/// cancellation point could hang the caller forever.
+const CANCEL_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Largest list `range` will build in one go.
+const MAX_RANGE_ITEMS: i64 = 1_000_000;
+
+/// Largest file a single `read_file`/`read_file_bytes` will load.
+///
+/// It has to stay above the size of a debug build of `skn` (about 100 MB), because
+/// `examples/elf_patch.kn` reads `/proc/self/exe`; the ceiling only exists so that
+/// a multi-gigabyte file or `/dev/zero` becomes an error instead of an abort.
+const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Largest line `tcp_read_line` will accumulate before reporting an error.
+const MAX_TCP_LINE_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct TraceFrame {
@@ -140,6 +165,7 @@ pub fn run_with_threads(
 
 pub(crate) struct Reactor {
     epoll: RawFd,
+    next_token: AtomicU64,
 }
 
 impl Reactor {
@@ -148,7 +174,35 @@ impl Reactor {
         if epoll < 0 {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(Self { epoll })
+        Ok(Self {
+            epoll,
+            next_token: AtomicU64::new(1),
+        })
+    }
+
+    fn add(&self, fd: RawFd, events: u32, token: u64) -> std::io::Result<()> {
+        let mut target = libc::epoll_event { events, u64: token };
+        if unsafe { libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_ADD, fd, &mut target) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EEXIST) {
+            return Err(error);
+        }
+        // A registration that outlived its waiter (a reused fd number, an early
+        // return) used to make every later wait on that fd fail with EEXIST.
+        // Re-registering updates the existing entry instead.
+        let mut target = libc::epoll_event { events, u64: token };
+        if unsafe { libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_MOD, fd, &mut target) } == 0 {
+            return Ok(());
+        }
+        Err(std::io::Error::last_os_error())
+    }
+
+    fn remove(&self, fd: RawFd) {
+        unsafe {
+            libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut());
+        }
     }
 
     pub(crate) fn wait(
@@ -160,65 +214,109 @@ impl Reactor {
         if cancel.is_some_and(CancelHandle::is_cancelled) {
             return Err(RuntimeError::new("task cancelled"));
         }
-        let mut target = libc::epoll_event { events, u64: 1 };
-        if unsafe { libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_ADD, fd, &mut target) } < 0 {
-            return Err(RuntimeError::new(format!(
-                "epoll_ctl: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let cancel_fd = cancel.map(|cancel| cancel.event);
-        if let Some(cancel_fd) = cancel_fd {
-            let mut event = libc::epoll_event {
-                events: libc::EPOLLIN as u32,
-                u64: 2,
-            };
-            if unsafe { libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_ADD, cancel_fd, &mut event) }
-                < 0
-            {
-                unsafe {
-                    libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut());
-                }
-                return Err(RuntimeError::new(format!(
-                    "epoll_ctl(cancel): {}",
-                    std::io::Error::last_os_error()
-                )));
-            }
-        }
-        let result = loop {
-            if cancel.is_some_and(CancelHandle::is_cancelled) {
-                break Err(RuntimeError::new("task cancelled"));
-            }
-            let mut ready = libc::epoll_event { events: 0, u64: 0 };
-            let count = unsafe { libc::epoll_wait(self.epoll, &mut ready, 1, 50) };
-            if count > 0 {
-                if ready.u64 == 2 || cancel.is_some_and(CancelHandle::is_cancelled) {
-                    break Err(RuntimeError::new("task cancelled"));
-                }
-                break Ok(());
-            }
-            if count == 0 {
-                continue;
-            }
-            let error = std::io::Error::last_os_error();
-            if error.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            break Err(RuntimeError::new(format!("epoll_wait: {error}")));
+        // Every wait registers under fresh tokens, so an event left over from an
+        // earlier wait can never be mistaken for this one.
+        let token = self.next_token.fetch_add(2, AtomicOrdering::Relaxed);
+        let cancel_token = token.wrapping_add(1);
+        let target = Registration::new(self, fd, events, token)?;
+        let cancellation = match cancel {
+            Some(cancel) => Some(Registration::new(
+                self,
+                cancel.event,
+                libc::EPOLLIN as u32,
+                cancel_token,
+            )?),
+            None => None,
         };
-        unsafe {
-            libc::epoll_ctl(self.epoll, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut());
-            if let Some(cancel_fd) = cancel_fd {
-                libc::epoll_ctl(
-                    self.epoll,
-                    libc::EPOLL_CTL_DEL,
-                    cancel_fd,
-                    std::ptr::null_mut(),
-                );
-            }
-        }
+        let result = self.poll(token, cancel_token, cancel);
+        drop(cancellation);
+        drop(target);
         result
     }
+
+    fn poll(
+        &self,
+        token: u64,
+        cancel_token: u64,
+        cancel: Option<&CancelHandle>,
+    ) -> Result<(), RuntimeError> {
+        // Room for the target and the cancel eventfd at once. With a single slot
+        // one always-ready fd could keep hiding the other.
+        let mut ready = [libc::epoll_event { events: 0, u64: 0 }; 4];
+        loop {
+            if cancel.is_some_and(CancelHandle::is_cancelled) {
+                return Err(RuntimeError::new("task cancelled"));
+            }
+            let count =
+                unsafe { libc::epoll_wait(self.epoll, ready.as_mut_ptr(), ready.len() as i32, 50) };
+            if count < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(RuntimeError::new(format!("epoll_wait: {error}")));
+            }
+            let mut target_ready = false;
+            for event in ready.iter().take(count as usize) {
+                if event.u64 == cancel_token {
+                    return Err(RuntimeError::new("task cancelled"));
+                }
+                if event.u64 == token {
+                    target_ready = true;
+                }
+            }
+            if target_ready {
+                if cancel.is_some_and(CancelHandle::is_cancelled) {
+                    return Err(RuntimeError::new("task cancelled"));
+                }
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Removes an fd from the reactor even when its waiter returns early or panics.
+struct Registration<'a> {
+    reactor: &'a Reactor,
+    fd: RawFd,
+}
+
+impl<'a> Registration<'a> {
+    fn new(reactor: &'a Reactor, fd: RawFd, events: u32, token: u64) -> Result<Self, RuntimeError> {
+        reactor
+            .add(fd, events, token)
+            .map_err(|error| RuntimeError::new(format!("epoll_ctl: {error}")))?;
+        Ok(Self { reactor, fd })
+    }
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        self.reactor.remove(self.fd);
+    }
+}
+
+thread_local! {
+    /// One epoll instance per thread.
+    ///
+    /// The pool used to share a single instance between every task: two tasks
+    /// waiting on different sockets could observe each other's readiness, and two
+    /// waits for the same fd collided with EEXIST. Each task owns its OS thread,
+    /// so a thread-local reactor gives every waiter its own set.
+    static REACTOR: RefCell<Option<Rc<Reactor>>> = const { RefCell::new(None) };
+}
+
+fn thread_reactor() -> Result<Rc<Reactor>, RuntimeError> {
+    REACTOR.with(|slot| {
+        if let Some(reactor) = slot.borrow().as_ref() {
+            return Ok(reactor.clone());
+        }
+        let reactor = Rc::new(
+            Reactor::new().map_err(|error| RuntimeError::new(format!("reactor: {error}")))?,
+        );
+        *slot.borrow_mut() = Some(reactor.clone());
+        Ok(reactor)
+    })
 }
 
 impl Drop for Reactor {
@@ -282,7 +380,6 @@ pub struct Interpreter {
     logic: LogicProgram,
     program: Option<Program>,
     executor: Arc<Executor>,
-    reactor: Arc<Reactor>,
     cancel: Option<Arc<CancelHandle>>,
 }
 
@@ -332,7 +429,6 @@ impl Interpreter {
             default_methods: HashMap::new(),
             logic: LogicProgram::default(),
             program: None,
-            reactor: executor.reactor.clone(),
             executor,
             cancel: None,
         }
@@ -1164,26 +1260,29 @@ impl Interpreter {
         let executor = self.executor.clone();
         let cancel = Arc::new(CancelHandle::new().expect("eventfd"));
         let child_cancel = cancel.clone();
-        let handle = self.executor.spawn(move || {
-            let mut interpreter = Interpreter::with_executor(executor);
-            interpreter.cancel = Some(child_cancel);
-            interpreter
-                .load_program(&program)
-                .map_err(|error| error.message)?;
-            interpreter
-                .install_captures(captures)
-                .map_err(|error| error.message)?;
-            let env = interpreter.global.clone();
-            let flow = interpreter
-                .eval_block(&block, &env)
-                .map_err(|error| error.message)?;
-            let value = flow_value(flow).map_err(|error| error.message)?;
-            let value = SendValue::from_value(&value).map_err(|error| error.message)?;
-            Ok(TaskOutcome {
-                value,
-                output: interpreter.output,
+        let handle = self
+            .executor
+            .spawn(move || {
+                let mut interpreter = Interpreter::with_executor(executor);
+                interpreter.cancel = Some(child_cancel);
+                interpreter
+                    .load_program(&program)
+                    .map_err(|error| error.message)?;
+                interpreter
+                    .install_captures(captures)
+                    .map_err(|error| error.message)?;
+                let env = interpreter.global.clone();
+                let flow = interpreter
+                    .eval_block(&block, &env)
+                    .map_err(|error| error.message)?;
+                let value = flow_value(flow).map_err(|error| error.message)?;
+                let value = SendValue::from_value(&value).map_err(|error| error.message)?;
+                Ok(TaskOutcome {
+                    value,
+                    output: interpreter.output,
+                })
             })
-        });
+            .map_err(RuntimeError::new)?;
         Ok(Value::Task(Rc::new(TaskState {
             handle: RefCell::new(Some(handle)),
             cancel,
@@ -1201,7 +1300,15 @@ impl Interpreter {
             .borrow_mut()
             .take()
             .ok_or_else(|| RuntimeError::new("Task was already awaited"))?;
-        let outcome = handle.join().map_err(RuntimeError::new)?;
+        // `handle.join()` used to block forever: the awaited task could be
+        // cancelled, deadlocked or simply runaway, and the waiter had no way out.
+        let outcome = loop {
+            self.check_cancelled()?;
+            match handle.join_within(WAIT_SLICE).map_err(RuntimeError::new)? {
+                Some(outcome) => break outcome,
+                None => continue,
+            }
+        };
         self.output.push_str(&outcome.output);
         outcome.value.into_value()
     }
@@ -1225,36 +1332,39 @@ impl Interpreter {
         let executor = self.executor.clone();
         let cancel = Arc::new(CancelHandle::new().expect("eventfd"));
         let child_cancel = cancel.clone();
-        let handle = self.executor.spawn(move || {
-            let mut interpreter = Interpreter::with_executor(executor);
-            interpreter.cancel = Some(child_cancel);
-            interpreter
-                .load_program(&program)
-                .map_err(|error| error.message)?;
-            interpreter
-                .install_captures(captures)
-                .map_err(|error| error.message)?;
-            for (name, value) in send_args {
+        let handle = self
+            .executor
+            .spawn(move || {
+                let mut interpreter = Interpreter::with_executor(executor);
+                interpreter.cancel = Some(child_cancel);
                 interpreter
-                    .global
-                    .define(name, value.into_value().map_err(|error| error.message)?);
-            }
-            let env = interpreter.global.clone();
-            let flow = match body {
-                FnBody::Expr(expr) => interpreter
-                    .eval_expr(&expr, &env)
-                    .map_err(|error| error.message)?,
-                FnBody::Block(block) => interpreter
-                    .eval_block(&block, &env)
-                    .map_err(|error| error.message)?,
-            };
-            let value = flow_value(flow).map_err(|error| error.message)?;
-            let value = SendValue::from_value(&value).map_err(|error| error.message)?;
-            Ok(TaskOutcome {
-                value,
-                output: interpreter.output,
+                    .load_program(&program)
+                    .map_err(|error| error.message)?;
+                interpreter
+                    .install_captures(captures)
+                    .map_err(|error| error.message)?;
+                for (name, value) in send_args {
+                    interpreter
+                        .global
+                        .define(name, value.into_value().map_err(|error| error.message)?);
+                }
+                let env = interpreter.global.clone();
+                let flow = match body {
+                    FnBody::Expr(expr) => interpreter
+                        .eval_expr(&expr, &env)
+                        .map_err(|error| error.message)?,
+                    FnBody::Block(block) => interpreter
+                        .eval_block(&block, &env)
+                        .map_err(|error| error.message)?,
+                };
+                let value = flow_value(flow).map_err(|error| error.message)?;
+                let value = SendValue::from_value(&value).map_err(|error| error.message)?;
+                Ok(TaskOutcome {
+                    value,
+                    output: interpreter.output,
+                })
             })
-        });
+            .map_err(RuntimeError::new)?;
         Ok(Value::Task(Rc::new(TaskState {
             handle: RefCell::new(Some(handle)),
             cancel,
@@ -1274,7 +1384,7 @@ impl Interpreter {
     }
 
     fn wait_fd(&self, fd: RawFd, events: u32) -> Result<(), RuntimeError> {
-        self.reactor.wait(fd, events, self.cancel.as_deref())
+        thread_reactor()?.wait(fd, events, self.cancel.as_deref())
     }
 
     fn run_blocking<T, F>(&self, job: F) -> Result<T, RuntimeError>
@@ -1285,14 +1395,196 @@ impl Interpreter {
         let receiver = self.executor.blocking.submit(job);
         loop {
             self.check_cancelled()?;
-            match receiver.recv_timeout(Duration::from_millis(50)) {
-                Ok(value) => return Ok(value),
+            match receiver.recv_timeout(WAIT_SLICE) {
+                Ok(Ok(value)) => return Ok(value),
+                Ok(Err(message)) => return Err(RuntimeError::new(message)),
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(RuntimeError::new("blocking pool is closed"));
                 }
             }
         }
+    }
+
+    /// Receive one value, honouring cancellation.
+    ///
+    /// `recv` used to block on `Receiver::recv` while holding the channel mutex:
+    /// a cancelled task never left the call, and every other receiver of the same
+    /// channel queued behind the same lock. Waiting in slices releases the lock
+    /// between attempts and lets `check_cancelled` run.
+    fn recv_from(&self, chan: &ChanShared) -> Result<SendValue, RuntimeError> {
+        loop {
+            self.check_cancelled()?;
+            let attempt = {
+                let receiver = lock_or_recover(&chan.receiver);
+                receiver.recv_timeout(WAIT_SLICE)
+            };
+            match attempt {
+                Ok(value) => return Ok(value),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(RuntimeError::new("channel is closed"));
+                }
+            }
+        }
+    }
+
+    /// Accept one connection, without blocking the thread while waiting.
+    ///
+    /// Readiness and `accept` are two steps: when several tasks accept from the
+    /// same listener all of them wake up and only one wins the connection. A
+    /// blocking `accept` would then park the losers in the kernel — beyond reach of
+    /// cancellation — so the accept itself is non-blocking and the wait is redone.
+    fn tcp_accept_stream(&self, listener: &TcpListener) -> Result<TcpStream, RuntimeError> {
+        let fd = listener.as_raw_fd();
+        let blocking = !fd_is_nonblocking(fd);
+        loop {
+            self.check_cancelled()?;
+            if blocking {
+                self.wait_fd(fd, libc::EPOLLIN as u32)?;
+            }
+            let accepted = unsafe {
+                libc::accept4(
+                    fd,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+                )
+            };
+            if accepted >= 0 {
+                // The caller asked for a blocking listener, so hand back a
+                // blocking stream: `tcp_read`/`tcp_write` key their behaviour off
+                // the socket's own flags.
+                if blocking {
+                    let flags = unsafe { libc::fcntl(accepted, libc::F_GETFL) };
+                    if flags >= 0 {
+                        unsafe { libc::fcntl(accepted, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+                    }
+                }
+                return Ok(unsafe { TcpStream::from_raw_fd(accepted) });
+            }
+            let error = std::io::Error::last_os_error();
+            if blocking && error.kind() == ErrorKind::WouldBlock {
+                continue;
+            }
+            return Err(RuntimeError::new(format!("tcp_accept: {error}")));
+        }
+    }
+
+    /// Read up to `buffer.len()` bytes, without holding the stream lock while
+    /// waiting for readiness.
+    ///
+    /// The read itself uses `MSG_DONTWAIT`: calculating readiness and reading are
+    /// two steps, so a second waiter on the same socket could take the data first.
+    /// A blocking `read` under the lock would then wait for the next packet while
+    /// nobody else can read the socket — and cancellation would not reach it.
+    fn tcp_read_chunk(
+        &self,
+        stream: &Mutex<TcpStream>,
+        buffer: &mut [u8],
+        context: &str,
+    ) -> Result<usize, RuntimeError> {
+        let fd = lock_or_recover(stream).as_raw_fd();
+        let blocking = !fd_is_nonblocking(fd);
+        loop {
+            self.check_cancelled()?;
+            if blocking {
+                self.wait_fd(fd, libc::EPOLLIN as u32)?;
+            }
+            let read = {
+                let _guard = lock_or_recover(stream);
+                unsafe {
+                    libc::recv(
+                        fd,
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len(),
+                        libc::MSG_DONTWAIT,
+                    )
+                }
+            };
+            if read >= 0 {
+                return Ok(read as usize);
+            }
+            let error = std::io::Error::last_os_error();
+            if blocking && error.kind() == ErrorKind::WouldBlock {
+                continue;
+            }
+            return Err(RuntimeError::new(format!("{context}: {error}")));
+        }
+    }
+
+    /// Write all of `data`, without holding the stream lock while waiting.
+    fn tcp_write_all(
+        &self,
+        stream: &Mutex<TcpStream>,
+        data: &[u8],
+        context: &str,
+    ) -> Result<(), RuntimeError> {
+        let fd = lock_or_recover(stream).as_raw_fd();
+        let blocking = !fd_is_nonblocking(fd);
+        let mut written = 0;
+        while written < data.len() {
+            self.check_cancelled()?;
+            if blocking {
+                self.wait_fd(fd, libc::EPOLLOUT as u32)?;
+            }
+            let count = {
+                let _guard = lock_or_recover(stream);
+                unsafe {
+                    libc::send(
+                        fd,
+                        data[written..].as_ptr().cast(),
+                        data.len() - written,
+                        libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+                    )
+                }
+            };
+            if count > 0 {
+                written += count as usize;
+                continue;
+            }
+            if count == 0 {
+                return Err(RuntimeError::new(format!(
+                    "{context}: connection closed while writing"
+                )));
+            }
+            let error = std::io::Error::last_os_error();
+            if blocking && error.kind() == ErrorKind::WouldBlock {
+                continue;
+            }
+            return Err(RuntimeError::new(format!("{context}: {error}")));
+        }
+        Ok(())
+    }
+
+    /// Read a whole file with a hard size ceiling.
+    ///
+    /// `fs::read` grows a `Vec` until EOF, so a large file (or a character device
+    /// like `/dev/zero`) was an allocation failure away from aborting the process.
+    fn read_file_limited(&self, path: &str, context: &str) -> Result<Vec<u8>, RuntimeError> {
+        let path = path.to_string();
+        let limit = MAX_FILE_BYTES;
+        let result = self.run_blocking(move || -> Result<Vec<u8>, String> {
+            let file = fs::File::open(&path).map_err(|error| error.to_string())?;
+            if let Ok(metadata) = file.metadata() {
+                if metadata.is_file() && metadata.len() > limit {
+                    return Err(format!(
+                        "file of {} bytes exceeds the {limit} byte limit",
+                        metadata.len()
+                    ));
+                }
+            }
+            let mut data = Vec::new();
+            // `take` also covers a file that grows between `metadata` and the read.
+            file.take(limit + 1)
+                .read_to_end(&mut data)
+                .map_err(|error| error.to_string())?;
+            if data.len() as u64 > limit {
+                return Err(format!("more than {limit} bytes"));
+            }
+            Ok(data)
+        })?;
+        result.map_err(|message| RuntimeError::new(format!("{context}: {message}")))
     }
 
     fn call_value(&mut self, callee: Value, args: Vec<Value>) -> Result<Value, RuntimeError> {
@@ -1482,14 +1774,7 @@ impl Interpreter {
                 let Value::Chan(chan) = chan else {
                     return Err(RuntimeError::new("`recv` expects Chan"));
                 };
-                let receiver = chan
-                    .receiver
-                    .lock()
-                    .map_err(|_| RuntimeError::new("channel is locked"))?;
-                let value = receiver
-                    .recv()
-                    .map_err(|_| RuntimeError::new("channel is closed"))?;
-                value.into_value()
+                self.recv_from(&chan)?.into_value()
             }
             Builtin::Cancel => {
                 expect_arity(name, &args, 1)?;
@@ -1499,8 +1784,21 @@ impl Interpreter {
                 };
                 task.cancel.cancel();
                 let handle = task.handle.borrow_mut().take();
+                // Two bugs lived here: a task that cancelled its own handle joined
+                // itself (a deadlock), and cancelling any other task blocked the
+                // caller until the target happened to notice — possibly never.
+                let self_cancel = self
+                    .cancel
+                    .as_ref()
+                    .is_some_and(|cancel| Arc::ptr_eq(cancel, &task.cancel));
+                if self_cancel {
+                    return Ok(Value::Unit);
+                }
                 if let Some(handle) = handle {
-                    let _ = handle.join();
+                    // Bounded wait: long enough for a well-behaved target (every
+                    // cancellation point polls at 50 ms), short enough that a
+                    // runaway target cannot hang the caller.
+                    let _ = handle.join_within(CANCEL_JOIN_TIMEOUT);
                 }
                 Ok(Value::Unit)
             }
@@ -1516,9 +1814,7 @@ impl Interpreter {
                 let Value::Mutex(mutex) = value else {
                     return Err(RuntimeError::new("`mutex_get` expects Mutex"));
                 };
-                let guard = mutex
-                    .lock()
-                    .map_err(|_| RuntimeError::new("mutex is locked"))?;
+                let guard = lock_user_mutex(&mutex)?;
                 guard.clone().into_value()
             }
             Builtin::MutexSet => {
@@ -1529,9 +1825,7 @@ impl Interpreter {
                     return Err(RuntimeError::new("`mutex_set` expects Mutex"));
                 };
                 let value = SendValue::from_value(&value)?;
-                let mut guard = mutex
-                    .lock()
-                    .map_err(|_| RuntimeError::new("mutex is locked"))?;
+                let mut guard = lock_user_mutex(&mutex)?;
                 *guard = value;
                 Ok(Value::Unit)
             }
@@ -1542,9 +1836,12 @@ impl Interpreter {
                 let Value::Mutex(mutex) = mutex else {
                     return Err(RuntimeError::new("`mutex_update` expects Mutex"));
                 };
-                let mut guard = mutex
-                    .lock()
-                    .map_err(|_| RuntimeError::new("mutex is locked"))?;
+                // The guard stays held across the user closure on purpose: that
+                // is what makes a counter `mutex_update(m, x -> x + 1)` atomic.
+                // `lock_user_mutex` makes the two costs of that affordable — a
+                // panic while holding it no longer poisons the mutex for good,
+                // and re-entering it reports an error instead of deadlocking.
+                let mut guard = lock_user_mutex(&mutex)?;
                 let current = guard.clone().into_value()?;
                 let updated = self.call_value(function, vec![current])?;
                 *guard = SendValue::from_value(&updated)?;
@@ -1611,12 +1908,7 @@ impl Interpreter {
                 let Value::TcpListener(listener) = listener else {
                     return Err(RuntimeError::new("`tcp_accept` expects TcpListener"));
                 };
-                if !fd_is_nonblocking(listener.as_raw_fd()) {
-                    self.wait_fd(listener.as_raw_fd(), libc::EPOLLIN as u32)?;
-                }
-                let (stream, _) = listener
-                    .accept()
-                    .map_err(|error| RuntimeError::new(format!("tcp_accept: {error}")))?;
+                let stream = self.tcp_accept_stream(&listener)?;
                 Ok(Value::TcpStream(Arc::new(Mutex::new(stream))))
             }
             Builtin::TcpRead => {
@@ -1626,15 +1918,7 @@ impl Interpreter {
                     return Err(RuntimeError::new("`tcp_read` expects TcpStream"));
                 };
                 let mut buffer = [0u8; 4096];
-                let mut guard = stream
-                    .lock()
-                    .map_err(|_| RuntimeError::new("tcp stream is locked"))?;
-                if !fd_is_nonblocking(guard.as_raw_fd()) {
-                    self.wait_fd(guard.as_raw_fd(), libc::EPOLLIN as u32)?;
-                }
-                let read = guard
-                    .read(&mut buffer)
-                    .map_err(|error| RuntimeError::new(format!("tcp_read: {error}")))?;
+                let read = self.tcp_read_chunk(&stream, &mut buffer, "tcp_read")?;
                 Ok(Value::Str(
                     String::from_utf8_lossy(&buffer[..read]).into_owned(),
                 ))
@@ -1645,24 +1929,21 @@ impl Interpreter {
                 let Value::TcpStream(stream) = stream else {
                     return Err(RuntimeError::new("`tcp_read_line` expects TcpStream"));
                 };
-                let mut guard = stream
-                    .lock()
-                    .map_err(|_| RuntimeError::new("tcp stream is locked"))?;
                 let mut line = Vec::new();
                 let mut byte = [0u8; 1];
                 loop {
-                    if !fd_is_nonblocking(guard.as_raw_fd()) {
-                        self.wait_fd(guard.as_raw_fd(), libc::EPOLLIN as u32)?;
-                    }
-                    let read = guard
-                        .read(&mut byte)
-                        .map_err(|error| RuntimeError::new(format!("tcp_read_line: {error}")))?;
+                    let read = self.tcp_read_chunk(&stream, &mut byte, "tcp_read_line")?;
                     if read == 0 {
                         break;
                     }
                     line.push(byte[0]);
                     if byte[0] == b'\n' {
                         break;
+                    }
+                    if line.len() >= MAX_TCP_LINE_BYTES {
+                        return Err(RuntimeError::new(format!(
+                            "tcp_read_line: line exceeds {MAX_TCP_LINE_BYTES} bytes"
+                        )));
                     }
                 }
                 Ok(Value::Str(String::from_utf8_lossy(&line).into_owned()))
@@ -1677,18 +1958,7 @@ impl Interpreter {
                 let Value::TcpStream(stream) = stream else {
                     return Err(RuntimeError::new("`tcp_write` expects TcpStream"));
                 };
-                let mut guard = stream
-                    .lock()
-                    .map_err(|_| RuntimeError::new("tcp stream is locked"))?;
-                if !fd_is_nonblocking(guard.as_raw_fd()) {
-                    self.wait_fd(guard.as_raw_fd(), libc::EPOLLOUT as u32)?;
-                }
-                guard
-                    .write_all(data.as_bytes())
-                    .map_err(|error| RuntimeError::new(format!("tcp_write: {error}")))?;
-                guard
-                    .flush()
-                    .map_err(|error| RuntimeError::new(format!("tcp_write: {error}")))?;
+                self.tcp_write_all(&stream, data.as_bytes(), "tcp_write")?;
                 Ok(Value::Unit)
             }
             Builtin::TcpLocalAddr => {
@@ -1806,8 +2076,25 @@ impl Interpreter {
                 let Value::Int(signal) = args.remove(0) else {
                     return Err(RuntimeError::new("`os_raise` expects Int"));
                 };
+                let signal = i32::try_from(signal).map_err(|_| {
+                    RuntimeError::new(format!("`os_raise`: {signal} is not a signal number"))
+                })?;
+                // SIGKILL and SIGSTOP cannot be caught, blocked or ignored, so
+                // raising them takes down (or freezes) the whole process — the
+                // test runner, the CLI and everything else in it.
+                if matches!(signal, libc::SIGKILL | libc::SIGSTOP) {
+                    return Err(RuntimeError::new(format!(
+                        "`os_raise` refuses signal {signal}: it cannot be caught"
+                    )));
+                }
+                if !(1..=libc::SIGRTMAX()).contains(&signal) {
+                    return Err(RuntimeError::new(format!(
+                        "`os_raise`: {signal} is out of the signal range 1..={}",
+                        libc::SIGRTMAX()
+                    )));
+                }
                 unsafe {
-                    libc::raise(signal as i32);
+                    libc::raise(signal);
                 }
                 Ok(Value::Unit)
             }
@@ -1822,9 +2109,7 @@ impl Interpreter {
             Builtin::ReadFileBytes => {
                 expect_arity(name, &args, 1)?;
                 let path = expect_str(&args.remove(0), name)?;
-                let data = self
-                    .run_blocking(move || fs::read(path))?
-                    .map_err(|error| RuntimeError::new(format!("read_file_bytes: {error}")))?;
+                let data = self.read_file_limited(&path, "read_file_bytes")?;
                 Ok(Value::Bytes(data))
             }
             Builtin::WriteFileBytes => {
@@ -1842,9 +2127,9 @@ impl Interpreter {
             Builtin::ReadFile => {
                 expect_arity(name, &args, 1)?;
                 let path = expect_str(&args.remove(0), name)?;
-                let text = self
-                    .run_blocking(move || fs::read_to_string(path))?
-                    .map_err(|error| RuntimeError::new(format!("read_file: {error}")))?;
+                let data = self.read_file_limited(&path, "read_file")?;
+                let text = String::from_utf8(data)
+                    .map_err(|_| RuntimeError::new("read_file: file is not valid UTF-8"))?;
                 Ok(Value::Str(text))
             }
             Builtin::WriteFile => {
@@ -2283,7 +2568,16 @@ impl Interpreter {
                 if end <= start {
                     return Ok(Value::List(Vec::new()));
                 }
-                let mut items = Vec::new();
+                // `range(0, i64::MAX)` used to be an out-of-memory abort.
+                let count = end
+                    .checked_sub(start)
+                    .ok_or_else(|| RuntimeError::new("`range` bounds overflow"))?;
+                if count > MAX_RANGE_ITEMS {
+                    return Err(RuntimeError::new(format!(
+                        "`range` refuses to build {count} items (limit {MAX_RANGE_ITEMS})"
+                    )));
+                }
+                let mut items = Vec::with_capacity(count as usize);
                 for value in start..end {
                     items.push(Value::Int(value));
                 }
@@ -3115,6 +3409,60 @@ struct TaskState {
 struct TaskOutcome {
     value: SendValue,
     output: String,
+}
+
+thread_local! {
+    /// Mutexes currently locked by this thread.
+    ///
+    /// `std::sync::Mutex` is not reentrant, so a closure passed to `mutex_update`
+    /// that read the same mutex again used to deadlock the task forever. Keeping
+    /// track of what this thread already holds turns that into an ordinary error.
+    static HELD_MUTEXES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Guard that remembers which mutex this thread holds.
+struct UserMutexGuard<'a> {
+    guard: std::sync::MutexGuard<'a, SendValue>,
+    key: usize,
+}
+
+impl std::ops::Deref for UserMutexGuard<'_> {
+    type Target = SendValue;
+
+    fn deref(&self) -> &SendValue {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for UserMutexGuard<'_> {
+    fn deref_mut(&mut self) -> &mut SendValue {
+        &mut self.guard
+    }
+}
+
+impl Drop for UserMutexGuard<'_> {
+    fn drop(&mut self) {
+        HELD_MUTEXES.with(|held| {
+            let mut held = held.borrow_mut();
+            if let Some(position) = held.iter().rposition(|key| *key == self.key) {
+                held.remove(position);
+            }
+        });
+    }
+}
+
+/// Lock a user-level mutex: poison tolerant and reentry aware.
+fn lock_user_mutex(mutex: &Mutex<SendValue>) -> Result<UserMutexGuard<'_>, RuntimeError> {
+    let key = mutex as *const Mutex<SendValue> as usize;
+    if HELD_MUTEXES.with(|held| held.borrow().contains(&key)) {
+        return Err(RuntimeError::new(
+            "mutex is already locked by this task: `mutex_get`/`mutex_set`/`mutex_update` \
+             must not re-enter the mutex held by their own callback",
+        ));
+    }
+    let guard = lock_or_recover(mutex);
+    HELD_MUTEXES.with(|held| held.borrow_mut().push(key));
+    Ok(UserMutexGuard { guard, key })
 }
 
 #[derive(Clone)]
@@ -3984,7 +4332,10 @@ fn elf_section_info(
     if data.len() < 64 || &data[..4] != b"\x7fELF" || data[4] != 2 || data[5] != 1 {
         return Err(RuntimeError::new(format!("{context}: invalid ELF64 file")));
     }
-    let shoff = read_u64_raw(data, 0x28)? as usize;
+    // Every offset in this function comes from the file itself, so the whole
+    // walk is `checked_*` + bounds checked: a corrupted or hostile header must
+    // produce a runtime error, never a panic or a slice out of bounds.
+    let shoff = elf_offset(read_u64_raw(data, 0x28)?, context)?;
     let shentsize = read_u16_raw(data, 0x3a)? as usize;
     let shnum = read_u16_raw(data, 0x3c)? as usize;
     let shstrndx = read_u16_raw(data, 0x3e)? as usize;
@@ -4000,25 +4351,31 @@ fn elf_section_info(
         .checked_add(table_size)
         .filter(|end| *end <= data.len())
         .ok_or_else(|| RuntimeError::new(format!("{context}: section table outside the file")))?;
-    let shstr = shoff
-        .checked_add(
-            shstrndx
-                .checked_mul(shentsize)
-                .ok_or_else(|| RuntimeError::new(format!("{context}: shstrndx")))?,
-        )
+    let shstr = shstrndx
+        .checked_mul(shentsize)
+        .and_then(|offset| shoff.checked_add(offset))
         .ok_or_else(|| RuntimeError::new(format!("{context}: shstrndx")))?;
-    let shstr_offset = read_u64_raw(data, shstr + 0x18)? as usize;
-    let shstr_size = read_u64_raw(data, shstr + 0x20)? as usize;
+    let shstr_offset = elf_offset(elf_u64(data, shstr, 0x18, context)?, context)?;
+    let shstr_size = elf_offset(elf_u64(data, shstr, 0x20, context)?, context)?;
     let shstr_end = shstr_offset
         .checked_add(shstr_size)
         .filter(|end| *end <= data.len())
         .ok_or_else(|| RuntimeError::new(format!("{context}: shstrtab outside the file")))?;
     for index in 0..shnum {
-        let header = shoff + index * shentsize;
-        let name_offset = read_u32_raw(data, header)? as usize;
+        let header = index
+            .checked_mul(shentsize)
+            .and_then(|offset| shoff.checked_add(offset))
+            .filter(|start| start.checked_add(0x40).is_some_and(|end| end <= data.len()))
+            .ok_or_else(|| {
+                RuntimeError::new(format!(
+                    "{context}: section header {index} outside the file"
+                ))
+            })?;
+        let name_offset = elf_offset(read_u32_raw(data, header)? as u64, context)?;
         if name_offset >= shstr_size {
             continue;
         }
+        // `name_offset < shstr_size` and `shstr_offset + shstr_size <= len`.
         let start = shstr_offset + name_offset;
         let end = data[start..shstr_end]
             .iter()
@@ -4027,9 +4384,9 @@ fn elf_section_info(
             .unwrap_or(shstr_end);
         let section_name = std::str::from_utf8(&data[start..end]).unwrap_or("");
         if section_name == name {
-            let offset = read_u64_raw(data, header + 0x18)? as usize;
-            let size = read_u64_raw(data, header + 0x20)? as usize;
-            let addr = read_u64_raw(data, header + 0x10)?;
+            let offset = elf_offset(elf_u64(data, header, 0x18, context)?, context)?;
+            let size = elf_offset(elf_u64(data, header, 0x20, context)?, context)?;
+            let addr = elf_u64(data, header, 0x10, context)?;
             offset
                 .checked_add(size)
                 .filter(|end| *end <= data.len())
@@ -4042,6 +4399,23 @@ fn elf_section_info(
     Err(RuntimeError::new(format!(
         "{context}: section `{name}` not found"
     )))
+}
+
+/// Read a little-endian `u64` field at `field` bytes into the record at `base`.
+fn elf_u64(data: &[u8], base: usize, field: usize, context: &str) -> Result<u64, RuntimeError> {
+    let offset = base
+        .checked_add(field)
+        .ok_or_else(|| RuntimeError::new(format!("{context}: ELF header offset overflow")))?;
+    read_u64_raw(data, offset)
+}
+
+/// Narrow a file offset to `usize`.
+fn elf_offset(value: u64, context: &str) -> Result<usize, RuntimeError> {
+    usize::try_from(value).map_err(|_| {
+        RuntimeError::new(format!(
+            "{context}: offset {value} does not fit in the address space"
+        ))
+    })
 }
 
 fn read_u16_raw(data: &[u8], offset: usize) -> Result<u16, RuntimeError> {
@@ -4648,6 +5022,75 @@ mod tests {
         run(&program, &[])
     }
 
+    #[derive(Debug)]
+    enum Outcome {
+        Finished(String),
+        Failed(String),
+    }
+
+    /// Run a program on a separate thread, giving up after `limit`.
+    ///
+    /// Every regression below was a hang, so a plain `run_src` would block the
+    /// test harness until CI gives up instead of reporting a failure. `None`
+    /// means "still running", i.e. the interpreter is stuck.
+    fn run_src_within(source: &str, limit: Duration) -> Option<Outcome> {
+        let source = source.to_string();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = match parse_source(&source) {
+                Ok(program) => match run(&program, &[]) {
+                    Ok(output) => Outcome::Finished(output),
+                    Err(error) => Outcome::Failed(format!("{}@@{}", error.message, error.output())),
+                },
+                Err(error) => Outcome::Failed(error.to_string()),
+            };
+            let _ = sender.send(outcome);
+        });
+        receiver.recv_timeout(limit).ok()
+    }
+
+    fn expect_finished(outcome: Option<Outcome>, limit: Duration) -> String {
+        match outcome {
+            Some(Outcome::Finished(output)) => output,
+            Some(Outcome::Failed(error)) => panic!("unexpected runtime error: {error}"),
+            None => panic!("interpreter still blocked after {limit:?}"),
+        }
+    }
+
+    fn expect_failed(outcome: Option<Outcome>, limit: Duration) -> String {
+        match outcome {
+            Some(Outcome::Failed(error)) => error,
+            Some(Outcome::Finished(output)) => {
+                panic!("expected a runtime error, got output {output:?}")
+            }
+            None => panic!("interpreter still blocked after {limit:?}"),
+        }
+    }
+
+    /// A port that was free a moment ago.
+    fn free_port() -> u16 {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe port");
+        probe.local_addr().expect("local addr").port()
+    }
+
+    /// Connect to `port`, retrying while the program binds it.
+    ///
+    /// A fixed `sleep` before `connect` makes the tests that pick a port and
+    /// rebind it flaky under parallel execution (`ConnectionRefused`).
+    fn connect_with_retry(port: u16) -> std::net::TcpStream {
+        let mut last = None;
+        for _ in 0..200 {
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(stream) => return stream,
+                Err(error) => {
+                    last = Some(error);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        panic!("connect to 127.0.0.1:{port}: {:?}", last);
+    }
+
     #[test]
     fn runs_hello() {
         let output = run_src("fn main() {\n  println(\"hello, skein\")\n}").unwrap();
@@ -4755,6 +5198,20 @@ mod tests {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe port");
         let port = probe.local_addr().expect("local addr").port();
         drop(probe);
+        // The first `tcp_accept_opt` must run before any client exists, and the
+        // second one after. A sleep is not enough to order that: under load the
+        // program may start after the client tried to connect (refused), and with a
+        // retry loop the client wins the race the other way (the first accept
+        // finds a connection). The program publishes a marker instead.
+        let marker = std::env::temp_dir().join(format!(
+            "pl_nonblocking_marker_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_file(&marker);
         let source = format!(
             r#"fn main() {{
   let listener = tcp_listen("127.0.0.1:{port}")
@@ -4763,7 +5220,8 @@ mod tests {
     None => println("none")
     Some(_) => println("unexpected")
   }}
-  sleep(100)
+  write_file("{marker}", "ready")
+  sleep(200)
   match tcp_accept_opt(listener) {{
     Some(stream) => {{
       tcp_stream_nonblocking(stream, true)
@@ -4777,17 +5235,24 @@ mod tests {
     None => println("missing")
   }}
   tcp_close(listener)
-}}"#
+}}"#,
+            marker = marker.display()
         );
+        let client_marker = marker.clone();
         let client = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !client_marker.exists() {
+                assert!(std::time::Instant::now() < deadline, "no ready marker");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut stream = connect_with_retry(port);
             use std::io::Write;
             stream.write_all(b"ping\n").expect("write");
             std::thread::sleep(Duration::from_millis(300));
         });
         let output = run_src(&source).unwrap();
         client.join().expect("client thread");
+        let _ = fs::remove_file(&marker);
         assert_eq!(output, "none\nping\n");
     }
 
@@ -5930,5 +6395,225 @@ fn main() { solve p(?x) | each (sol -> println(sol.x)) }"#,
         )
         .unwrap();
         assert_eq!(output, "1 + 5\n");
+    }
+
+    // ------------------------------------------------------------------
+    // Runtime hardening (see "Runtime hardening follow-up" in
+    // docs/limitations-audit.md). Every test below fails on the old runtime by
+    // hanging, aborting or reporting a runtime error.
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn recv_returns_when_the_task_is_cancelled() {
+        // `recv` blocked on `Receiver::recv` under the channel mutex, so the
+        // cancelled task never left the call and `cancel` joined it forever.
+        let limit = Duration::from_secs(5);
+        let outcome = run_src_within(
+            r#"fn main() {
+  let ch = chan()
+  let worker = spawn { recv(ch) }
+  sleep(50)
+  cancel(worker)
+  println("cancelled")
+}"#,
+            limit,
+        );
+        assert_eq!(expect_finished(outcome, limit), "cancelled\n");
+    }
+
+    #[test]
+    fn concurrent_receivers_are_not_behind_one_lock() {
+        // The second receiver used to queue on the mutex held by the first —
+        // forever, because the first never woke up.
+        let limit = Duration::from_secs(5);
+        let outcome = run_src_within(
+            r#"fn main() {
+  let ch = chan()
+  let first = spawn { recv(ch) }
+  let second = spawn { recv(ch) }
+  sleep(50)
+  cancel(first)
+  cancel(second)
+  println("both cancelled")
+}"#,
+            limit,
+        );
+        assert_eq!(expect_finished(outcome, limit), "both cancelled\n");
+    }
+
+    #[test]
+    fn await_returns_when_the_waiting_task_is_cancelled() {
+        // `await` blocked in `JoinHandle::join` with no cancellation check, so a
+        // cancelled waiter kept waiting forever.
+        let limit = Duration::from_secs(6);
+        let outcome = run_src_within(
+            r#"fn main() {
+  let listener = tcp_listen("127.0.0.1:0")
+  let stalled = spawn { tcp_accept(listener) }
+  let waiter = spawn {
+    let accepted = await stalled
+    accepted
+  }
+  sleep(50)
+  cancel(waiter)
+  println("cancelled")
+  cancel(stalled)
+  tcp_close(listener)
+}"#,
+            limit,
+        );
+        assert_eq!(expect_finished(outcome, limit), "cancelled\n");
+    }
+
+    #[test]
+    fn mutex_update_reentry_reports_an_error() {
+        // `mutex_update` holds the guard across the callback, which is what keeps
+        // the counter atomic. A callback that touches the same mutex used to
+        // deadlock on the non-reentrant lock.
+        let limit = Duration::from_secs(5);
+        let outcome = run_src_within(
+            r#"fn main() {
+  let m: Mutex[Int] = mutex(0)
+  mutex_update(m, (x -> mutex_get(m) + x))
+  println("unreachable")
+}"#,
+            limit,
+        );
+        let message = expect_failed(outcome, limit);
+        assert!(message.contains("already locked"), "{message}");
+    }
+
+    #[test]
+    fn tcp_read_releases_the_stream_lock_while_waiting() {
+        // `tcp_read` used to wait for readiness while holding the stream mutex, so
+        // any other operation on that socket — even `tcp_stream_nonblocking` —
+        // waited for an unrelated packet.
+        let port = free_port();
+        let source = format!(
+            r#"fn main() {{
+  let listener = tcp_listen("127.0.0.1:{port}")
+  let stream = tcp_accept(listener)
+  let reader = spawn {{ tcp_read(stream) }}
+  sleep(100)
+  tcp_stream_nonblocking(stream, true)
+  println("lock is free")
+  cancel(reader)
+  tcp_close(stream)
+  tcp_close(listener)
+}}"#
+        );
+        let client = std::thread::spawn(move || {
+            let stream = connect_with_retry(port);
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        });
+        let limit = Duration::from_secs(6);
+        let output = expect_finished(run_src_within(&source, limit), limit);
+        client.join().expect("client thread");
+        assert_eq!(output, "lock is free\n");
+    }
+
+    #[test]
+    fn two_tasks_accept_from_the_same_listener() {
+        // The reactor was shared by all tasks, so registering the same listening
+        // socket twice failed with EEXIST and the second `tcp_accept` died.
+        let port = free_port();
+        let source = format!(
+            r#"fn main() {{
+  let listener = tcp_listen("127.0.0.1:{port}")
+  let first = spawn {{ tcp_accept(listener) }}
+  let second = spawn {{ tcp_accept(listener) }}
+  let one = await first
+  let two = await second
+  println("accepted two")
+  tcp_close(one)
+  tcp_close(two)
+  tcp_close(listener)
+}}"#
+        );
+        let client = std::thread::spawn(move || {
+            let one = connect_with_retry(port);
+            let two = connect_with_retry(port);
+            std::thread::sleep(Duration::from_millis(200));
+            drop(one);
+            drop(two);
+        });
+        let limit = Duration::from_secs(6);
+        let output = expect_finished(run_src_within(&source, limit), limit);
+        client.join().expect("client thread");
+        assert_eq!(output, "accepted two\n");
+    }
+
+    #[test]
+    fn range_refuses_oversized_lists() {
+        // 2_000_000 elements are ~48 MB in the old runtime: it built the list
+        // instead of reporting an error.
+        let limit = Duration::from_secs(5);
+        let outcome = run_src_within("fn main() {\n  println(len(range(0, 2000000)))\n}", limit);
+        let message = expect_failed(outcome, limit);
+        assert!(message.contains("limit"), "{message}");
+    }
+
+    #[test]
+    fn read_file_refuses_oversized_files() {
+        let path = std::env::temp_dir().join(format!(
+            "pl_big_read_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        // Sparse: the ceiling is checked from the metadata, not by reading.
+        let file = fs::File::create(&path).expect("create");
+        file.set_len(MAX_FILE_BYTES + 1).expect("set len");
+        drop(file);
+        let source = format!(
+            r#"fn main() {{
+  println(len(read_file("{path}")))
+}}"#,
+            path = path.display()
+        );
+        let limit = Duration::from_secs(10);
+        let message = expect_failed(run_src_within(&source, limit), limit);
+        let _ = fs::remove_file(&path);
+        assert!(message.contains("limit"), "{message}");
+    }
+
+    #[test]
+    fn os_raise_refuses_signals_it_cannot_catch() {
+        // `os_raise(9)` used to take down the whole process — in tests, the runner.
+        let limit = Duration::from_secs(5);
+        let outcome = run_src_within("fn main() {\n  os_raise(9)\n}", limit);
+        let message = expect_failed(outcome, limit);
+        assert!(message.contains("refuses signal 9"), "{message}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn elf_parser_rejects_corrupted_headers() {
+        // Every offset comes from the file, so a corrupted header must be an
+        // error — not a slice out of bounds or an arithmetic panic.
+        //
+        // The mutations run in place on one copy: the test binary is tens of
+        // megabytes, and holding a variant per byte would cost gigabytes.
+        let data = std::fs::read(std::env::current_exe().expect("current exe")).expect("read exe");
+        elf_section_info(&data, ".text", "test").expect("real ELF has .text");
+
+        let _ = elf_section_info(&[], ".text", "test");
+        let _ = elf_section_info(b"not an elf", ".text", "test");
+
+        let mut corrupt = data.clone();
+        for offset in 0..64 {
+            let original = corrupt[offset];
+            for value in [0x00u8, 0xff] {
+                corrupt[offset] = value;
+                let _ = elf_section_info(&corrupt, ".text", "test");
+            }
+            corrupt[offset] = original;
+        }
+        for length in [64usize, 65, 128, 512, data.len() / 2] {
+            let _ = elf_section_info(&data[..length], ".text", "test");
+        }
     }
 }

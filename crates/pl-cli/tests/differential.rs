@@ -336,8 +336,8 @@ fn skn() -> &'static str {
 }
 
 fn collect_examples(dir: &Path, root: &Path, found: &mut Vec<String>) {
-    let entries = fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()));
+    let entries =
+        fs::read_dir(dir).unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()));
 
     for entry in entries {
         let path = entry.expect("example entry").path();
