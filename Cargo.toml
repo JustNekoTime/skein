@@ -6,6 +6,7 @@ members = [
     "crates/pl-parser",
     "crates/pl-types",
     "crates/pl-interp",
+    "crates/pl-logic",
     "crates/pl-ir",
     "crates/pl-project",
     "crates/pl-codegen",
