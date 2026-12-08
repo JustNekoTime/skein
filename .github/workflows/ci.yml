@@ -36,10 +36,6 @@ jobs:
   msrv:
     name: Minimum supported Rust (1.85)
     runs-on: ubuntu-latest
-    # rust-toolchain.toml selects `stable` for local builds; RUSTUP_TOOLCHAIN
-    # takes precedence over that file so this job really uses the MSRV.
-    env:
-      RUSTUP_TOOLCHAIN: 1.85.0
     steps:
       - name: Check out the repository
         uses: actions/checkout@v5
@@ -52,8 +48,12 @@ jobs:
         with:
           key: msrv
 
-      - name: Confirm the toolchain in use
-        run: cargo --version
-
+      # rust-toolchain.toml selects `stable` for local builds. RUSTUP_TOOLCHAIN
+      # takes precedence over that file, so this job really uses the MSRV; the
+      # printed version makes a silent override visible in the log.
       - name: Check the workspace builds on the MSRV
-        run: cargo check --workspace --all-targets --locked
+        env:
+          RUSTUP_TOOLCHAIN: 1.85.0
+        run: |
+          cargo --version
+          cargo check --workspace --all-targets --locked
