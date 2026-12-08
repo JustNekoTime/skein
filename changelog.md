@@ -3,6 +3,25 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-08 21:10–21:30 — Cancellable locks and a stdin ceiling
+
+Two leftovers from the runtime audit.
+
+- `mutex_get`/`mutex_set`/`mutex_update` and `rw_read`/`rw_write` no longer block
+  in `Mutex::lock`/`RwLock::read`/`write`, where cancellation cannot reach them.
+  Acquisition retries with `try_lock`/`try_read`/`try_write` every 500 µs and
+  calls `check_cancelled()` in between, so a task queued behind a long
+  `mutex_update` callback can be cancelled. `mutex_wait_is_interrupted_by_cancellation`.
+- `RwLock` is poison tolerant like `Mutex` (a panic while a guard is held used to
+  make every later `rw_read`/`rw_write` fail with "rwlock is locked").
+  Reentrancy is not reachable for `RwLock`: unlike `mutex_update` there is no
+  callback that runs user code while a guard is held.
+- `read_stdin_bytes` gained the same ceiling as `read_file*` (512 MiB):
+  `cat /dev/zero | skn run` used to grow the heap until the process was killed.
+  The bound lives in `read_limited`, which is unit tested directly
+  (`read_limited_refuses_oversized_input`) instead of through a 512 MiB pipe.
+- Result: 84 tests in `pl-interp`, clippy and fmt clean.
+
 ## 2026-12-08 18:45–19:50 — Runtime hardening: hangs, panics and limits
 
 Item 3 of the interpreter audit (`crates/pl-interp`): ten places where a

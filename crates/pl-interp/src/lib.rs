@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::mpsc;
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, TryLockError};
 use std::time::Duration;
 
 mod executor;
@@ -33,6 +33,12 @@ use pl_ast::{
 use pl_lexer::Span;
 
 const MAX_CALL_DEPTH: usize = 512;
+
+/// How long a task waits between attempts to take a contended user lock.
+///
+/// `Mutex::lock` and `RwLock::write` block with no way to notice cancellation, so
+/// a task queued behind a long callback could never be cancelled.
+const LOCK_RETRY: Duration = Duration::from_micros(500);
 
 /// How long a single channel or task wait may hold its lock.
 ///
@@ -1814,7 +1820,7 @@ impl Interpreter {
                 let Value::Mutex(mutex) = value else {
                     return Err(RuntimeError::new("`mutex_get` expects Mutex"));
                 };
-                let guard = lock_user_mutex(&mutex)?;
+                let guard = lock_user_mutex(self, &mutex)?;
                 guard.clone().into_value()
             }
             Builtin::MutexSet => {
@@ -1825,7 +1831,7 @@ impl Interpreter {
                     return Err(RuntimeError::new("`mutex_set` expects Mutex"));
                 };
                 let value = SendValue::from_value(&value)?;
-                let mut guard = lock_user_mutex(&mutex)?;
+                let mut guard = lock_user_mutex(self, &mutex)?;
                 *guard = value;
                 Ok(Value::Unit)
             }
@@ -1841,7 +1847,7 @@ impl Interpreter {
                 // `lock_user_mutex` makes the two costs of that affordable — a
                 // panic while holding it no longer poisons the mutex for good,
                 // and re-entering it reports an error instead of deadlocking.
-                let mut guard = lock_user_mutex(&mutex)?;
+                let mut guard = lock_user_mutex(self, &mutex)?;
                 let current = guard.clone().into_value()?;
                 let updated = self.call_value(function, vec![current])?;
                 *guard = SendValue::from_value(&updated)?;
@@ -1859,9 +1865,7 @@ impl Interpreter {
                 let Value::RwLock(lock) = value else {
                     return Err(RuntimeError::new("`rw_read` expects RwLock"));
                 };
-                let guard = lock
-                    .read()
-                    .map_err(|_| RuntimeError::new("rwlock is locked"))?;
+                let guard = lock_rw_read(self, &lock)?;
                 guard.clone().into_value()
             }
             Builtin::RwWrite => {
@@ -1872,9 +1876,7 @@ impl Interpreter {
                     return Err(RuntimeError::new("`rw_write` expects RwLock"));
                 };
                 let value = SendValue::from_value(&value)?;
-                let mut guard = lock
-                    .write()
-                    .map_err(|_| RuntimeError::new("rwlock is locked"))?;
+                let mut guard = lock_rw_write(self, &lock)?;
                 *guard = value;
                 Ok(Value::Unit)
             }
@@ -2100,10 +2102,9 @@ impl Interpreter {
             }
             Builtin::ReadStdinBytes => {
                 expect_arity(name, &args, 0)?;
-                let mut data = Vec::new();
-                std::io::stdin()
-                    .read_to_end(&mut data)
-                    .map_err(|error| RuntimeError::new(format!("`read_stdin_bytes`: {error}")))?;
+                // Same ceiling as `read_file`: `cat /dev/zero | skn run` used to grow
+                // the heap until the process was killed.
+                let data = read_limited(std::io::stdin(), MAX_FILE_BYTES, "`read_stdin_bytes`")?;
                 Ok(Value::Bytes(data))
             }
             Builtin::ReadFileBytes => {
@@ -3451,18 +3452,66 @@ impl Drop for UserMutexGuard<'_> {
     }
 }
 
-/// Lock a user-level mutex: poison tolerant and reentry aware.
-fn lock_user_mutex(mutex: &Mutex<SendValue>) -> Result<UserMutexGuard<'_>, RuntimeError> {
+/// Lock a user-level mutex: poison tolerant, reentry aware and cancellable.
+fn lock_user_mutex<'a>(
+    interpreter: &Interpreter,
+    mutex: &'a Mutex<SendValue>,
+) -> Result<UserMutexGuard<'a>, RuntimeError> {
     let key = mutex as *const Mutex<SendValue> as usize;
+    // Checked before locking: this thread would otherwise wait for itself forever.
     if HELD_MUTEXES.with(|held| held.borrow().contains(&key)) {
         return Err(RuntimeError::new(
             "mutex is already locked by this task: `mutex_get`/`mutex_set`/`mutex_update` \
              must not re-enter the mutex held by their own callback",
         ));
     }
-    let guard = lock_or_recover(mutex);
-    HELD_MUTEXES.with(|held| held.borrow_mut().push(key));
-    Ok(UserMutexGuard { guard, key })
+    loop {
+        interpreter.check_cancelled()?;
+        match mutex.try_lock() {
+            Ok(guard) => {
+                HELD_MUTEXES.with(|held| held.borrow_mut().push(key));
+                return Ok(UserMutexGuard { guard, key });
+            }
+            // A panic elsewhere poisoned the lock; the value is still what the last
+            // completed write left there, which beats failing forever.
+            Err(TryLockError::Poisoned(error)) => {
+                let guard = error.into_inner();
+                HELD_MUTEXES.with(|held| held.borrow_mut().push(key));
+                return Ok(UserMutexGuard { guard, key });
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_RETRY),
+        }
+    }
+}
+
+/// Take a read guard, honouring cancellation and poison.
+fn lock_rw_read<'a>(
+    interpreter: &Interpreter,
+    lock: &'a RwLock<SendValue>,
+) -> Result<std::sync::RwLockReadGuard<'a, SendValue>, RuntimeError> {
+    loop {
+        interpreter.check_cancelled()?;
+        match lock.try_read() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_RETRY),
+        }
+    }
+}
+
+/// Take a write guard, honouring cancellation and poison.
+fn lock_rw_write<'a>(
+    interpreter: &Interpreter,
+    lock: &'a RwLock<SendValue>,
+) -> Result<std::sync::RwLockWriteGuard<'a, SendValue>, RuntimeError> {
+    loop {
+        interpreter.check_cancelled()?;
+        match lock.try_write() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_RETRY),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -4322,6 +4371,25 @@ fn with_bytes<T>(
             "`{name}` expects Bytes, got {other}"
         ))),
     }
+}
+
+/// Read a whole stream with a hard size ceiling.
+///
+/// `read_to_end` on an unbounded source (`/dev/zero`, a huge file, a pipe that
+/// never ends) grows the `Vec` until the allocator gives up. `take` bounds the
+/// read, so the ceiling is an error instead of an abort.
+fn read_limited<R: Read>(reader: R, limit: u64, context: &str) -> Result<Vec<u8>, RuntimeError> {
+    let mut data = Vec::new();
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| RuntimeError::new(format!("{context}: {error}")))?;
+    if data.len() as u64 > limit {
+        return Err(RuntimeError::new(format!(
+            "{context}: input exceeds the {limit} byte limit"
+        )));
+    }
+    Ok(data)
 }
 
 fn elf_section_info(
@@ -6587,6 +6655,43 @@ fn main() { solve p(?x) | each (sol -> println(sol.x)) }"#,
         let outcome = run_src_within("fn main() {\n  os_raise(9)\n}", limit);
         let message = expect_failed(outcome, limit);
         assert!(message.contains("refuses signal 9"), "{message}");
+    }
+
+    #[test]
+    fn mutex_wait_is_interrupted_by_cancellation() {
+        // Taking a contended mutex blocked in `Mutex::lock`, which has no way to
+        // notice cancellation: the waiting task could never be cancelled.
+        let limit = Duration::from_secs(5);
+        let outcome = run_src_within(
+            r#"fn slow_identity(x: Int) -> Int {
+  sleep(100000)
+  x
+}
+fn main() {
+  let m: Mutex[Int] = mutex(0)
+  let holder = spawn { mutex_update(m, (x -> slow_identity(x))) }
+  sleep(100)
+  let waiter = spawn { mutex_get(m) }
+  sleep(100)
+  cancel(waiter)
+  println("waiter cancelled")
+  cancel(holder)
+}"#,
+            limit,
+        );
+        assert_eq!(expect_finished(outcome, limit), "waiter cancelled\n");
+    }
+
+    #[test]
+    fn read_limited_refuses_oversized_input() {
+        // The same helper backs `read_stdin_bytes`.
+        let error = read_limited(&b"abcdef"[..], 4, "test").expect_err("must refuse");
+        assert!(error.message.contains("4 byte limit"), "{error:?}");
+        assert_eq!(
+            read_limited(&b"abcd"[..], 4, "test").expect("exactly at the limit"),
+            b"abcd"
+        );
+        assert_eq!(read_limited(&b""[..], 0, "test").expect("empty"), b"");
     }
 
     #[test]

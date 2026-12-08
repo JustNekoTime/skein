@@ -163,9 +163,11 @@ expected root (on Android `/data/data/...` is a symlink to `/data/user/0/...`).
   file and line ceilings exist only in the interpreter; `pl-ir`/`pl-codegen` still
   emit the unguarded operations, so the differential test would not catch a
   divergence here.
-- **`read_stdin_bytes` is still unbounded** (only `read_file*` was capped).
-- **`RwLock` has the same reentrancy deadlock** that `Mutex` had; only `Mutex` is
-  tracked today.
+- **`RwLock` has no reentrancy hazard**, but it had the same two lock defects as
+  `Mutex` and they are now fixed the same way: acquisition is cancellable
+  (`try_read`/`try_write` + `check_cancelled`) and poison tolerant. Only `Mutex`
+  needs reentry tracking, because only `mutex_update` runs user code under a
+  guard.
 - **God files:** `FunctionLowerer` in `crates/pl-ir/src/lib.rs` is ~9400 lines
   (`lower_expr`'s `Expr::Call` arm alone is 640); `pl-types` (8217) and
   `pl-codegen` (6983) are the same class.
