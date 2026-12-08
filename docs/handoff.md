@@ -93,7 +93,8 @@ cargo test -p pl-cli --test differential -- --nocapture
 
 ### 3.1 Пункт 3 — рантайм-фиксы (не начато)
 
-Номера строк — из аудита, перед правкой перепроверить по коду.
+Номера строк — проверены на момент написания этого файла (аудит + точечные
+перепроверки), но перед правкой всё равно сверить: код меняется.
 
 1. **`recv` без таймаута и отмены** — `crates/pl-interp/src/lib.rs:1477–1493`:
    держит лок/ждёт вечно, отмена его не прерывает. Решение: `recv_timeout(50ms)`
@@ -132,9 +133,10 @@ Definition of done: на каждый фикс — регрессионный т
 - **Диагностика**: `TypeError::new` вызывается 152 раза, `with_code` — 9 →
   ~143 разные ошибки под одним `SKN0100`; `LexError` всегда `SKN0001`,
   `ParseError` — всегда `SKN0002`. Три копии структуры `{message, span, code}`.
-  Нужен общий `pl-diagnostics` с типизированным `ErrorCode`; заодно убрать
-  `CheckOutput.functions: Vec<(String, String)>` и `zip` по индексу в
-  `crates/pl-cli/src/main.rs:537`.
+  Нужен общий `pl-diagnostics` с типизированным `ErrorCode`; заодно убрать две
+  параллельные `Vec` в `CheckOutput` (`crates/pl-types/src/lib.rs:270–275`:
+  `functions` и `effects`, сливаемые через `zip` по индексу в
+  `crates/pl-cli/src/main.rs:537`).
 - **God-файлы**: `crates/pl-ir/src/lib.rs` — `FunctionLowerer` 2225–11627
   (~9400 строк, ~170 методов), `lower_expr` 2699–3645 (arm `Expr::Call` = 640
   строк). `pl-types` (8217 строк) и `pl-codegen` (6983) того же класса.
@@ -148,7 +150,7 @@ Definition of done: на каждый фикс — регрессионный т
   «planned», хотя `pl-logic` существует; утверждение «no libc and no `unsafe`»
   неверно для самого `pl-interp` (epoll/eventfd, `lib.rs:147–268`, `:1809`, `:4637`).
 - **Неиспользуемое/дубли**: `IntSuffix::is_signed` (`pl-lexer:67`) не
-  используется; `closest_match`/`edit_distance` (`pl-types:5735`) — самописный
+  используется; `closest_match`/`edit_distance` (`pl-types:5753`) — самописный
   Левенштейн вместо крейта.
 
 ## 4. Известные подводные камни
