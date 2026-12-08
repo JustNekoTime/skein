@@ -1,0 +1,9 @@
+# Keep local builds on the same channel CI uses, with the components the
+# verification gate needs (`cargo fmt`, `cargo clippy`).
+#
+# This file does not pin a version on purpose. The declared MSRV (1.85, driven
+# by cranelift-codegen 0.121) is checked separately by the `msrv` CI job, which
+# overrides this file through RUSTUP_TOOLCHAIN.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
