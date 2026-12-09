@@ -9,6 +9,7 @@ use super::*;
 pub(crate) mod bytes;
 pub(crate) mod handle;
 pub(crate) mod operator;
+pub(crate) mod stdlib;
 pub(crate) mod unary;
 
 impl<'a> FunctionLowerer<'a> {
