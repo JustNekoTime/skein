@@ -3,5 +3,6 @@
 use super::*;
 
 pub(crate) mod expr;
+pub(crate) mod numeric;
 pub(crate) mod pattern;
 pub(crate) mod stmt;
