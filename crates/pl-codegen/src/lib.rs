@@ -1139,165 +1139,33 @@ fn compile_function(
         }
         match inst {
             Inst::ConstInt { dst, value } => {
-                let value = builder.ins().iconst(cl::I64, *value);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::consts::emit_const_int(&mut builder, &variables, dst, value)?
             }
             Inst::ConstBool { dst, value } => {
-                let value = builder.ins().iconst(cl::I8, i64::from(*value));
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::consts::emit_const_bool(&mut builder, &variables, dst, value)?
             }
             Inst::ConstFloat { dst, value } => {
-                let value = builder.ins().f64const(*value);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::consts::emit_const_float(&mut builder, &variables, dst, value)?
             }
             Inst::ConstStr { dst, value } => {
-                let data_id = *compiled
-                    .data_ids
-                    .get(value)
-                    .ok_or_else(|| CodegenError::new("string is not declared"))?;
-                let global = compiled.module.declare_data_in_func(data_id, builder.func);
-                let ptr = builder.ins().global_value(cl::I64, global);
-                builder.def_var(variables[dst.0 as usize], ptr);
+                inst::consts::emit_const_str(&mut builder, compiled, &variables, dst, value)?
             }
             Inst::ConstBytes { dst, value } => {
-                let data_id = *compiled
-                    .bytes_data_ids
-                    .get(value)
-                    .ok_or_else(|| CodegenError::new("byte literal is not declared"))?;
-                let global = compiled.module.declare_data_in_func(data_id, builder.func);
-                let ptr = builder.ins().global_value(cl::I64, global);
-                builder.def_var(variables[dst.0 as usize], ptr);
+                inst::consts::emit_const_bytes(&mut builder, compiled, &variables, dst, value)?
             }
-            Inst::Copy { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                builder.def_var(variables[dst.0 as usize], value);
-            }
-            Inst::Binary { dst, op, lhs, rhs } => {
-                let left = builder.use_var(variables[lhs.0 as usize]);
-                let right = builder.use_var(variables[rhs.0 as usize]);
-                let ty = function
-                    .reg_type(*dst)
-                    .ok_or_else(|| CodegenError::new("register type is unknown"))?;
-                let operand_ty = function.reg_type(*lhs).unwrap_or(ty);
-                if ty == Type::Int
-                    && matches!(
-                        op,
-                        BinaryOp::Add
-                            | BinaryOp::Sub
-                            | BinaryOp::Mul
-                            | BinaryOp::Div
-                            | BinaryOp::Mod
-                            | BinaryOp::Shl
-                            | BinaryOp::Shr
-                    )
-                {
-                    let ok = builder.create_block();
-                    let panic = builder.create_block();
-                    let end = builder.create_block();
-                    let (condition, precomputed, message, trap) = match op {
-                        BinaryOp::Add => {
-                            let (value, overflow) = builder.ins().sadd_overflow(left, right);
-                            (
-                                overflow,
-                                Some(value),
-                                "integer overflow",
-                                TrapCode::INTEGER_OVERFLOW,
-                            )
-                        }
-                        BinaryOp::Sub => {
-                            let (value, overflow) = builder.ins().ssub_overflow(left, right);
-                            (
-                                overflow,
-                                Some(value),
-                                "integer overflow",
-                                TrapCode::INTEGER_OVERFLOW,
-                            )
-                        }
-                        BinaryOp::Mul => {
-                            let (value, overflow) = builder.ins().smul_overflow(left, right);
-                            (
-                                overflow,
-                                Some(value),
-                                "integer overflow",
-                                TrapCode::INTEGER_OVERFLOW,
-                            )
-                        }
-                        BinaryOp::Div | BinaryOp::Mod => {
-                            let zero = builder.ins().iconst(cl::I64, 0);
-                            let min = builder.ins().iconst(cl::I64, i64::MIN);
-                            let neg_one = builder.ins().iconst(cl::I64, -1);
-                            let is_zero = builder.ins().icmp(IntCC::Equal, right, zero);
-                            let is_min = builder.ins().icmp(IntCC::Equal, left, min);
-                            let is_neg_one = builder.ins().icmp(IntCC::Equal, right, neg_one);
-                            let is_overflow = builder.ins().band(is_min, is_neg_one);
-                            let bad = builder.ins().bor(is_zero, is_overflow);
-                            (
-                                bad,
-                                None,
-                                "division by zero or overflow",
-                                TrapCode::INTEGER_DIVISION_BY_ZERO,
-                            )
-                        }
-                        BinaryOp::Shl | BinaryOp::Shr => {
-                            let limit = builder.ins().iconst(cl::I64, 64);
-                            let out_of_range =
-                                builder
-                                    .ins()
-                                    .icmp(IntCC::UnsignedGreaterThanOrEqual, right, limit);
-                            (
-                                out_of_range,
-                                None,
-                                "shift out of range",
-                                TrapCode::INTEGER_OVERFLOW,
-                            )
-                        }
-                        _ => unreachable!(),
-                    };
-                    builder.ins().brif(condition, panic, &[], ok, &[]);
-                    builder.switch_to_block(panic);
-                    let data_id = *compiled
-                        .data_ids
-                        .get(message)
-                        .ok_or_else(|| CodegenError::new(format!("no string for {message}")))?;
-                    let global = compiled.module.declare_data_in_func(data_id, builder.func);
-                    let message_value = builder.ins().global_value(cl::I64, global);
-                    let panic_fn = compiled
-                        .module
-                        .declare_func_in_func(compiled.panic_id, builder.func);
-                    builder.ins().call(panic_fn, &[message_value]);
-                    builder.ins().trap(trap);
-                    builder.switch_to_block(ok);
-                    let value = match precomputed {
-                        Some(value) => value,
-                        None => emit_binary(&mut builder, *op, operand_ty, left, right),
-                    };
-                    builder.def_var(variables[dst.0 as usize], value);
-                    builder.ins().jump(end, &[]);
-                    builder.switch_to_block(end);
-                } else {
-                    let value = emit_binary(&mut builder, *op, operand_ty, left, right);
-                    builder.def_var(variables[dst.0 as usize], value);
-                }
-            }
+            Inst::Copy { dst, src } => inst::consts::emit_copy(&mut builder, &variables, dst, src)?,
+            Inst::Binary { dst, op, lhs, rhs } => inst::arith::emit_binary_op(
+                &mut builder,
+                compiled,
+                &variables,
+                function,
+                dst,
+                op,
+                lhs,
+                rhs,
+            )?,
             Inst::Unary { dst, op, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let value = match op {
-                    UnaryOp::Neg => {
-                        if function
-                            .reg_type(pl_ir::Reg(dst.0))
-                            .is_some_and(|ty| ty == Type::Float)
-                        {
-                            builder.ins().fneg(value)
-                        } else {
-                            builder.ins().ineg(value)
-                        }
-                    }
-                    UnaryOp::Not => {
-                        let one = builder.ins().iconst(cl::I8, 1);
-                        builder.ins().bxor(value, one)
-                    }
-                };
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::arith::emit_unary(&mut builder, &variables, function, dst, op, src)?
             }
             Inst::StrConcat { dst, lhs, rhs } => {
                 inst::strings::emit_str_concat(&mut builder, compiled, &variables, dst, lhs, rhs)?
@@ -1468,27 +1336,21 @@ fn compile_function(
                 inst::convert::emit_bool_to_int(&mut builder, &variables, dst, src)?
             }
             Inst::FloatAbs { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let value = builder.ins().fabs(value);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::arith::emit_float_abs(&mut builder, &variables, dst, src)?
             }
             Inst::FieldStore {
                 base,
                 offset,
                 value,
                 ty,
-            } => {
-                let base = builder.use_var(variables[base.0 as usize]);
-                let mut value = builder.use_var(variables[value.0 as usize]);
-                if *ty == ElemType::Bool {
-                    value = builder.ins().uextend(cl::I64, value);
-                } else if *ty == ElemType::Float {
-                    value = builder.ins().bitcast(cl::I64, MemFlags::new(), value);
-                }
-                builder
-                    .ins()
-                    .store(MemFlags::new(), value, base, *offset as i32);
-            }
+            } => inst::aggregates::emit_field_store(
+                &mut builder,
+                &variables,
+                base,
+                offset,
+                value,
+                ty,
+            )?,
             Inst::StrFind {
                 dst,
                 src,
@@ -1602,50 +1464,18 @@ fn compile_function(
                 chan,
                 value,
                 elem: _,
-            } => {
-                let chan = builder.use_var(variables[chan.0 as usize]);
-                let value = builder.use_var(variables[value.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.chan_send_id, builder.func);
-                builder.ins().call(callee, &[chan, value]);
-            }
+            } => inst::tasks::emit_chan_send(&mut builder, compiled, &variables, chan, value)?,
             Inst::ChanRecv { dst, chan, elem } => {
-                let chan = builder.use_var(variables[chan.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.chan_recv_id, builder.func);
-                let call = builder.ins().call(callee, &[chan]);
-                let raw = builder.inst_results(call)[0];
-                let _ = elem;
-                builder.def_var(variables[dst.0 as usize], raw);
+                inst::tasks::emit_chan_recv(&mut builder, compiled, &variables, dst, chan, elem)?
             }
             Inst::ToRaw { dst, src, ty } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let value = match ty {
-                    ElemType::Float => builder.ins().bitcast(cl::I64, MemFlags::new(), src),
-                    ElemType::Bool => builder.ins().uextend(cl::I64, src),
-                    _ => src,
-                };
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::aggregates::emit_to_raw(&mut builder, &variables, dst, src, ty)?
             }
             Inst::SharedCopy { dst, src } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.shared_copy_str_id, builder.func);
-                let call = builder.ins().call(callee, &[src]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::aggregates::emit_shared_copy(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::FromRaw { dst, src, ty } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let value = match ty {
-                    ElemType::Float => builder.ins().bitcast(cl::F64, MemFlags::new(), src),
-                    ElemType::Bool => builder.ins().ireduce(cl::I8, src),
-                    _ => src,
-                };
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::aggregates::emit_from_raw(&mut builder, &variables, dst, src, ty)?
             }
             Inst::StrJoin {
                 dst,
@@ -1730,46 +1560,28 @@ fn compile_function(
                 data,
                 name,
                 field,
-            } => {
-                let data = builder.use_var(variables[data.0 as usize]);
-                let name = builder.use_var(variables[name.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.elf_section_id, builder.func);
-                let call = builder.ins().call(callee, &[data, name]);
-                let result = builder.inst_results(call)[0];
-                let value =
-                    builder
-                        .ins()
-                        .load(cl::I64, MemFlags::new(), result, i32::from(*field) * 8);
-                let value = if *field == 0 {
-                    builder.ins().ireduce(cl::I8, value)
-                } else {
-                    value
-                };
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::elf::emit_elf_section(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                data,
+                name,
+                field,
+            )?,
             Inst::ElfIsValid { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.elf_is_valid_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::elf::emit_elf_is_valid(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::ReadU32Le { dst, src, offset } | Inst::ReadU64Le { dst, src, offset } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let offset = builder.use_var(variables[offset.0 as usize]);
-                let id = if matches!(inst, Inst::ReadU32Le { .. }) {
-                    compiled.read_u32_id
-                } else {
-                    compiled.read_u64_id
-                };
-                let callee = compiled.module.declare_func_in_func(id, builder.func);
-                let call = builder.ins().call(callee, &[value, offset]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::bytes::emit_read_le(
+                    &mut builder,
+                    compiled,
+                    &variables,
+                    inst,
+                    dst,
+                    src,
+                    offset,
+                )?
             }
             Inst::WriteU32Le {
                 dst,
@@ -1782,20 +1594,16 @@ fn compile_function(
                 src,
                 offset,
                 value,
-            } => {
-                let data = builder.use_var(variables[src.0 as usize]);
-                let offset = builder.use_var(variables[offset.0 as usize]);
-                let number = builder.use_var(variables[value.0 as usize]);
-                let id = if matches!(inst, Inst::WriteU32Le { .. }) {
-                    compiled.write_u32_id
-                } else {
-                    compiled.write_u64_id
-                };
-                let callee = compiled.module.declare_func_in_func(id, builder.func);
-                let call = builder.ins().call(callee, &[data, offset, number]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::bytes::emit_write_le(
+                &mut builder,
+                compiled,
+                &variables,
+                inst,
+                dst,
+                src,
+                offset,
+                value,
+            )?,
             Inst::FmtFixed { dst, value, digits } => inst::convert::emit_fmt_fixed(
                 &mut builder,
                 compiled,
@@ -1811,38 +1619,10 @@ fn compile_function(
                 inst::convert::emit_parse_int(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::Sleep { millis } => {
-                let millis = builder.use_var(variables[millis.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.sleep_id, builder.func);
-                builder.ins().call(callee, &[millis]);
+                inst::os::emit_sleep(&mut builder, compiled, &variables, millis)?
             }
             Inst::Raise { signal } => {
-                let signal = builder.use_var(variables[signal.0 as usize]);
-                // Parity with the interpreter: SIGKILL and SIGSTOP cannot be caught,
-                // so raising them takes down (or freezes) the whole process, and a
-                // number outside 1..=SIGRTMAX is not a signal at all.
-                let one = builder.ins().iconst(cl::I64, 1);
-                let max = builder.ins().iconst(cl::I64, MAX_SIGNAL);
-                let kill = builder.ins().iconst(cl::I64, 9);
-                let stop = builder.ins().iconst(cl::I64, 19);
-                let too_small = builder.ins().icmp(IntCC::SignedLessThan, signal, one);
-                let too_large = builder.ins().icmp(IntCC::SignedGreaterThan, signal, max);
-                let is_kill = builder.ins().icmp(IntCC::Equal, signal, kill);
-                let is_stop = builder.ins().icmp(IntCC::Equal, signal, stop);
-                let bad = builder.ins().bor(too_small, too_large);
-                let bad = builder.ins().bor(bad, is_kill);
-                let bad = builder.ins().bor(bad, is_stop);
-                emit_guard(
-                    &mut builder,
-                    compiled,
-                    bad,
-                    "os_raise refuses an uncatchable signal",
-                )?;
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.raise_id, builder.func);
-                builder.ins().call(callee, &[signal]);
+                inst::os::emit_raise(&mut builder, compiled, &variables, signal)?
             }
             Inst::EnvGet { dst, name } => {
                 inst::fs::emit_env_get(&mut builder, compiled, &variables, dst, name)?
@@ -1916,70 +1696,22 @@ fn compile_function(
                 dst,
                 record,
                 values,
-            } => {
-                let layout = compiled
-                    .records
-                    .get(record.0 as usize)
-                    .ok_or_else(|| CodegenError::new("unknown record layout"))?;
-                if layout.fields.len() != values.len() {
-                    return Err(CodegenError::new("RecordMake: field mismatch"));
-                }
-                let size = builder
-                    .ins()
-                    .iconst(cl::I64, (layout.fields.len() as i64 * 8).max(8));
-                let alloc = compiled
-                    .module
-                    .declare_func_in_func(compiled.alloc_id, builder.func);
-                let call = builder.ins().call(alloc, &[size]);
-                let ptr = builder.inst_results(call)[0];
-                for (index, (field, reg)) in layout.fields.iter().zip(values.iter()).enumerate() {
-                    let mut value = builder.use_var(variables[reg.0 as usize]);
-                    if field.ty == ElemType::Bool {
-                        value = builder.ins().uextend(cl::I64, value);
-                    }
-                    builder
-                        .ins()
-                        .store(MemFlags::new(), value, ptr, (index as i32) * 8);
-                }
-                builder.def_var(variables[dst.0 as usize], ptr);
-            }
+            } => inst::aggregates::emit_record_make(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                record,
+                values,
+            )?,
             Inst::BoxNew { dst, value, ty } => {
-                let size = builder.ins().iconst(cl::I64, 8);
-                let alloc = compiled
-                    .module
-                    .declare_func_in_func(compiled.alloc_id, builder.func);
-                let call = builder.ins().call(alloc, &[size]);
-                let ptr = builder.inst_results(call)[0];
-                if let Some(value) = value {
-                    let mut value = builder.use_var(variables[value.0 as usize]);
-                    if *ty == Type::Bool {
-                        value = builder.ins().uextend(cl::I64, value);
-                    } else if *ty == Type::Float {
-                        value = builder.ins().bitcast(cl::I64, MemFlags::new(), value);
-                    }
-                    builder.ins().store(MemFlags::new(), value, ptr, 0);
-                }
-                builder.def_var(variables[dst.0 as usize], ptr);
+                inst::aggregates::emit_box_new(&mut builder, compiled, &variables, dst, value, ty)?
             }
             Inst::LoadRef { dst, ptr, ty } => {
-                let ptr = builder.use_var(variables[ptr.0 as usize]);
-                let raw = builder.ins().load(cl::I64, MemFlags::new(), ptr, 0);
-                let value = match ty {
-                    Type::Bool => builder.ins().ireduce(cl::I8, raw),
-                    Type::Float => builder.ins().bitcast(cl::F64, MemFlags::new(), raw),
-                    _ => raw,
-                };
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::aggregates::emit_load_ref(&mut builder, &variables, dst, ptr, ty)?
             }
             Inst::StoreRef { ptr, value, ty } => {
-                let ptr = builder.use_var(variables[ptr.0 as usize]);
-                let mut value = builder.use_var(variables[value.0 as usize]);
-                if *ty == Type::Bool {
-                    value = builder.ins().uextend(cl::I64, value);
-                } else if *ty == Type::Float {
-                    value = builder.ins().bitcast(cl::I64, MemFlags::new(), value);
-                }
-                builder.ins().store(MemFlags::new(), value, ptr, 0);
+                inst::aggregates::emit_store_ref(&mut builder, &variables, ptr, value, ty)?
             }
             Inst::FieldLoad {
                 dst,
@@ -1987,68 +1719,27 @@ fn compile_function(
                 offset,
                 ty,
             } => {
-                let base = builder.use_var(variables[base.0 as usize]);
-                let mut value = builder
-                    .ins()
-                    .load(cl::I64, MemFlags::new(), base, *offset as i32);
-                if *ty == ElemType::Bool {
-                    value = builder.ins().ireduce(cl::I8, value);
-                } else if *ty == ElemType::Float {
-                    value = builder.ins().bitcast(cl::F64, MemFlags::new(), value);
-                }
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::aggregates::emit_field_load(&mut builder, &variables, dst, base, offset, ty)?
             }
             Inst::AdtMake {
                 dst,
                 adt,
                 variant,
                 values,
-            } => {
-                let layout = compiled
-                    .adts
-                    .get(adt.0 as usize)
-                    .ok_or_else(|| CodegenError::new("unknown ADT layout"))?;
-                let Some(variant_layout) = layout.variants.get(*variant as usize) else {
-                    return Err(CodegenError::new("unknown ADT variant"));
-                };
-                if variant_layout.fields.len() != values.len() {
-                    return Err(CodegenError::new("AdtMake: field mismatch"));
-                }
-                let size = builder
-                    .ins()
-                    .iconst(cl::I64, (8 + i64::from(layout.max_fields) * 8).max(8));
-                let alloc = compiled
-                    .module
-                    .declare_func_in_func(compiled.alloc_id, builder.func);
-                let call = builder.ins().call(alloc, &[size]);
-                let ptr = builder.inst_results(call)[0];
-                let tag = builder.ins().iconst(cl::I64, i64::from(*variant));
-                builder.ins().store(MemFlags::new(), tag, ptr, 0);
-                for (index, (field, reg)) in
-                    variant_layout.fields.iter().zip(values.iter()).enumerate()
-                {
-                    let mut value = builder.use_var(variables[reg.0 as usize]);
-                    if *field == ElemType::Bool {
-                        value = builder.ins().uextend(cl::I64, value);
-                    }
-                    builder
-                        .ins()
-                        .store(MemFlags::new(), value, ptr, 8 + (index as i32) * 8);
-                }
-                builder.def_var(variables[dst.0 as usize], ptr);
-            }
+            } => inst::aggregates::emit_adt_make(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                adt,
+                variant,
+                values,
+            )?,
             Inst::AdtTag { dst, src } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let value = builder.ins().load(cl::I64, MemFlags::new(), src, 0);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::aggregates::emit_adt_tag(&mut builder, &variables, dst, src)?
             }
             Inst::FuncAddr { dst, function } => {
-                let id = *compiled.func_ids.get(function).ok_or_else(|| {
-                    CodegenError::new(format!("unknown function `{function}` in IR"))
-                })?;
-                let callee = compiled.module.declare_func_in_func(id, builder.func);
-                let addr = builder.ins().func_addr(cl::I64, callee);
-                builder.def_var(variables[dst.0 as usize], addr);
+                inst::calls::emit_func_addr(&mut builder, compiled, &variables, dst, function)?
             }
             Inst::CallIndirect {
                 dst,
@@ -2056,192 +1747,60 @@ fn compile_function(
                 params,
                 ret,
                 args,
-            } => {
-                let callee = builder.use_var(variables[callee.0 as usize]);
-                let args: Vec<Value> = args
-                    .iter()
-                    .map(|reg| builder.use_var(variables[reg.0 as usize]))
-                    .collect();
-                let sig = signature(params, *ret);
-                let sig = builder.import_signature(sig);
-                let call = builder.ins().call_indirect(sig, callee, &args);
-                if let Some(dst) = dst {
-                    let result = builder.inst_results(call).first().copied().ok_or_else(|| {
-                        CodegenError::new("indirect function did not return a value")
-                    })?;
-                    builder.def_var(variables[dst.0 as usize], result);
-                }
-            }
+            } => inst::calls::emit_call_indirect(
+                &mut builder,
+                &variables,
+                dst,
+                callee,
+                params,
+                ret,
+                args,
+            )?,
             Inst::Call {
                 dst,
                 function: name,
                 args,
-            } => {
-                let args: Vec<Value> = args
-                    .iter()
-                    .map(|reg| builder.use_var(variables[reg.0 as usize]))
-                    .collect();
-                let callee = if name == "pl_println_int" {
-                    compiled
-                        .module
-                        .declare_func_in_func(compiled.print_int_id, builder.func)
-                } else if name == "pl_read_stdin" {
-                    compiled
-                        .module
-                        .declare_func_in_func(compiled.read_stdin_id, builder.func)
-                } else {
-                    let id = *compiled.func_ids.get(name).ok_or_else(|| {
-                        CodegenError::new(format!("unknown function `{name}` in IR"))
-                    })?;
-                    compiled.module.declare_func_in_func(id, builder.func)
-                };
-                let call = builder.ins().call(callee, &args);
-                if let Some(dst) = dst {
-                    let result = builder
-                        .inst_results(call)
-                        .first()
-                        .copied()
-                        .ok_or_else(|| CodegenError::new("function did not return a value"))?;
-                    if name == "pl_read_stdin" {
-                        // Parity with `read_stdin_bytes`, same caveat as `read_file`.
-                        emit_len_guard(
-                            &mut builder,
-                            compiled,
-                            result,
-                            MAX_FILE_BYTES,
-                            "read_stdin_bytes limit exceeded",
-                        )?;
-                    }
-                    builder.def_var(variables[dst.0 as usize], result);
-                }
-            }
-            Inst::PrintStr(text) => {
-                let data_id = *compiled
-                    .data_ids
-                    .get(text)
-                    .ok_or_else(|| CodegenError::new("string is not declared"))?;
-                let global = compiled.module.declare_data_in_func(data_id, builder.func);
-                let ptr = builder.ins().global_value(cl::I64, global);
-                let ptr = builder.ins().iadd_imm(ptr, 8);
-                let len = builder.ins().iconst(cl::I64, text.len() as i64);
-                let print = compiled
-                    .module
-                    .declare_func_in_func(compiled.print_id, builder.func);
-                builder.ins().call(print, &[ptr, len]);
-            }
+            } => inst::calls::emit_call(&mut builder, compiled, &variables, dst, name, args)?,
+            Inst::PrintStr(text) => inst::output::emit_print_str(&mut builder, compiled, text)?,
             Inst::PrintStrValue(reg) => {
-                let value = builder.use_var(variables[reg.0 as usize]);
-                let print = compiled
-                    .module
-                    .declare_func_in_func(compiled.println_str_id, builder.func);
-                builder.ins().call(print, &[value]);
+                inst::output::emit_print_str_value(&mut builder, compiled, &variables, reg)?
             }
             Inst::PrintValue { reg, ty } => {
-                let value = builder.use_var(variables[reg.0 as usize]);
-                let id = match ty {
-                    Type::Int => compiled.int_to_str_id,
-                    Type::Float => compiled.float_to_str_id,
-                    Type::Bool => compiled.bool_to_str_id,
-                    Type::Str => compiled.str_len_id,
-                    Type::Char => compiled.char_to_str_id,
-                    Type::Bytes => compiled.bytes_display_id,
-                    _ => unreachable!("print type"),
-                };
-                let value = if *ty == Type::Str {
-                    value
-                } else {
-                    let value = if *ty == Type::Bool {
-                        builder.ins().uextend(cl::I64, value)
-                    } else {
-                        value
-                    };
-                    let callee = compiled.module.declare_func_in_func(id, builder.func);
-                    let call = builder.ins().call(callee, &[value]);
-                    builder.inst_results(call)[0]
-                };
-                let len = builder.ins().load(cl::I64, MemFlags::new(), value, 0);
-                let ptr = builder.ins().iadd_imm(value, 8);
-                let print = compiled
-                    .module
-                    .declare_func_in_func(compiled.print_id, builder.func);
-                builder.ins().call(print, &[ptr, len]);
+                inst::output::emit_print_value(&mut builder, compiled, &variables, reg, ty)?
             }
-            Inst::Panic(reg) => {
-                let value = builder.use_var(variables[reg.0 as usize]);
-                let panic = compiled
-                    .module
-                    .declare_func_in_func(compiled.panic_id, builder.func);
-                builder.ins().call(panic, &[value]);
-            }
-            Inst::Exit(reg) => {
-                let value = builder.use_var(variables[reg.0 as usize]);
-                let exit = compiled
-                    .module
-                    .declare_func_in_func(compiled.exit_id, builder.func);
-                builder.ins().call(exit, &[value]);
-            }
+            Inst::Panic(reg) => inst::os::emit_panic(&mut builder, compiled, &variables, reg)?,
+            Inst::Exit(reg) => inst::os::emit_exit(&mut builder, compiled, &variables, reg)?,
             Inst::PrintInt(reg) => {
-                let value = builder.use_var(variables[reg.0 as usize]);
-                let print = compiled
-                    .module
-                    .declare_func_in_func(compiled.print_int_id, builder.func);
-                builder.ins().call(print, &[value]);
+                inst::output::emit_print_int(&mut builder, compiled, &variables, reg)?
             }
             Inst::PrintChar(reg) => {
-                let value = builder.use_var(variables[reg.0 as usize]);
-                let print = compiled
-                    .module
-                    .declare_func_in_func(compiled.print_char_id, builder.func);
-                builder.ins().call(print, &[value]);
+                inst::output::emit_print_char(&mut builder, compiled, &variables, reg)?
             }
             Inst::PrintFloat(reg) => {
-                let value = builder.use_var(variables[reg.0 as usize]);
-                let print = compiled
-                    .module
-                    .declare_func_in_func(compiled.print_float_id, builder.func);
-                builder.ins().call(print, &[value]);
+                inst::output::emit_print_float(&mut builder, compiled, &variables, reg)?
             }
             Inst::PrintBytes(reg) => {
-                let value = builder.use_var(variables[reg.0 as usize]);
-                let print = compiled
-                    .module
-                    .declare_func_in_func(compiled.println_bytes_id, builder.func);
-                builder.ins().call(print, &[value]);
+                inst::output::emit_print_bytes(&mut builder, compiled, &variables, reg)?
             }
             Inst::Label(_) => unreachable!("handled above"),
             Inst::Jump(label) => {
-                let block = *blocks
-                    .get(&label.0)
-                    .ok_or_else(|| CodegenError::new("branch to an unknown label"))?;
-                builder.ins().jump(block, &[]);
-                filled = true;
+                inst::control::emit_jump(&mut builder, &blocks, label, &mut filled)?
             }
             Inst::BrIf {
                 cond,
                 then_label,
                 else_label,
-            } => {
-                let cond = builder.use_var(variables[cond.0 as usize]);
-                let then_block = *blocks
-                    .get(&then_label.0)
-                    .ok_or_else(|| CodegenError::new("no then label"))?;
-                let else_block = *blocks
-                    .get(&else_label.0)
-                    .ok_or_else(|| CodegenError::new("no else label"))?;
-                builder.ins().brif(cond, then_block, &[], else_block, &[]);
-                filled = true;
-            }
+            } => inst::control::emit_br_if(
+                &mut builder,
+                &variables,
+                &blocks,
+                cond,
+                then_label,
+                else_label,
+                &mut filled,
+            )?,
             Inst::Return(value) => {
-                let value = match value {
-                    Some(reg) => builder.use_var(variables[reg.0 as usize]),
-                    None => builder.ins().iconst(cl::I64, 0),
-                };
-                let trace_leave = compiled
-                    .module
-                    .declare_func_in_func(compiled.trace_leave_id, builder.func);
-                builder.ins().call(trace_leave, &[]);
-                builder.ins().return_(&[value]);
-                filled = true;
+                inst::control::emit_return(&mut builder, compiled, &variables, value, &mut filled)?
             }
         }
     }

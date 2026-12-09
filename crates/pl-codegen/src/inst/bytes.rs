@@ -144,3 +144,50 @@ pub(crate) fn emit_bytes_to_display_str(
     builder.def_var(variables[dst.0 as usize], value);
     Ok(())
 }
+pub(crate) fn emit_read_le(
+    builder: &mut FunctionBuilder,
+    compiled: &mut CompiledModule,
+    variables: &[Variable],
+    inst: &Inst,
+    dst: &pl_ir::Reg,
+    src: &pl_ir::Reg,
+    offset: &pl_ir::Reg,
+) -> Result<(), CodegenError> {
+    let value = builder.use_var(variables[src.0 as usize]);
+    let offset = builder.use_var(variables[offset.0 as usize]);
+    let id = if matches!(inst, Inst::ReadU32Le { .. }) {
+        compiled.read_u32_id
+    } else {
+        compiled.read_u64_id
+    };
+    let callee = compiled.module.declare_func_in_func(id, builder.func);
+    let call = builder.ins().call(callee, &[value, offset]);
+    let value = builder.inst_results(call)[0];
+    builder.def_var(variables[dst.0 as usize], value);
+    Ok(())
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_write_le(
+    builder: &mut FunctionBuilder,
+    compiled: &mut CompiledModule,
+    variables: &[Variable],
+    inst: &Inst,
+    dst: &pl_ir::Reg,
+    src: &pl_ir::Reg,
+    offset: &pl_ir::Reg,
+    value: &pl_ir::Reg,
+) -> Result<(), CodegenError> {
+    let data = builder.use_var(variables[src.0 as usize]);
+    let offset = builder.use_var(variables[offset.0 as usize]);
+    let number = builder.use_var(variables[value.0 as usize]);
+    let id = if matches!(inst, Inst::WriteU32Le { .. }) {
+        compiled.write_u32_id
+    } else {
+        compiled.write_u64_id
+    };
+    let callee = compiled.module.declare_func_in_func(id, builder.func);
+    let call = builder.ins().call(callee, &[data, offset, number]);
+    let value = builder.inst_results(call)[0];
+    builder.def_var(variables[dst.0 as usize], value);
+    Ok(())
+}

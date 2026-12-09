@@ -128,3 +128,36 @@ pub(crate) fn emit_task_release(
     builder.ins().call(callee, &[task]);
     Ok(())
 }
+pub(crate) fn emit_chan_send(
+    builder: &mut FunctionBuilder,
+    compiled: &mut CompiledModule,
+    variables: &[Variable],
+    chan: &pl_ir::Reg,
+    value: &pl_ir::Reg,
+) -> Result<(), CodegenError> {
+    let chan = builder.use_var(variables[chan.0 as usize]);
+    let value = builder.use_var(variables[value.0 as usize]);
+    let callee = compiled
+        .module
+        .declare_func_in_func(compiled.chan_send_id, builder.func);
+    builder.ins().call(callee, &[chan, value]);
+    Ok(())
+}
+pub(crate) fn emit_chan_recv(
+    builder: &mut FunctionBuilder,
+    compiled: &mut CompiledModule,
+    variables: &[Variable],
+    dst: &pl_ir::Reg,
+    chan: &pl_ir::Reg,
+    elem: &ElemType,
+) -> Result<(), CodegenError> {
+    let chan = builder.use_var(variables[chan.0 as usize]);
+    let callee = compiled
+        .module
+        .declare_func_in_func(compiled.chan_recv_id, builder.func);
+    let call = builder.ins().call(callee, &[chan]);
+    let raw = builder.inst_results(call)[0];
+    let _ = elem;
+    builder.def_var(variables[dst.0 as usize], raw);
+    Ok(())
+}
