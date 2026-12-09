@@ -4506,6 +4506,31 @@ mod tests {
     }
 
     #[test]
+    fn reports_heap_exhaustion_when_reading_a_large_file() {
+        // `pl_read_file` stats the file and refuses before allocating, but the
+        // refusal path used to exit 1 without a word. The heap is 16 MiB, so a
+        // 17 MiB file is enough to reach it.
+        let path = std::env::temp_dir().join(format!("pl_native_big_{}.bin", std::process::id()));
+        let file = std::fs::File::create(&path).expect("create");
+        // Sparse: lseek(SEEK_END) reports the size without writing the bytes.
+        file.set_len(HEAP_SIZE + 1).expect("set len");
+        drop(file);
+        let source = format!(
+            "fn main() {{\n  let data = read_file_bytes(\"{}\")\n  println(bytes_len(&data))\n}}",
+            path.display()
+        );
+        let elf = compile_src(&source);
+        let output = run_elf(&elf);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("out of memory"),
+            "expected a diagnostic, got {stderr:?}"
+        );
+    }
+
+    #[test]
     fn runs_native_checked_arithmetic() {
         for (source, expected) in [
             (

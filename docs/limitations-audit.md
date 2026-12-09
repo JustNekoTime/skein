@@ -156,13 +156,28 @@ program through a marker file instead of sleep ordering, and
 `pl-project::discovers_nearest_manifest_from_nested_directory` canonicalises the
 expected root (on Android `/data/data/...` is a symlink to `/data/user/0/...`).
 
+### Native reads are bounded by the heap, and say so
+
+The runtime stubs never allocated without bound: every allocation checks
+`HEAP_END` first. The defect was the failure path — `.fs_oom` exited with code 1
+and printed nothing, so a native `read_file` of a file larger than the 16 MiB heap
+looked like a crash. Both stubs now write `out of memory: the runtime heap is
+exhausted` to stderr before exiting, which covers `read_file`/`read_stdin`,
+`tcp_read_line` growth and every other allocation failure.
+
+This means the native ceiling is the heap size (16 MiB), not the interpreter's
+512 MiB — different memory models, not a divergence to fix. The post-hoc length
+guards in `pl-codegen` stay as a backstop in case the heap grows; today the stub
+refuses first, which is covered by
+`reports_heap_exhaustion_when_reading_a_large_file`.
+
+`runtime/gen_offsets.py` was rewritten so the stub pipeline works on any host: it
+assembles both targets with `clang -target` and reads the objects with a small
+Python ELF reader instead of `objcopy`/`objdump`/`nm`/`readelf`, which only handle
+the host architecture. `runtime/build.sh` is now the single entry point (it
+rebuilds both blobs and `offsets.rs`), and `build_aarch64.sh` is an alias.
+
 ### Still open
-- **Native read ceilings are post-hoc.** `read_file`/`read_file_bytes`,
-  `read_stdin_bytes` and `tcp_read_line` check the length after the runtime stub
-  returned, so the error matches the interpreter but the allocation already
-  happened. Bounding the read itself means editing the hand-written stubs in
-  `runtime/stubs.s` and `runtime/stubs_aarch64.s` and regenerating `offsets.rs`,
-  which needs `gen_offsets.py` (python).
 - **`RwLock` has no reentrancy hazard**, but it had the same two lock defects as
   `Mutex` and they are now fixed the same way: acquisition is cancellable
   (`try_read`/`try_write` + `check_cancelled`) and poison tolerant. Only `Mutex`

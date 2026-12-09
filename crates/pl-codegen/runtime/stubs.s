@@ -1943,9 +1943,20 @@ pl_file_exists:
     xor eax, eax
     ret
 .fs_oom:
+    # Exit code 1 with no explanation is a dead end for the user: say what
+    # happened. Every allocation failure in these stubs lands here, including
+    # `read_file`/`read_stdin` of a value larger than the runtime heap.
+    lea rsi, [rip + .fs_oom_msg]
+    mov edx, offset .fs_oom_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
     mov edi, 1
     mov eax, 60
     syscall
+.fs_oom_msg:
+    .ascii "out of memory: the runtime heap is exhausted\n"
+.set .fs_oom_msg_len, . - .fs_oom_msg
 
 
 # pl_env_get(Str* name) -> Str*; an empty string if the variable is not set.

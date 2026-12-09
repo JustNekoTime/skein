@@ -1962,9 +1962,21 @@ pl_file_exists:
     mov x0, #0
     ret
 .fs_oom_a:
+    # Exit code 1 with no explanation is a dead end for the user: say what
+    # happened. Every allocation failure in these stubs lands here, including
+    # `read_file`/`read_stdin` of a value larger than the runtime heap.
+    adr x1, .fs_oom_msg_a
+    mov x2, #45
+    mov x0, #2
+    mov x8, #64
+    svc #0
     mov x0, #1
     mov x8, #93
     svc #0
+
+.balign 4
+.fs_oom_msg_a:
+    .ascii "out of memory: the runtime heap is exhausted\n"
 
 .balign 4
 .fs_read_msg:

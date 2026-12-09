@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Generate runtime/offsets.rs from the stubs*.o objects.
+"""Generate runtime/offsets.rs and the two `.bin` blobs from the stub sources.
 
-Run after editing stubs.s/stubs_aarch64.s (build.sh and
-build_aarch64.sh do this). The script builds both objects, reads symbol
-addresses and the __pl_entry relocation offset, and writes offsets.rs,
-which is included by pl-codegen/src/lib.rs. This removes manual constants
-when _start changes.
+Run after editing stubs.s / stubs_aarch64.s. The script:
+
+1. assembles both sources with `clang -target <triple>`, so an aarch64 host can
+   produce the x86-64 blob (a native `as` cannot) and vice versa;
+2. reads the ELF objects with the small reader below — no `objcopy`, `objdump`,
+   `nm` or `readelf`, because the host binutils only understands its own
+   architecture;
+3. writes `.text` to stubs.bin / stubs_aarch64.bin, and the symbol and
+   `__pl_entry` relocation offsets to offsets.rs, which pl-codegen includes.
+
+Before this, the x86-64 path needed `as --64` (x86 host) and the aarch64 path
+needed llvm-objcopy/llvm-nm; neither exists in every environment.
 """
 
 from pathlib import Path
-import re
+import struct
 import subprocess
 
 ROOT = Path(__file__).resolve().parent
@@ -116,48 +123,139 @@ FIELDS = [
     ("list_get_safe", "pl_list_get_safe"),
 ]
 
-OPTIONAL = {"println_str", "str_concat", "str_eq", "str_len", "alloc",
-            "list_get", "list_concat", "args_list"}
+OPTIONAL = {
+    "println_str",
+    "str_concat",
+    "str_eq",
+    "str_len",
+    "alloc",
+    "list_get",
+    "list_concat",
+    "args_list",
+}
+
+SHT_SYMTAB = 2
+SHT_RELA = 4
+SHN_UNDEF = 0
 
 
-def run(args, **kwargs):
-    return subprocess.run(args, check=True, text=True, capture_output=True, **kwargs).stdout
+class Elf64:
+    """Just enough of ELF64-LE to read `.text`, symbols and `__pl_entry`."""
+
+    def __init__(self, path):
+        self.data = Path(path).read_bytes()
+        if self.data[:4] != b"\x7fELF" or self.data[4] != 2 or self.data[5] != 1:
+            raise SystemExit(f"{path}: expected a 64-bit little-endian ELF object")
+        (shoff,) = struct.unpack_from("<Q", self.data, 0x28)
+        (shentsize,) = struct.unpack_from("<H", self.data, 0x3A)
+        (shnum,) = struct.unpack_from("<H", self.data, 0x3C)
+        (shstrndx,) = struct.unpack_from("<H", self.data, 0x3E)
+        self.sections = []
+        for index in range(shnum):
+            base = shoff + index * shentsize
+            (name,) = struct.unpack_from("<I", self.data, base)
+            (kind,) = struct.unpack_from("<I", self.data, base + 4)
+            (_, addr) = struct.unpack_from("<QQ", self.data, base + 8)
+            (offset, size) = struct.unpack_from("<QQ", self.data, base + 24)
+            (link, info) = struct.unpack_from("<II", self.data, base + 40)
+            (_, entsize) = struct.unpack_from("<QQ", self.data, base + 48)
+            self.sections.append(
+                {
+                    "name_offset": name,
+                    "kind": kind,
+                    "addr": addr,
+                    "offset": offset,
+                    "size": size,
+                    "link": link,
+                    "info": info,
+                    "entsize": entsize,
+                }
+            )
+        names = self.sections[shstrndx]
+        self.shstr = self.data[names["offset"] : names["offset"] + names["size"]]
+
+    def section_name(self, section):
+        start = section["name_offset"]
+        end = self.shstr.find(b"\0", start)
+        return self.shstr[start:end].decode()
+
+    def section(self, name):
+        for section in self.sections:
+            if self.section_name(section) == name:
+                return section
+        return None
+
+    def contents(self, name):
+        section = self.section(name)
+        if section is None:
+            raise SystemExit(f"no section `{name}`")
+        return self.data[section["offset"] : section["offset"] + section["size"]]
+
+    def symbols(self):
+        """Defined symbols as `{name: address}`."""
+        symtab = next((s for s in self.sections if s["kind"] == SHT_SYMTAB), None)
+        if symtab is None:
+            raise SystemExit("no symbol table")
+        strtab = self.sections[symtab["link"]]
+        strings = self.data[strtab["offset"] : strtab["offset"] + strtab["size"]]
+        found = {}
+        count = symtab["size"] // 24
+        for index in range(count):
+            base = symtab["offset"] + index * 24
+            (name_offset,) = struct.unpack_from("<I", self.data, base)
+            (shndx,) = struct.unpack_from("<H", self.data, base + 6)
+            (value,) = struct.unpack_from("<Q", self.data, base + 8)
+            if shndx == SHN_UNDEF or name_offset == 0:
+                continue
+            end = strings.find(b"\0", name_offset)
+            name = strings[name_offset:end].decode()
+            found[name] = value
+        return found
+
+    def relocation_against(self, symbol):
+        """Offset of the relocation whose target is `symbol`."""
+        rela = next((s for s in self.sections if s["kind"] == SHT_RELA), None)
+        if rela is None:
+            raise SystemExit("no relocation section")
+        symbols = self.symbols()
+        # Map symbol index -> name once, so the lookup below is not quadratic.
+        symtab = self.sections[rela["link"]]
+        strtab = self.sections[symtab["link"]]
+        strings = self.data[strtab["offset"] : strtab["offset"] + strtab["size"]]
+        index_of = {}
+        for index in range(symtab["size"] // 24):
+            base = symtab["offset"] + index * 24
+            (name_offset,) = struct.unpack_from("<I", self.data, base)
+            if name_offset == 0:
+                continue
+            end = strings.find(b"\0", name_offset)
+            index_of[index] = strings[name_offset:end].decode()
+        for index in range(rela["size"] // 24):
+            base = rela["offset"] + index * 24
+            (offset, info) = struct.unpack_from("<QQ", self.data, base)
+            if index_of.get(info >> 32) == symbol:
+                return offset, symbols
+        raise SystemExit(f"no relocation against {symbol}")
 
 
-def symbols(obj, command):
-    out = run(command + [str(obj)])
-    found = {}
-    for line in out.splitlines():
-        if "pl_" not in line:
-            continue
-        parts = line.split()
-        if len(parts) < 3:
-            continue
-        name = parts[-1]
-        if not name.startswith("pl_"):
-            continue
-        try:
-            found[name] = int(parts[0], 16)
-        except ValueError:
-            continue
-    return found
-
-
-def entry_call_offset(obj):
-    out = run(["readelf", "-r", str(obj)])
-    for line in out.splitlines():
-        if "__pl_entry" in line:
-            token = line.split()[0]
-            return int(token, 16)
-    raise SystemExit(f"no __pl_entry relocation in {obj}")
+def assemble(triple, source, output):
+    subprocess.run(
+        ["clang", "-target", triple, "-c", source, "-o", str(output)],
+        cwd=ROOT,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
 
 
 def layout(symbols, prefix, runtime_bytes):
     missing = [sym for _, sym in FIELDS if sym not in symbols]
     if missing:
         raise SystemExit(f"{prefix}: missing symbols {missing}")
-    lines = [f"const {prefix}_STUBS: StubLayout = StubLayout {{",
-             f"    bytes: {runtime_bytes},"]
+    lines = [
+        f"const {prefix}_STUBS: StubLayout = StubLayout {{",
+        f"    bytes: {runtime_bytes},",
+    ]
     for field, sym in FIELDS:
         value = symbols[sym]
         if field in OPTIONAL:
@@ -169,30 +267,34 @@ def layout(symbols, prefix, runtime_bytes):
 
 
 def main():
-    run(["as", "--64", "stubs.s", "-o", str(X86_OBJ)], cwd=ROOT)
-    run(["clang", "-target", "aarch64-linux-gnu", "-c", "stubs_aarch64.s",
-         "-o", str(ARM_OBJ)], cwd=ROOT)
-    run(["objcopy", "-O", "binary", "--only-section=.text", str(X86_OBJ),
-         "stubs.bin"], cwd=ROOT)
-    run(["llvm-objcopy", "-O", "binary", "--only-section=.text", str(ARM_OBJ),
-         "stubs_aarch64.bin"], cwd=ROOT)
-    x86 = symbols(X86_OBJ, ["objdump", "-t"])
-    arm = symbols(ARM_OBJ, ["llvm-nm", "-n"])
-    x86_call = entry_call_offset(X86_OBJ)
-    arm_call = entry_call_offset(ARM_OBJ)
+    assemble("x86_64-linux-gnu", "stubs.s", X86_OBJ)
+    assemble("aarch64-linux-gnu", "stubs_aarch64.s", ARM_OBJ)
+
+    x86 = Elf64(X86_OBJ)
+    arm = Elf64(ARM_OBJ)
+    (ROOT / "stubs.bin").write_bytes(x86.contents(".text"))
+    (ROOT / "stubs_aarch64.bin").write_bytes(arm.contents(".text"))
+
+    x86_call, x86_symbols = x86.relocation_against("__pl_entry")
+    arm_call, arm_symbols = arm.relocation_against("__pl_entry")
+
     text = [
         "// @generated by runtime/gen_offsets.py; do not edit manually.",
         f"const X86_ENTRY_CALL_OFFSET: usize = 0x{x86_call:x};",
         f"const AARCH64_ENTRY_CALL_OFFSET: usize = 0x{arm_call:x};",
         "",
-        layout(x86, "X86", "RUNTIME_STUBS"),
+        layout(x86_symbols, "X86", "RUNTIME_STUBS"),
         "",
-        layout(arm, "AARCH64", "RUNTIME_STUBS_AARCH64"),
+        layout(arm_symbols, "AARCH64", "RUNTIME_STUBS_AARCH64"),
         "",
     ]
     (ROOT / "offsets.rs").write_text("\n".join(text))
     X86_OBJ.unlink(missing_ok=True)
     ARM_OBJ.unlink(missing_ok=True)
+    print(
+        f"gen_offsets: stubs.bin {len(x86.contents('.text'))} bytes, "
+        f"stubs_aarch64.bin {len(arm.contents('.text'))} bytes, offsets.rs written"
+    )
 
 
 if __name__ == "__main__":

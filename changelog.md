@@ -3,6 +3,29 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-09 01:20–02:10 — Native out-of-memory errors are no longer silent
+
+The runtime stubs never allocated without bound — every allocation checks
+`HEAP_END` first — but the failure path (`.fs_oom`, `.fs_oom_a`) exited with code 1
+and printed nothing, so a native `read_file` of a file larger than the 16 MiB heap
+looked like a crash.
+
+- both stubs write `out of memory: the runtime heap is exhausted` to stderr before
+  exiting; this covers `read_file`, `read_stdin`, `tcp_read_line` growth and every
+  other allocation failure
+- `reports_heap_exhaustion_when_reading_a_large_file` covers it on the host
+  architecture (sparse 16 MiB + 1 file, so the test writes no data)
+- `runtime/gen_offsets.py` is now host independent: it assembles both targets with
+  `clang -target` and reads the objects with a small Python ELF reader instead of
+  `objcopy`/`objdump`/`nm`/`readelf` (the host binutils only understands the host
+  architecture — GNU `as --64` does not exist on aarch64, and Alpine's `objcopy`
+  refuses to read the x86-64 object). The regenerated aarch64 blob and `offsets.rs`
+  reproduce the committed ones byte for byte; the x86-64 blob differs only in
+  alignment NOP encodings (`0F 1F` vs `90`), with every symbol offset unchanged.
+- `runtime/build.sh` is the single entry point (both targets + `offsets.rs`);
+  `build_aarch64.sh` is an alias
+- Result: 363 workspace tests, clippy and fmt clean.
+
 ## 2026-12-08 23:00–23:50 — `pl-diagnostics`: one diagnostic type, typed codes
 
 - New crate `pl-diagnostics`: `Span` (moved out of `pl-lexer` and re-exported, so

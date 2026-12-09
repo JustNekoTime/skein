@@ -1,8 +1,6 @@
 #!/bin/sh
-# Rebuild stubs_aarch64.bin after editing stubs_aarch64.s.
+# Compatibility alias: from now on one script rebuilds both architectures.
+#
+# Kept so that muscle memory and older notes keep working; see build.sh.
 set -eu
-cd "$(dirname "$0")"
-clang -target aarch64-linux-gnu -c stubs_aarch64.s -o stubs_aarch64.o
-llvm-objcopy -O binary --only-section=.text stubs_aarch64.o stubs_aarch64.bin
-rm -f stubs_aarch64.o
-python3 gen_offsets.py
+exec "$(dirname "$0")/build.sh" "$@"
