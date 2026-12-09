@@ -6,6 +6,11 @@
 
 use super::*;
 
+pub(crate) mod bytes;
+pub(crate) mod handle;
+pub(crate) mod operator;
+pub(crate) mod unary;
+
 impl<'a> FunctionLowerer<'a> {
     pub(crate) fn lower_tcp_builtin(
         &mut self,
