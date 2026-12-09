@@ -23,6 +23,7 @@ use object::read::{Object as _, ObjectSection as _, ObjectSymbol as _};
 use object::{RelocationKind, RelocationTarget, SectionIndex, SectionKind, SymbolIndex};
 use pl_ir::{AdtLayout, BinaryOp, ElemType, Inst, RecordLayout, Type, UnaryOp};
 
+mod inst;
 mod linker;
 use linker::link_object;
 mod dwarf;
@@ -1439,113 +1440,31 @@ fn compile_function(
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::ReadFile { dst, path } => {
-                let path = builder.use_var(variables[path.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.read_file_id, builder.func);
-                let call = builder.ins().call(callee, &[path]);
-                let value = builder.inst_results(call)[0];
-                // Same ceiling as the interpreter. The stub has already read the
-                // file, so this turns a silent success into the error the
-                // interpreter reports; bounding the read itself would need the
-                // check inside the hand-written stub (`runtime/stubs.s`), whose
-                // offsets come from `gen_offsets.py`.
-                emit_len_guard(
-                    &mut builder,
-                    compiled,
-                    value,
-                    MAX_FILE_BYTES,
-                    "read_file limit exceeded",
-                )?;
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::fs::emit_read_file(&mut builder, compiled, &variables, dst, path)?
             }
             Inst::WriteFile { path, content } => {
-                let path = builder.use_var(variables[path.0 as usize]);
-                let content = builder.use_var(variables[content.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.write_file_id, builder.func);
-                builder.ins().call(callee, &[path, content]);
+                inst::fs::emit_write_file(&mut builder, compiled, &variables, path, content)?
             }
             Inst::SpawnBegin { dst } => {
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.spawn_begin_id, builder.func);
-                let call = builder.ins().call(callee, &[]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::tasks::emit_spawn_begin(&mut builder, compiled, &variables, dst)?
             }
             Inst::TaskPid { dst, task } => {
-                let task = builder.use_var(variables[task.0 as usize]);
-                let value = builder.ins().load(cl::I64, MemFlags::new(), task, 0);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::tasks::emit_task_pid(&mut builder, &variables, dst, task)?
             }
             Inst::TaskSelf { task } => {
-                let task = builder.use_var(variables[task.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.task_self_id, builder.func);
-                builder.ins().call(callee, &[task]);
+                inst::tasks::emit_task_self(&mut builder, compiled, &variables, task)?
             }
             Inst::TaskReturn { task, value, ty } => {
-                let task = builder.use_var(variables[task.0 as usize]);
-                let raw = match value {
-                    Some(reg) => {
-                        let value = builder.use_var(variables[reg.0 as usize]);
-                        match ty {
-                            Type::Bool => builder.ins().uextend(cl::I64, value),
-                            Type::Float => builder.ins().bitcast(cl::I64, MemFlags::new(), value),
-                            _ => value,
-                        }
-                    }
-                    None => builder.ins().iconst(cl::I64, 0),
-                };
-                let kind = match ty {
-                    Type::Unit => 0,
-                    Type::Int | Type::Bool | Type::Char | Type::Ref(_) | Type::Function(_) => 1,
-                    Type::Float => 2,
-                    Type::Str
-                    | Type::Bytes
-                    | Type::List(_)
-                    | Type::NestedList(_)
-                    | Type::Record(_)
-                    | Type::Adt(_) => 3,
-                };
-                let kind = builder.ins().iconst(cl::I64, kind);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.task_return_id, builder.func);
-                builder.ins().call(callee, &[task, raw, kind]);
+                inst::tasks::emit_task_return(&mut builder, compiled, &variables, task, value, ty)?
             }
             Inst::Await { dst, task, ty } => {
-                let task = builder.use_var(variables[task.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.task_await_id, builder.func);
-                let call = builder.ins().call(callee, &[task]);
-                if let Some(dst) = dst {
-                    let value = builder.inst_results(call)[0];
-                    let value = match ty {
-                        Type::Float => builder.ins().bitcast(cl::F64, MemFlags::new(), value),
-                        Type::Bool => builder.ins().ireduce(cl::I8, value),
-                        _ => value,
-                    };
-                    builder.def_var(variables[dst.0 as usize], value);
-                }
+                inst::tasks::emit_await(&mut builder, compiled, &variables, dst, task, ty)?
             }
             Inst::TaskCancel { task } => {
-                let task = builder.use_var(variables[task.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.task_cancel_id, builder.func);
-                builder.ins().call(callee, &[task]);
+                inst::tasks::emit_task_cancel(&mut builder, compiled, &variables, task)?
             }
             Inst::TaskRelease { task } => {
-                let task = builder.use_var(variables[task.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.task_release_id, builder.func);
-                builder.ins().call(callee, &[task]);
+                inst::tasks::emit_task_release(&mut builder, compiled, &variables, task)?
             }
             Inst::AllocShared { dst, size } => {
                 let size = builder.use_var(variables[size.0 as usize]);
@@ -1744,219 +1663,100 @@ fn compile_function(
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::TcpListen { dst, addr } => {
-                let addr = builder.use_var(variables[addr.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_listen_id, builder.func);
-                let call = builder.ins().call(callee, &[addr]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::tcp::emit_tcp_listen(&mut builder, compiled, &variables, dst, addr)?
             }
             Inst::TcpAccept { dst, listener } => {
-                let listener = builder.use_var(variables[listener.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_accept_id, builder.func);
-                let call = builder.ins().call(callee, &[listener]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::tcp::emit_tcp_accept(&mut builder, compiled, &variables, dst, listener)?
             }
             Inst::TcpRead { dst, stream } => {
-                let stream = builder.use_var(variables[stream.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_read_id, builder.func);
-                let call = builder.ins().call(callee, &[stream]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::tcp::emit_tcp_read(&mut builder, compiled, &variables, dst, stream)?
             }
             Inst::TcpReadLine { dst, stream } => {
-                let stream = builder.use_var(variables[stream.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_read_line_id, builder.func);
-                let call = builder.ins().call(callee, &[stream]);
-                let value = builder.inst_results(call)[0];
-                // Same ceiling as the interpreter, so an endless line is an error
-                // in both backends instead of an ever-growing allocation.
-                emit_len_guard(
-                    &mut builder,
-                    compiled,
-                    value,
-                    MAX_TCP_LINE_BYTES,
-                    "tcp_read_line limit exceeded",
-                )?;
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::tcp::emit_tcp_read_line(&mut builder, compiled, &variables, dst, stream)?
             }
             Inst::TcpWrite { stream, data } => {
-                let stream = builder.use_var(variables[stream.0 as usize]);
-                let data = builder.use_var(variables[data.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_write_id, builder.func);
-                builder.ins().call(callee, &[stream, data]);
+                inst::tcp::emit_tcp_write(&mut builder, compiled, &variables, stream, data)?
             }
             Inst::TcpLocalAddr { dst, listener } => {
-                let listener = builder.use_var(variables[listener.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_local_addr_id, builder.func);
-                let call = builder.ins().call(callee, &[listener]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::tcp::emit_tcp_local_addr(&mut builder, compiled, &variables, dst, listener)?
             }
             Inst::TcpClose { handle } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_close_id, builder.func);
-                builder.ins().call(callee, &[handle]);
+                inst::tcp::emit_tcp_close(&mut builder, compiled, &variables, handle)?
             }
             Inst::TcpNonblocking { handle, flag } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let mut flag = builder.use_var(variables[flag.0 as usize]);
-                flag = builder.ins().uextend(cl::I64, flag);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_nonblocking_id, builder.func);
-                builder.ins().call(callee, &[handle, flag]);
+                inst::tcp::emit_tcp_nonblocking(&mut builder, compiled, &variables, handle, flag)?
             }
             Inst::TcpAcceptOpt { dst, listener } => {
-                let listener = builder.use_var(variables[listener.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_accept_opt_id, builder.func);
-                let call = builder.ins().call(callee, &[listener]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::tcp::emit_tcp_accept_opt(&mut builder, compiled, &variables, dst, listener)?
             }
             Inst::TcpReadOpt { dst, stream } => {
-                let stream = builder.use_var(variables[stream.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.tcp_read_opt_id, builder.func);
-                let call = builder.ins().call(callee, &[stream]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::tcp::emit_tcp_read_opt(&mut builder, compiled, &variables, dst, stream)?
             }
-            Inst::HandleNew { dst, value, kind } => {
-                let value = value.map(|value| builder.use_var(variables[value.0 as usize]));
-                let id = match kind {
-                    0 => compiled.shared_new_id,
-                    1 | 2 => compiled.mutex_new_id,
-                    3 => compiled.chan_new_id,
-                    _ => unreachable!("handle kind"),
-                };
-                let callee = compiled.module.declare_func_in_func(id, builder.func);
-                let call = if let Some(value) = value {
-                    builder.ins().call(callee, &[value])
-                } else {
-                    builder.ins().call(callee, &[])
-                };
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            Inst::HandleNew { dst, value, kind } => inst::handles::emit_handle_new(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                value,
+                kind,
+            )?,
             Inst::HandleGet {
                 dst,
                 handle,
                 elem,
                 kind,
-            } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let id = if *kind == 0 {
-                    compiled.shared_get_id
-                } else {
-                    compiled.mutex_get_id
-                };
-                let callee = compiled.module.declare_func_in_func(id, builder.func);
-                let call = builder.ins().call(callee, &[handle]);
-                let raw = builder.inst_results(call)[0];
-                let _ = elem;
-                builder.def_var(variables[dst.0 as usize], raw);
-            }
+            } => inst::handles::emit_handle_get(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                handle,
+                elem,
+                kind,
+            )?,
             Inst::HandleSet {
                 handle,
                 value,
                 elem: _,
                 kind: _,
-            } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let value = builder.use_var(variables[value.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.mutex_set_id, builder.func);
-                builder.ins().call(callee, &[handle, value]);
-            }
+            } => inst::handles::emit_handle_set(&mut builder, compiled, &variables, handle, value)?,
             Inst::HandleLock { handle } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.mutex_lock_id, builder.func);
-                builder.ins().call(callee, &[handle]);
+                inst::handles::emit_handle_lock(&mut builder, compiled, &variables, handle)?
             }
             Inst::HandleUnlock { handle } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.mutex_unlock_id, builder.func);
-                builder.ins().call(callee, &[handle]);
+                inst::handles::emit_handle_unlock(&mut builder, compiled, &variables, handle)?
             }
             Inst::HandleReadRaw { dst, handle } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let value = builder.ins().load(cl::I64, MemFlags::new(), handle, 8);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::handles::emit_handle_read_raw(&mut builder, &variables, dst, handle)?
             }
             Inst::HandleWriteRaw { handle, value } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let value = builder.use_var(variables[value.0 as usize]);
-                builder.ins().store(MemFlags::new(), value, handle, 8);
+                inst::handles::emit_handle_write_raw(&mut builder, &variables, handle, value)?
             }
             Inst::HandleClone { handle, kind } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let offset = builder.ins().iconst(cl::I64, handle_ref_offset(*kind));
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.handle_clone_id, builder.func);
-                builder.ins().call(callee, &[handle, offset]);
+                inst::handles::emit_handle_clone(&mut builder, compiled, &variables, handle, kind)?
             }
             Inst::HandleWrap {
                 dst,
                 block,
                 adt,
                 arena,
-            } => {
-                let block = builder.use_var(variables[block.0 as usize]);
-                let layout = compiled
-                    .adts
-                    .get(adt.0 as usize)
-                    .ok_or_else(|| CodegenError::new("unknown ADT layout"))?;
-                let size = builder
-                    .ins()
-                    .iconst(cl::I64, (8 + i64::from(layout.max_fields) * 8).max(8));
-                let alloc = if *arena {
-                    compiled.arena_alloc_id
-                } else {
-                    compiled.alloc_id
-                };
-                let alloc = compiled.module.declare_func_in_func(alloc, builder.func);
-                let call = builder.ins().call(alloc, &[size]);
-                let ptr = builder.inst_results(call)[0];
-                let tag = builder.ins().iconst(cl::I64, 0);
-                builder.ins().store(MemFlags::new(), tag, ptr, 0);
-                builder.ins().store(MemFlags::new(), block, ptr, 8);
-                builder.def_var(variables[dst.0 as usize], ptr);
-            }
-            Inst::HandleUnref { dst, handle, kind } => {
-                let handle = builder.use_var(variables[handle.0 as usize]);
-                let offset = builder.ins().iconst(cl::I64, handle_ref_offset(*kind));
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.handle_unref_id, builder.func);
-                let call = builder.ins().call(callee, &[handle, offset]);
-                let value = builder.inst_results(call)[0];
-                let zero = builder.ins().icmp_imm(IntCC::NotEqual, value, 0);
-                builder.def_var(variables[dst.0 as usize], zero);
-            }
+            } => inst::handles::emit_handle_wrap(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                block,
+                adt,
+                arena,
+            )?,
+            Inst::HandleUnref { dst, handle, kind } => inst::handles::emit_handle_unref(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                handle,
+                kind,
+            )?,
             Inst::ChanSend {
                 chan,
                 value,
@@ -2238,22 +2038,10 @@ fn compile_function(
                 builder.ins().call(callee, &[signal]);
             }
             Inst::EnvGet { dst, name } => {
-                let name = builder.use_var(variables[name.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.env_get_id, builder.func);
-                let call = builder.ins().call(callee, &[name]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::fs::emit_env_get(&mut builder, compiled, &variables, dst, name)?
             }
             Inst::FileExists { dst, path } => {
-                let path = builder.use_var(variables[path.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.file_exists_id, builder.func);
-                let call = builder.ins().call(callee, &[path]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::fs::emit_file_exists(&mut builder, compiled, &variables, dst, path)?
             }
             Inst::BytesToDisplayStr { dst, src } => {
                 let value = builder.use_var(variables[src.0 as usize]);
