@@ -1300,42 +1300,16 @@ fn compile_function(
                 builder.def_var(variables[dst.0 as usize], value);
             }
             Inst::StrConcat { dst, lhs, rhs } => {
-                let lhs = builder.use_var(variables[lhs.0 as usize]);
-                let rhs = builder.use_var(variables[rhs.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_concat_id, builder.func);
-                let call = builder.ins().call(callee, &[lhs, rhs]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::strings::emit_str_concat(&mut builder, compiled, &variables, dst, lhs, rhs)?
             }
             Inst::StrEq { dst, lhs, rhs } => {
-                let lhs = builder.use_var(variables[lhs.0 as usize]);
-                let rhs = builder.use_var(variables[rhs.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_eq_id, builder.func);
-                let call = builder.ins().call(callee, &[lhs, rhs]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::strings::emit_str_eq(&mut builder, compiled, &variables, dst, lhs, rhs)?
             }
             Inst::StrLen { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_len_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::strings::emit_str_len(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::IntToStr { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.int_to_str_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::convert::emit_int_to_str(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::IntToStrFmt {
                 dst,
@@ -1343,101 +1317,61 @@ fn compile_function(
                 base,
                 width,
                 uppercase,
-            } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let base = builder.ins().iconst(cl::I64, i64::from(*base));
-                let width = builder.ins().iconst(cl::I64, i64::from(*width));
-                let uppercase = builder.ins().iconst(cl::I64, i64::from(*uppercase));
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.int_fmt_id, builder.func);
-                let call = builder.ins().call(callee, &[value, base, width, uppercase]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::convert::emit_int_to_str_fmt(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                src,
+                base,
+                width,
+                uppercase,
+            )?,
             Inst::BytesLen { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_len_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::bytes::emit_bytes_len(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::BytesGet { dst, src, index } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let index = builder.use_var(variables[index.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.bytes_get_id, builder.func);
-                let call = builder.ins().call(callee, &[value, index]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::bytes::emit_bytes_get(&mut builder, compiled, &variables, dst, src, index)?
             }
             Inst::BytesSlice {
                 dst,
                 src,
                 start,
                 end,
-            } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let start = builder.use_var(variables[start.0 as usize]);
-                let end = builder.use_var(variables[end.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.bytes_slice_id, builder.func);
-                let call = builder.ins().call(callee, &[value, start, end]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::bytes::emit_bytes_slice(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                src,
+                start,
+                end,
+            )?,
             Inst::BytesConcat { dst, lhs, rhs } => {
-                let lhs = builder.use_var(variables[lhs.0 as usize]);
-                let rhs = builder.use_var(variables[rhs.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_concat_id, builder.func);
-                let call = builder.ins().call(callee, &[lhs, rhs]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::bytes::emit_bytes_concat(&mut builder, compiled, &variables, dst, lhs, rhs)?
             }
             Inst::BytesPatch {
                 dst,
                 src,
                 offset,
                 replacement,
-            } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let offset = builder.use_var(variables[offset.0 as usize]);
-                let replacement = builder.use_var(variables[replacement.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.bytes_patch_id, builder.func);
-                let call = builder.ins().call(callee, &[value, offset, replacement]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::bytes::emit_bytes_patch(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                src,
+                offset,
+                replacement,
+            )?,
             Inst::BytesEq { dst, lhs, rhs } => {
-                let lhs = builder.use_var(variables[lhs.0 as usize]);
-                let rhs = builder.use_var(variables[rhs.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_eq_id, builder.func);
-                let call = builder.ins().call(callee, &[lhs, rhs]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::bytes::emit_bytes_eq(&mut builder, compiled, &variables, dst, lhs, rhs)?
             }
             Inst::StrBytes { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::strings::emit_str_bytes(&mut builder, &variables, dst, src)?
             }
             Inst::BytesToStr { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.bytes_to_str_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::bytes::emit_bytes_to_str(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::ReadFile { dst, path } => {
                 inst::fs::emit_read_file(&mut builder, compiled, &variables, dst, path)?
@@ -1467,162 +1401,71 @@ fn compile_function(
                 inst::tasks::emit_task_release(&mut builder, compiled, &variables, task)?
             }
             Inst::AllocShared { dst, size } => {
-                let size = builder.use_var(variables[size.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.arena_alloc_id, builder.func);
-                let call = builder.ins().call(callee, &[size]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::alloc::emit_alloc_shared(&mut builder, compiled, &variables, dst, size)?
             }
             Inst::ArenaStrClone { dst, src } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.arena_clone_str_id, builder.func);
-                let call = builder.ins().call(callee, &[src]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::alloc::emit_arena_str_clone(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::Free { ptr, size } => {
-                let ptr = builder.use_var(variables[ptr.0 as usize]);
-                let size = builder.use_var(variables[size.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.free_id, builder.func);
-                builder.ins().call(callee, &[ptr, size]);
+                inst::alloc::emit_free(&mut builder, compiled, &variables, ptr, size)?
             }
             Inst::ArenaFree { ptr, size } => {
-                let ptr = builder.use_var(variables[ptr.0 as usize]);
-                let size = builder.use_var(variables[size.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.arena_free_id, builder.func);
-                builder.ins().call(callee, &[ptr, size]);
+                inst::alloc::emit_arena_free(&mut builder, compiled, &variables, ptr, size)?
             }
             Inst::AllocHeap { dst, size } => {
-                let size = builder.use_var(variables[size.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.alloc_id, builder.func);
-                let call = builder.ins().call(callee, &[size]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::alloc::emit_alloc_heap(&mut builder, compiled, &variables, dst, size)?
             }
             Inst::HeapStrClone { dst, src } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.heap_clone_str_id, builder.func);
-                let call = builder.ins().call(callee, &[src]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::alloc::emit_heap_str_clone(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::ListReverse { dst, src } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.list_reverse_id, builder.func);
-                let call = builder.ins().call(callee, &[src]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::lists::emit_list_reverse(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::ListTake { dst, src, count } | Inst::ListDrop { dst, src, count } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let count = builder.use_var(variables[count.0 as usize]);
-                let id = if matches!(inst, Inst::ListTake { .. }) {
-                    compiled.list_take_id
-                } else {
-                    compiled.list_drop_id
-                };
-                let callee = compiled.module.declare_func_in_func(id, builder.func);
-                let call = builder.ins().call(callee, &[src, count]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::lists::emit_list_take(
+                    &mut builder,
+                    compiled,
+                    &variables,
+                    inst,
+                    dst,
+                    src,
+                    count,
+                )?
             }
             Inst::ListPush {
                 dst,
                 list,
                 value,
                 elem,
-            } => {
-                let list = builder.use_var(variables[list.0 as usize]);
-                let mut value = builder.use_var(variables[value.0 as usize]);
-                if *elem == ElemType::Bool {
-                    value = builder.ins().uextend(cl::I64, value);
-                } else if *elem == ElemType::Float {
-                    value = builder.ins().bitcast(cl::I64, MemFlags::new(), value);
-                }
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.list_push_id, builder.func);
-                let call = builder.ins().call(callee, &[list, value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::lists::emit_list_push(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                list,
+                value,
+                elem,
+            )?,
             Inst::ListRange { dst, start, end } => {
-                let start = builder.use_var(variables[start.0 as usize]);
-                let end = builder.use_var(variables[end.0 as usize]);
-                // Parity with the interpreter: `range(0, i64::MAX)` is an allocation
-                // that either fails or takes the machine down. Checked before the
-                // stub allocates.
-                let (count, overflow) = builder.ins().ssub_overflow(end, start);
-                let limit = builder.ins().iconst(cl::I64, MAX_RANGE_ITEMS);
-                let too_many = builder.ins().icmp(IntCC::SignedGreaterThan, count, limit);
-                let bad = builder.ins().bor(overflow, too_many);
-                emit_guard(&mut builder, compiled, bad, "range limit exceeded")?;
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.list_range_id, builder.func);
-                let call = builder.ins().call(callee, &[start, end]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::lists::emit_list_range(&mut builder, compiled, &variables, dst, start, end)?
             }
             Inst::ListSumInt { dst, src } | Inst::ListSumFloat { dst, src } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let id = if matches!(inst, Inst::ListSumInt { .. }) {
-                    compiled.list_sum_int_id
-                } else {
-                    compiled.list_sum_float_id
-                };
-                let callee = compiled.module.declare_func_in_func(id, builder.func);
-                let call = builder.ins().call(callee, &[src]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::lists::emit_list_sum(&mut builder, compiled, &variables, inst, dst, src)?
             }
             Inst::StrCmp { dst, lhs, rhs } => {
-                let lhs = builder.use_var(variables[lhs.0 as usize]);
-                let rhs = builder.use_var(variables[rhs.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_cmp_id, builder.func);
-                let call = builder.ins().call(callee, &[lhs, rhs]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::strings::emit_str_cmp(&mut builder, compiled, &variables, dst, lhs, rhs)?
             }
             Inst::StrChars { dst, src } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_chars_id, builder.func);
-                let call = builder.ins().call(callee, &[src]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::strings::emit_str_chars(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::IntToFloat { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let value = builder.ins().fcvt_from_sint(cl::F64, value);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::convert::emit_int_to_float(&mut builder, &variables, dst, src)?
             }
             Inst::FloatToInt { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let value = builder.ins().fcvt_to_sint(cl::I64, value);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::convert::emit_float_to_int(&mut builder, &variables, dst, src)?
             }
             Inst::BoolToInt { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let value = builder.ins().uextend(cl::I64, value);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::convert::emit_bool_to_int(&mut builder, &variables, dst, src)?
             }
             Inst::FloatAbs { dst, src } => {
                 let value = builder.use_var(variables[src.0 as usize]);
@@ -1651,17 +1494,15 @@ fn compile_function(
                 src,
                 start,
                 needle,
-            } => {
-                let src = builder.use_var(variables[src.0 as usize]);
-                let start = builder.use_var(variables[start.0 as usize]);
-                let needle = builder.use_var(variables[needle.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_find_id, builder.func);
-                let call = builder.ins().call(callee, &[src, start, needle]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::strings::emit_str_find(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                src,
+                start,
+                needle,
+            )?,
             Inst::TcpListen { dst, addr } => {
                 inst::tcp::emit_tcp_listen(&mut builder, compiled, &variables, dst, addr)?
             }
@@ -1810,100 +1651,80 @@ fn compile_function(
                 dst,
                 list,
                 separator,
-            } => {
-                let list = builder.use_var(variables[list.0 as usize]);
-                let separator = builder.use_var(variables[separator.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_join_id, builder.func);
-                let call = builder.ins().call(callee, &[list, separator]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
-            Inst::StrStartsWith { dst, text, pattern } => {
-                let text = builder.use_var(variables[text.0 as usize]);
-                let pattern = builder.use_var(variables[pattern.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_starts_id, builder.func);
-                let call = builder.ins().call(callee, &[text, pattern]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
-            Inst::StrEndsWith { dst, text, pattern } => {
-                let text = builder.use_var(variables[text.0 as usize]);
-                let pattern = builder.use_var(variables[pattern.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_ends_id, builder.func);
-                let call = builder.ins().call(callee, &[text, pattern]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::strings::emit_str_join(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                list,
+                separator,
+            )?,
+            Inst::StrStartsWith { dst, text, pattern } => inst::strings::emit_str_starts_with(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                text,
+                pattern,
+            )?,
+            Inst::StrEndsWith { dst, text, pattern } => inst::strings::emit_str_ends_with(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                text,
+                pattern,
+            )?,
             Inst::StrTrim { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_trim_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::strings::emit_str_trim(&mut builder, compiled, &variables, dst, src)?
             }
-            Inst::StrSplitWhitespace { dst, text } => {
-                let text = builder.use_var(variables[text.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_split_whitespace_id, builder.func);
-                let call = builder.ins().call(callee, &[text]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            Inst::StrSplitWhitespace { dst, text } => inst::strings::emit_str_split_whitespace(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                text,
+            )?,
             Inst::StrSplit {
                 dst,
                 text,
                 separator,
-            } => {
-                let text = builder.use_var(variables[text.0 as usize]);
-                let separator = builder.use_var(variables[separator.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_split_id, builder.func);
-                let call = builder.ins().call(callee, &[text, separator]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::strings::emit_str_split(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                text,
+                separator,
+            )?,
             Inst::StrReplace {
                 dst,
                 text,
                 from,
                 to,
-            } => {
-                let text = builder.use_var(variables[text.0 as usize]);
-                let from = builder.use_var(variables[from.0 as usize]);
-                let to = builder.use_var(variables[to.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_replace_id, builder.func);
-                let call = builder.ins().call(callee, &[text, from, to]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::strings::emit_str_replace(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                text,
+                from,
+                to,
+            )?,
             Inst::StrSlice {
                 dst,
                 src,
                 start,
                 end,
-            } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let start = builder.use_var(variables[start.0 as usize]);
-                let end = builder.use_var(variables[end.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.str_slice_id, builder.func);
-                let call = builder.ins().call(callee, &[value, start, end]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::strings::emit_str_slice(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                src,
+                start,
+                end,
+            )?,
             Inst::ElfSection {
                 dst,
                 data,
@@ -1975,33 +1796,19 @@ fn compile_function(
                 let value = builder.inst_results(call)[0];
                 builder.def_var(variables[dst.0 as usize], value);
             }
-            Inst::FmtFixed { dst, value, digits } => {
-                let value = builder.use_var(variables[value.0 as usize]);
-                let digits = builder.use_var(variables[digits.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.fmt_fixed_id, builder.func);
-                let call = builder.ins().call(callee, &[value, digits]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            Inst::FmtFixed { dst, value, digits } => inst::convert::emit_fmt_fixed(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                value,
+                digits,
+            )?,
             Inst::ParseFloat { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.parse_float_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::convert::emit_parse_float(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::ParseInt { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.parse_int_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::convert::emit_parse_int(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::Sleep { millis } => {
                 let millis = builder.use_var(variables[millis.0 as usize]);
@@ -2043,138 +1850,68 @@ fn compile_function(
             Inst::FileExists { dst, path } => {
                 inst::fs::emit_file_exists(&mut builder, compiled, &variables, dst, path)?
             }
-            Inst::BytesToDisplayStr { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.bytes_display_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            Inst::BytesToDisplayStr { dst, src } => inst::bytes::emit_bytes_to_display_str(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                src,
+            )?,
             Inst::BoolToStr { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let value = builder.ins().uextend(cl::I64, value);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.bool_to_str_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::convert::emit_bool_to_str(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::CharToStr { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.char_to_str_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::convert::emit_char_to_str(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::FloatToStr { dst, src } => {
-                let value = builder.use_var(variables[src.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.float_to_str_id, builder.func);
-                let call = builder.ins().call(callee, &[value]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::convert::emit_float_to_str(&mut builder, compiled, &variables, dst, src)?
             }
             Inst::ListMake { dst, elem, elems } => {
-                let size = builder.ins().iconst(cl::I64, 8 + (elems.len() as i64) * 8);
-                let alloc = compiled
-                    .module
-                    .declare_func_in_func(compiled.alloc_id, builder.func);
-                let call = builder.ins().call(alloc, &[size]);
-                let ptr = builder.inst_results(call)[0];
-                let len = builder.ins().iconst(cl::I64, elems.len() as i64);
-                builder.ins().store(MemFlags::new(), len, ptr, 0);
-                for (index, reg) in elems.iter().enumerate() {
-                    let mut value = builder.use_var(variables[reg.0 as usize]);
-                    if *elem == ElemType::Bool {
-                        value = builder.ins().uextend(cl::I64, value);
-                    }
-                    builder
-                        .ins()
-                        .store(MemFlags::new(), value, ptr, 8 + (index as i32) * 8);
-                }
-                builder.def_var(variables[dst.0 as usize], ptr);
+                inst::lists::emit_list_make(&mut builder, compiled, &variables, dst, elem, elems)?
             }
             Inst::ListLen { dst, src } => {
-                let ptr = builder.use_var(variables[src.0 as usize]);
-                let value = builder.ins().load(cl::I64, MemFlags::new(), ptr, 0);
-                builder.def_var(variables[dst.0 as usize], value);
+                inst::lists::emit_list_len(&mut builder, &variables, dst, src)?
             }
             Inst::ListIndex {
                 dst,
                 list,
                 index,
                 elem,
-            } => {
-                let list = builder.use_var(variables[list.0 as usize]);
-                let index = builder.use_var(variables[index.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.list_get_id, builder.func);
-                let call = builder.ins().call(callee, &[list, index]);
-                let mut value = builder.inst_results(call)[0];
-                if *elem == ElemType::Bool {
-                    value = builder.ins().ireduce(cl::I8, value);
-                } else if *elem == ElemType::Float {
-                    value = builder.ins().bitcast(cl::F64, MemFlags::new(), value);
-                }
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::lists::emit_list_index(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                list,
+                index,
+                elem,
+            )?,
             Inst::ListIndexSafe {
                 dst,
                 list,
                 index,
                 elem,
-            } => {
-                let list = builder.use_var(variables[list.0 as usize]);
-                let index = builder.use_var(variables[index.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.list_get_safe_id, builder.func);
-                let call = builder.ins().call(callee, &[list, index]);
-                let mut value = builder.inst_results(call)[0];
-                if *elem == ElemType::Bool {
-                    value = builder.ins().ireduce(cl::I8, value);
-                } else if *elem == ElemType::Float {
-                    value = builder.ins().bitcast(cl::F64, MemFlags::new(), value);
-                }
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::lists::emit_list_index_safe(
+                &mut builder,
+                compiled,
+                &variables,
+                dst,
+                list,
+                index,
+                elem,
+            )?,
             Inst::ListConcat {
                 dst,
                 lhs,
                 rhs,
                 elem: _,
-            } => {
-                let lhs = builder.use_var(variables[lhs.0 as usize]);
-                let rhs = builder.use_var(variables[rhs.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.list_concat_id, builder.func);
-                let call = builder.ins().call(callee, &[lhs, rhs]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::lists::emit_list_concat(&mut builder, compiled, &variables, dst, lhs, rhs)?,
             Inst::ListSlice {
                 dst,
                 src,
                 start,
                 elem: _,
-            } => {
-                let list = builder.use_var(variables[src.0 as usize]);
-                let start = builder.use_var(variables[start.0 as usize]);
-                let callee = compiled
-                    .module
-                    .declare_func_in_func(compiled.list_slice_id, builder.func);
-                let call = builder.ins().call(callee, &[list, start]);
-                let value = builder.inst_results(call)[0];
-                builder.def_var(variables[dst.0 as usize], value);
-            }
+            } => inst::lists::emit_list_slice(&mut builder, compiled, &variables, dst, src, start)?,
             Inst::RecordMake {
                 dst,
                 record,
