@@ -280,14 +280,14 @@ dependencies = [
 
 [[package]]
 name = "pl-ast"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pl-lexer",
 ]
 
 [[package]]
 name = "pl-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pl-ast",
  "pl-codegen",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "pl-codegen"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-entity",
@@ -317,11 +317,11 @@ dependencies = [
 
 [[package]]
 name = "pl-diagnostics"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "pl-interp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "libc",
  "pl-ast",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "pl-ir"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pl-ast",
  "pl-lexer",
@@ -343,14 +343,14 @@ dependencies = [
 
 [[package]]
 name = "pl-lexer"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pl-diagnostics",
 ]
 
 [[package]]
 name = "pl-logic"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pl-ast",
  "pl-lexer",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "pl-parser"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pl-ast",
  "pl-diagnostics",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "pl-project"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pl-ast",
  "pl-diagnostics",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "pl-types"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "pl-ast",
  "pl-diagnostics",

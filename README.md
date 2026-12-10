@@ -9,7 +9,7 @@ Rust-style borrowing, and an integrated logic-programming subsystem.
 - **Language:** Skein
 - **CLI:** `skn` (aliases: `skein`, `pl`)
 - **Source files:** `*.kn`; configuration and manifests: `*.skn`
-- **Release:** 0.2.1
+- **Release:** 0.3.0
 
 A small taste:
 
@@ -244,7 +244,7 @@ skn run examples/elf_patch.kn
 # patched .comment at 0x... -> $TMPDIR/skein_elf_patch_demo.elf
 
 skn --version
-# skn 0.2.1
+# skn 0.3.0
 
 skn build examples/native_hello.kn -o "${TMPDIR:-/tmp}/skein-native-hello"
 # build ok: ${TMPDIR:-/tmp}/skein-native-hello

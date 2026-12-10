@@ -3,6 +3,60 @@
 Times are local (UTC+05). Entries are added as work proceeds; each records
 what changed and why.
 
+## 2026-12-10 — Skein 0.3.0 hardening release
+
+A minor release on top of 0.2.1: no language or standard-library surface was
+removed, but the runtime and the diagnostics stopped hiding failures.
+
+- **Runtime (10 fixes, item 3 of the audit):** `recv`/`await` wait in 50 ms slices
+  with `check_cancelled` instead of blocking under a channel mutex or on a join;
+  `cancel` is bounded (500 ms), detaches an unresponsive target and does not join
+  the caller's own handle; the blocking pool contains job panics; pools and user
+  mutexes are poison tolerant; lock acquisition is cancellable and `RwLock` is
+  poison tolerant; `mutex_update` reports reentry instead of deadlocking;
+  `tcp_read`/`tcp_read_line`/`tcp_write`/`tcp_accept` wait outside the lock and use
+  `MSG_DONTWAIT`/`accept4`; the epoll reactor is thread-local, tolerates `EEXIST`
+  and reads every ready event; ceilings for `range` (1M), `read_file*` (512 MiB),
+  `tcp_read_line` (1 MiB) and the task queue (16384); `elf_section_info` is
+  `checked_*`; `os_raise` refuses `SIGKILL`/`SIGSTOP`.
+- **Native parity:** the same guards exist in `pl-codegen` (`os_raise`, `range`
+  before the stub allocates, read ceilings), and an exhausted runtime heap prints
+  `out of memory: the runtime heap is exhausted` instead of exiting silently.
+- **Diagnostics:** new `pl-diagnostics` crate with `Span`, a typed `ErrorCode` and
+  one `Diagnostic`; `LexError`/`ParseError`/`TypeError`/`ManifestError` are
+  aliases for it and `RuntimeError` stores a code. Every type-checker site now
+  carries a category (`SKN0101`–`SKN0114`: unknown name, mismatch, arity,
+  linearity, attributes, effect, pattern, duplicate, visibility, declaration,
+  logic clause, trait bound, inference); `SKN0100` is a reserved fallback that
+  nothing emits. Unification failures are typed (`UnifyError`), not matched by
+  message text. `CheckOutput` lost its parallel `functions`/`effects` vectors.
+- **Testing:** `differential.rs`, `native_build.rs` and the codegen tests build for
+  `Target::host()`, so native tests and the 47-case differential comparison run on
+  ARM64 (the previous gate counted them as passing while running nothing). The
+  lexer and parser gained property tests with a deterministic xorshift (arbitrary
+  input, truncated prefixes, determinism, stage codes). Fixes for two flaky tests
+  (`runs_nonblocking_tcp` marker file, `pl-project` canonicalised root) and for
+  hard-coded `/tmp` paths in the `pl-types` tests.
+- **Unicode identifiers:** the lexer accepts Unicode letters and digits (it was
+  ASCII-only) and `pl-types` uses the same rule in interpolation, so
+  `docs/grammar.md`, the lexer and the type checker agree.
+- **Structure:** ~7900 lines moved out of four god files into focused modules:
+  `pl-codegen` (`linker.rs` 955, `inst/` 18 files from a 1690-line instruction
+  match), `pl-ir` (`builtins/` 6 files), `pl-types` (`borrow.rs`, `stdlib.rs`,
+  `logic.rs`, `impls.rs`, `infer/` 4 files) and `pl-cli` (`project.rs`, `build.rs`,
+  `diagnostics.rs`; `main.rs` is 149 lines). No behaviour change; the full gate ran
+  after every step.
+- **Tooling:** `runtime/gen_offsets.py` is host independent (assembles both targets
+  with `clang -target` and reads the objects with a small Python ELF reader, since
+  the host binutils only understands its own architecture); the regenerated aarch64
+  stubs and `offsets.rs` reproduce the committed bytes exactly.
+- **Docs:** README's eight per-milestone limitation sections became one current
+  list; `docs/design.md` stopped calling existing crates "planned" and scopes its
+  "no libc" claim to generated binaries; `docs/handoff.md` is removed and its
+  backlog lives in `docs/limitations-audit.md`.
+- **Result:** 363 tests, clean clippy and fmt, `./scripts/verify.sh` green (run
+  stage by stage in this environment), MSRV 1.85 re-verified on ARM64/musl.
+
 ## 2026-12-09 01:20–02:10 — Native out-of-memory errors are no longer silent
 
 The runtime stubs never allocated without bound — every allocation checks

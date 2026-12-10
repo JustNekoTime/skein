@@ -56,8 +56,15 @@ fi
 )
 
 TARBALL="$DIST/$NAME.tar.gz"
-tar --sort=name --owner=0 --group=0 --numeric-owner \
-    --mtime="@$MTIME" -C "$DIST" -czf "$TARBALL" "$NAME"
+# Reproducible metadata needs GNU tar; BusyBox tar has no --sort/--mtime/--owner,
+# so the archive is still correct there, just not byte-reproducible.
+if tar --version 2>/dev/null | grep -q "GNU tar"; then
+    tar --sort=name --owner=0 --group=0 --numeric-owner \
+        --mtime="@$MTIME" -C "$DIST" -czf "$TARBALL" "$NAME"
+else
+    echo "note: $(tar --version 2>/dev/null | head -n1); archive is not reproducible" >&2
+    tar -C "$DIST" -czf "$TARBALL" "$NAME"
+fi
 (
     cd "$DIST"
     sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"

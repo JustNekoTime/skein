@@ -1,8 +1,9 @@
 # Skein - release, packaging, and installation
 
-Current version: **0.2.1**. This is a patch release on top of 0.2.0: a
+Current version: **0.3.0**. This is a minor release on top of 0.2.1: a
 statically typed language with an interpreter, a native x86-64/ARM64 backend,
-and a project system. It is still pre-1.0 and not a production runtime.
+and a project system. It hardens the runtime and the diagnostics, and it is
+still pre-1.0 and not a production runtime.
 
 ## Versioning
 
@@ -12,13 +13,13 @@ and a project system. It is still pre-1.0 and not a production runtime.
 - Patch versions contain fixes without intentional breaking changes.
 - The version is set in `Cargo.toml` (`[workspace.package] version`) and
   printed by `skn --version` together with the short git commit and profile:
-  `skn 0.2.1 (38f0d1a, release)`. This makes stale binaries easy to spot.
+  `skn 0.3.0 (38f0d1a, release)`. This makes stale binaries easy to spot.
 - Release tag: `vX.Y.Z`.
 
 ## Artifacts
 
 `scripts/package.sh` builds a host release and names it by the host target
-(for example `skein-0.2.1-aarch64-linux-android` on Termux):
+(for example `skein-0.3.0-aarch64-linux-android` on Termux):
 
 ```text
 dist/
@@ -37,7 +38,7 @@ dist/
   skein-<version>-<host-target>.tar.gz.sha256
 ```
 
-The 0.2.1 GitHub release ships `aarch64-linux-android` (Termux) and
+The 0.3.0 GitHub release ships `aarch64-linux-android` (Termux) and
 `x86_64-unknown-linux-musl` (static Linux, built by cross-compiling the
 compiler itself with the matching prebuilt musl standard library) tarballs.
 
@@ -103,15 +104,15 @@ From a tarball:
 
 ```sh
 TARGET=aarch64-linux-android  # or x86_64-unknown-linux-musl
-tar -xzf "skein-0.2.1-$TARGET.tar.gz"
-sudo install -m755 "skein-0.2.1-$TARGET/bin/skn" /usr/local/bin/skn
-sudo cp -R "skein-0.2.1-$TARGET/share/doc/skein" /usr/local/share/doc/
+tar -xzf "skein-0.3.0-$TARGET.tar.gz"
+sudo install -m755 "skein-0.3.0-$TARGET/bin/skn" /usr/local/bin/skn
+sudo cp -R "skein-0.3.0-$TARGET/share/doc/skein" /usr/local/share/doc/
 ```
 
 Checksum verification:
 
 ```sh
-sha256sum -c "skein-0.2.1-$TARGET.tar.gz.sha256"
+sha256sum -c "skein-0.3.0-$TARGET.tar.gz.sha256"
 ```
 
 ## Packaging
@@ -144,10 +145,52 @@ make verify
   tests for `target/release/skn run`/`build` on `base64.kn` (x86-64 and
   ARM64).
 
-Current development gate: **331 tests**, clean clippy, and every example
-passes natively on x86-64 and ARM64, including Termux. The 0.1.0 release
-shipped with 313 tests; 0.2.0 added 17 project-system tests; 0.2.1 adds one
-cross-target build test.
+Current development gate: **363 tests**, clean clippy, and every example
+passes natively on the host architecture. The 0.1.0 release shipped with 313
+tests; 0.2.0 added 17 project-system tests; 0.2.1 added one cross-target build
+test; 0.3.0 adds 31 (runtime hardening, diagnostics, host-architecture native
+tests, fuzz and code-category tests).
+
+## What is in 0.3.0
+
+A hardening release: the language surface is unchanged, the runtime, the
+diagnostics and the backend stopped lying.
+
+- **Runtime:** ten interpreter defects that turned a recoverable error into a
+  hang, a killed process or an out-of-memory abort. `recv`/`await`/`cancel` wait
+  in slices with cancellation checks (`cancel` is bounded and detaches an
+  unresponsive task), the blocking pool contains panics, locks are poison
+  tolerant and acquisition is cancellable, `mutex_update` reports reentry instead
+  of deadlocking, TCP reads wait outside the stream lock (`MSG_DONTWAIT`,
+  `accept4`), the epoll reactor is thread-local and tolerates `EEXIST`, and there
+  are ceilings for `range`, file reads, TCP lines and the task queue.
+- **Diagnostics:** new `pl-diagnostics` crate owning `Span`, a typed `ErrorCode`
+  and one `Diagnostic`; the lexer, parser, type checker, project loader and
+  interpreter no longer keep private copies. Codes `SKN0100`–`SKN0114` cover
+  unknown names, type mismatch, arity, linearity, attributes, effects, patterns,
+  duplicates, visibility, malformed declarations, logic clauses, trait bounds and
+  inference. Unification failures are typed, not classified by message text.
+- **Native backend:** `os_raise` refuses `SIGKILL`/`SIGSTOP`, `range` is checked
+  before the stub allocates, reads report the interpreter's ceilings, an exhausted
+  runtime heap prints `out of memory: the runtime heap is exhausted` instead of
+  exiting silently, and `elf_section_info` uses checked arithmetic.
+- **Testing:** `differential.rs`, `native_build.rs` and the codegen tests are no
+  longer gated to x86-64 — they build for `Target::host()`, so the 47-case
+  differential comparison runs on ARM64 too (363 tests versus 331). The lexer and
+  parser gained property tests (deterministic xorshift, arbitrary input, truncated
+  prefixes).
+- **Unicode identifiers** work as `docs/grammar.md` always claimed: the lexer
+  accepts Unicode letters/digits and the type checker uses the same rule for
+  interpolation.
+- **Structure:** ~7900 lines moved out of the four god files into focused modules —
+  `pl-codegen` (`linker.rs`, `inst/` with 18 files), `pl-ir` (`builtins/` with 6),
+  `pl-types` (`borrow.rs`, `stdlib.rs`, `logic.rs`, `impls.rs`, `infer/`) and
+  `pl-cli` (`project.rs`, `build.rs`, `diagnostics.rs`, leaving a 149-line `main.rs`).
+  Behaviour is unchanged; every step passed the full gate.
+- Docs: README's eight per-milestone "Known limitations" sections collapsed into
+  one current list, `docs/design.md` no longer calls existing crates "planned" and
+  scopes its "no libc" claim to generated binaries, and `docs/handoff.md` is gone
+  (its backlog lives in `docs/limitations-audit.md`).
 
 ## What is in 0.2.1
 
@@ -184,7 +227,7 @@ cross-target build test.
   `out/bin/<name>` output layout; `skn clean`.
 - `docs/projects.md` with the manifest schema and Zig-inspired design notes.
 
-## Known limitations in 0.2.1
+## Known limitations in 0.3.0
 
 - The native backend does not cover the whole language; logic is evaluated
   statically, and ELF patching goes through a standard-library copy.
