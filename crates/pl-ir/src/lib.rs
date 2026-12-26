@@ -2510,9 +2510,12 @@ impl<'a> FunctionLowerer<'a> {
                     // In non-boxed functions, copyable scalar locals must own a
                     // fresh SSA register: binding `let mut y = x` and later
                     // assigning to `y` must not clobber `x`.
+                    let special_handle =
+                        self.task_types.contains_key(&reg) || self.pending_chans.contains_key(&reg);
                     if !self.box_locals
                         && !Self::owns_memory(value.ty)
                         && !matches!(value.ty, Type::Ref(_))
+                        && !special_handle
                     {
                         let dst = self.alloc_reg(value.ty);
                         self.emit(Inst::Copy { dst, src: reg });
@@ -3000,6 +3003,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let left = self.lower_expr(lhs)?;
                 let right = self.lower_expr(rhs)?;
+                let (left, right) = self.normalize_comparison_refs(*op, left, right, *span)?;
                 if left.ty == Type::Bytes || right.ty == Type::Bytes {
                     self.restore_expr_ident(lhs);
                     self.restore_expr_ident(rhs);
@@ -3113,6 +3117,8 @@ impl<'a> FunctionLowerer<'a> {
                 if name == "eq" && args.len() == 2 {
                     let left = self.lower_expr(&args[0])?;
                     let right = self.lower_expr(&args[1])?;
+                    let (left, right) =
+                        self.normalize_comparison_refs(AstBinOp::Eq, left, right, *span)?;
                     self.restore_direct_args(args);
                     if left.ty == Type::Bytes || right.ty == Type::Bytes {
                         return self.lower_bytes_binary(AstBinOp::Eq, left, right, *span);
@@ -3257,13 +3263,45 @@ impl<'a> FunctionLowerer<'a> {
                     let (Some(text), Some(from), Some(to)) = (text.reg, from.reg, to.reg) else {
                         return Err(LowerError::new("replace has no register", *span));
                     };
-                    let dst = self.alloc_reg(Type::Str);
+                    let replaced = self.alloc_reg(Type::Str);
                     self.emit(Inst::StrReplace {
-                        dst,
+                        dst: replaced,
                         text,
                         from,
                         to,
                     });
+                    // Some backends return the input string unchanged when the
+                    // needle is longer than the source. That would alias a
+                    // borrowed input while the result is treated as owned, so
+                    // clone the result only in that aliasing case.
+                    let dst = self.alloc_reg(Type::Str);
+                    let aliases = self.alloc_reg(Type::Bool);
+                    self.emit(Inst::Binary {
+                        dst: aliases,
+                        op: BinaryOp::Eq,
+                        lhs: replaced,
+                        rhs: text,
+                    });
+                    let alias_label = self.fresh_label();
+                    let copy_label = self.fresh_label();
+                    let done_label = self.fresh_label();
+                    self.emit(Inst::BrIf {
+                        cond: aliases,
+                        then_label: alias_label,
+                        else_label: copy_label,
+                    });
+                    self.emit(Inst::Label(alias_label));
+                    let copied = self.alloc_reg(Type::Str);
+                    self.emit(Inst::HeapStrClone {
+                        dst: copied,
+                        src: replaced,
+                    });
+                    self.emit(Inst::Copy { dst, src: copied });
+                    self.emit(Inst::Jump(done_label));
+                    self.emit(Inst::Label(copy_label));
+                    self.emit(Inst::Copy { dst, src: replaced });
+                    self.emit(Inst::Jump(done_label));
+                    self.emit(Inst::Label(done_label));
                     return Ok(Value::scalar(Type::Str, dst));
                 }
                 if name == "slice" {
@@ -7414,6 +7452,64 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    fn conditional_boxed_drops(
+        &self,
+        base: &HashSet<Reg>,
+        then_moved: &HashSet<Reg>,
+        else_moved: &HashSet<Reg>,
+    ) -> (Vec<(Reg, Type)>, Vec<(Reg, Type)>) {
+        let mut free_on_then = Vec::new();
+        let mut free_on_else = Vec::new();
+        for &box_reg in else_moved {
+            if base.contains(&box_reg) || then_moved.contains(&box_reg) {
+                continue;
+            }
+            if let Some(ty) = self.boxed_regs.get(&box_reg).copied() {
+                if Self::owns_memory(ty) && !matches!(ty, Type::Ref(_)) {
+                    free_on_then.push((box_reg, ty));
+                }
+            }
+        }
+        for &box_reg in then_moved {
+            if base.contains(&box_reg) || else_moved.contains(&box_reg) {
+                continue;
+            }
+            if let Some(ty) = self.boxed_regs.get(&box_reg).copied() {
+                if Self::owns_memory(ty) && !matches!(ty, Type::Ref(_)) {
+                    free_on_else.push((box_reg, ty));
+                }
+            }
+        }
+        (free_on_then, free_on_else)
+    }
+
+    fn generate_boxed_drops(&mut self, boxes: &[(Reg, Type)]) -> Result<Vec<Inst>, LowerError> {
+        let start = self.function.body.len();
+        for &(box_reg, ty) in boxes {
+            let loaded = self.alloc_reg(ty);
+            self.emit(Inst::LoadRef {
+                dst: loaded,
+                ptr: box_reg,
+                ty,
+            });
+            self.deep_free(Value::scalar(ty, loaded), 0, false)?;
+        }
+        Ok(self.function.body.drain(start..).collect())
+    }
+
+    fn emit_boxed_drops(&mut self, boxes: &[(Reg, Type)]) -> Result<(), LowerError> {
+        for &(box_reg, ty) in boxes {
+            let loaded = self.alloc_reg(ty);
+            self.emit(Inst::LoadRef {
+                dst: loaded,
+                ptr: box_reg,
+                ty,
+            });
+            self.deep_free(Value::scalar(ty, loaded), 0, false)?;
+        }
+        Ok(())
+    }
+
     fn lower_if_expected(
         &mut self,
         cond: &Expr,
@@ -7452,6 +7548,7 @@ impl<'a> FunctionLowerer<'a> {
             return Err(LowerError::new("if branch has no value", span));
         }
         let then_boxed = self.moved_boxed.clone();
+        let then_cleanup_pos = self.function.body.len();
         self.emit(Inst::Jump(end_label));
         self.emit(Inst::Label(else_label));
         self.moved_boxed = base_boxed.clone();
@@ -7473,6 +7570,13 @@ impl<'a> FunctionLowerer<'a> {
             return Err(LowerError::new("if branch has no value", branch.span()));
         }
         let else_boxed = self.moved_boxed.clone();
+        let (free_on_then, free_on_else) =
+            self.conditional_boxed_drops(&base_boxed, &then_boxed, &else_boxed);
+        let then_drops = self.generate_boxed_drops(&free_on_then)?;
+        self.function
+            .body
+            .splice(then_cleanup_pos..then_cleanup_pos, then_drops);
+        self.emit_boxed_drops(&free_on_else)?;
         self.moved_boxed.extend(then_boxed);
         self.moved_boxed.extend(else_boxed);
         self.moved_loaded_regs = base_loaded;
@@ -7520,6 +7624,7 @@ impl<'a> FunctionLowerer<'a> {
             self.emit(Inst::Copy { dst, src });
             self.transfer_if_owned(then_value, dst, then_value.ty);
         }
+        let then_cleanup_pos = self.function.body.len();
         self.emit(Inst::Jump(end_label));
 
         self.emit(Inst::Label(else_label));
@@ -7564,6 +7669,13 @@ impl<'a> FunctionLowerer<'a> {
             }
         };
         let else_boxed = self.moved_boxed.clone();
+        let (free_on_then, free_on_else) =
+            self.conditional_boxed_drops(&base_boxed, &then_boxed, &else_boxed);
+        let then_drops = self.generate_boxed_drops(&free_on_then)?;
+        self.function
+            .body
+            .splice(then_cleanup_pos..then_cleanup_pos, then_drops);
+        self.emit_boxed_drops(&free_on_else)?;
         self.moved_boxed.extend(then_boxed);
         self.moved_boxed.extend(else_boxed);
         self.moved_loaded_regs = base_loaded;
@@ -8725,6 +8837,49 @@ impl<'a> FunctionLowerer<'a> {
             ty: info.inner,
         });
         Ok(Value::scalar(info.inner, dst))
+    }
+
+    fn comparable_ref_leaf(&self, ty: Type) -> Option<Type> {
+        match ty {
+            Type::Str | Type::Bytes => Some(ty),
+            Type::Ref(id) => {
+                let inner = self.layouts.refs[id.0 as usize].inner;
+                if inner == Type::Str || inner == Type::Bytes {
+                    Some(inner)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn normalize_comparison_refs(
+        &mut self,
+        op: AstBinOp,
+        mut left: Value,
+        mut right: Value,
+        span: Span,
+    ) -> Result<(Value, Value), LowerError> {
+        if !matches!(op, AstBinOp::Eq | AstBinOp::NotEq) {
+            return Ok((left, right));
+        }
+        let (Some(left_leaf), Some(right_leaf)) = (
+            self.comparable_ref_leaf(left.ty),
+            self.comparable_ref_leaf(right.ty),
+        ) else {
+            return Ok((left, right));
+        };
+        if left_leaf != right_leaf {
+            return Ok((left, right));
+        }
+        if matches!(left.ty, Type::Ref(_)) {
+            left = self.deref_value(left, span)?;
+        }
+        if matches!(right.ty, Type::Ref(_)) {
+            right = self.deref_value(right, span)?;
+        }
+        Ok((left, right))
     }
 
     fn lower_ref_arg(&mut self, expr: &Expr) -> Result<Value, LowerError> {

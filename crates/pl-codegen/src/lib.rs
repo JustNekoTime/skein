@@ -3190,6 +3190,91 @@ mod tests {
     }
 
     #[test]
+    fn boxed_branch_moves_preserve_ownership() {
+        let source = "fn pick(c: Bool) -> Str {\n\
+             \x20 let s = slice(&\"abcdef\", 0, 3)\n\
+             \x20 let mut out = \"\"\n\
+             \x20 if c {\n\
+             \x20   let t = s\n\
+             \x20   out := t\n\
+             \x20 } else {\n\
+             \x20   out := \"X\" + s\n\
+             \x20 }\n\
+             \x20 out\n\
+             }\n\
+             fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 20 {\n\
+             \x20   println(pick(true))\n\
+             \x20   println(pick(false))\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             }";
+        let expected = "abc\nXabc\n".repeat(20);
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn compares_reference_strings_and_bytes_by_content() {
+        let source = "fn is_abc(s: &Str) -> Bool { s == &\"abc\" }\n\
+             fn is_not_abc(s: &Str) -> Bool { s != &\"abc\" }\n\
+             fn same_bytes(a: &Bytes, b: &Bytes) -> Bool { a == b }\n\
+             fn main() {\n\
+             \x20 let a = \"abc\"\n\
+             \x20 let b = \"abd\"\n\
+             \x20 let x = b\"abc\"\n\
+             \x20 let y = b\"abd\"\n\
+             \x20 println(is_abc(&a))\n\
+             \x20 println(is_abc(&b))\n\
+             \x20 println(is_not_abc(&b))\n\
+             \x20 println(same_bytes(&x, &x))\n\
+             \x20 println(same_bytes(&x, &y))\n\
+             }";
+        let expected = "true\nfalse\ntrue\ntrue\nfalse\n";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn str_bytes_and_replace_keep_independent_ownership() {
+        let source = "type Holder = %{s: Str}\n\
+             fn consume(s: Str) -> Str {\n\
+             \x20 let b = str_bytes(s)\n\
+             \x20 bytes_to_str(&b)\n\
+             }\n\
+             fn from_field(h: Holder) -> Str {\n\
+             \x20 let b = str_bytes(h.s)\n\
+             \x20 bytes_to_str(&b)\n\
+             }\n\
+             fn main() {\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 50 {\n\
+             \x20   let a = slice(&\"abcdef\", 0, 3)\n\
+             \x20   if consume(a) != \"abc\" { println(\"bad1\") }\n\
+             \x20   let h = %{s: slice(&\"abcdef\", 0, 3)}\n\
+             \x20   if from_field(h) != \"abc\" { println(\"bad2\") }\n\
+             \x20   let s = slice(&\"abcdef\", 0, 3)\n\
+             \x20   let r = replace(&s, \"longer\", \"X\")\n\
+             \x20   if r != \"abc\" { println(\"bad3\") }\n\
+             \x20   if s != \"abc\" { println(\"bad4\") }\n\
+             \x20   let u = replace(&s, \"\", \"-\")\n\
+             \x20   if u != \"-a-b-c-\" { println(\"bad5\") }\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 println(\"done\")\n\
+             }";
+        let elf = compile_src(source);
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
     fn runs_native_logic_solve() {
         let source = "rel parent(Str, Str)\n\
              fact parent(\"Alice\", \"Bob\")\n\

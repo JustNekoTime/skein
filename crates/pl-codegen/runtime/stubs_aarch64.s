@@ -2942,7 +2942,26 @@ pl_str_replace:
     mov x0, x27
     b .str_replace_done_a
 .str_replace_return_a:
-    ldr x0, [sp]
+    mov x0, x20
+    add x0, x0, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    str x30, [sp, #16]
+    bl .Lnew_alloc_a
+    ldr x30, [sp, #16]
+    mov x27, x0
+    str x20, [x27]
+    add x10, x27, #8
+    mov x11, x19
+    mov x9, x20
+.str_replace_return_copy_a:
+    cbz x9, .str_replace_return_done_a
+    ldrb w12, [x11], #1
+    strb w12, [x10], #1
+    sub x9, x9, #1
+    b .str_replace_return_copy_a
+.str_replace_return_done_a:
+    mov x0, x27
 .str_replace_done_a:
     add sp, sp, #32
     ldp x27, x28, [sp], #16

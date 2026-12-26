@@ -235,16 +235,33 @@ impl<'a> FunctionLowerer<'a> {
             "str_bytes" => {
                 expect(args, 1)?;
                 let mut value = self.lower_expr(&args[0])?;
-                self.restore_direct_args(args);
-                if matches!(value.ty, Type::Ref { .. }) {
+                let was_ref = matches!(value.ty, Type::Ref { .. });
+                if was_ref {
                     value = self.deref_value(value, args[0].span())?;
                 }
                 if value.ty != Type::Str {
                     return Err(LowerError::new("str_bytes expects Str", args[0].span()));
                 }
-                let Some(src) = value.reg else {
+                let Some(mut src) = value.reg else {
                     return Err(LowerError::new("Str has no register", args[0].span()));
                 };
+                // `str_bytes` consumes an owned Str and reuses its allocation as
+                // Bytes. If the argument is borrowed (for example `*r` or a
+                // field/index load), clone it so the result has independent
+                // ownership instead of aliasing the original.
+                let borrowed_input = was_ref
+                    || (self.borrowed_regs.contains(&src)
+                        && !self.moved_loaded_regs.contains_key(&src));
+                if borrowed_input {
+                    let copied = self.deep_copy_to_heap(value, 0, args[0].span())?;
+                    let Some(copied_reg) = copied.reg else {
+                        return Err(LowerError::new("Str has no register", args[0].span()));
+                    };
+                    src = copied_reg;
+                } else {
+                    // Transfer ownership from a moved boxed/local value.
+                    self.moved_loaded_regs.remove(&src);
+                }
                 let dst = self.alloc_reg(Type::Bytes);
                 self.emit(Inst::StrBytes { dst, src });
                 Ok(Some(Value::scalar(Type::Bytes, dst)))
