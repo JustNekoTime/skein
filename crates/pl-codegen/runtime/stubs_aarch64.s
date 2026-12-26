@@ -5535,6 +5535,12 @@ pl_list_push:
     sub x11, x11, #17
     cmp x11, #16
     b.hs .nalloc_oom
+    # Callers keep values in x13-x17 across .Lnew_alloc_a; preserve them on
+    # the large-allocation path too.
+    sub sp, sp, #48
+    stp x13, x14, [sp]
+    stp x15, x16, [sp, #16]
+    str x17, [sp, #32]
     movz x12, #0x0101, lsl #16
     movk x12, #0x6198
     add x12, x12, x11, lsl #3
@@ -5542,8 +5548,7 @@ pl_list_push:
     cbz x13, .nalloc_large_scan_init
     ldr x14, [x13]
     str x14, [x12]
-    mov x0, x13
-    ret
+    b .nalloc_large_done
 .nalloc_large_scan_init:
     mov x14, x11
     mov x15, x12
@@ -5574,6 +5579,10 @@ pl_list_push:
     b .nalloc_large_split
 .nalloc_large_done:
     mov x0, x13
+    ldr x17, [sp, #32]
+    ldp x15, x16, [sp, #16]
+    ldp x13, x14, [sp]
+    add sp, sp, #48
     ret
 .nalloc_large_bump:
     mov x14, #1
@@ -5586,8 +5595,8 @@ pl_list_push:
     cmp x11, x12
     b.hi .nalloc_oom
     str x11, [x9]
-    mov x0, x10
-    ret
+    mov x13, x10
+    b .nalloc_large_done
 .nalloc_bump:
     movz x9, #0x0100, lsl #16
     ldr x10, [x9]
