@@ -2749,6 +2749,33 @@ mod tests {
     }
 
     #[test]
+    fn runs_native_large_buffer_operations() {
+        let elf = compile_src(
+            "fn main() {\n\
+             \x20 let mut s = \"0123456789abcdef\"\n\
+             \x20 let mut i = 0\n\
+             \x20 while i < 14 {\n\
+             \x20   s := clone(s) + clone(s)\n\
+             \x20   i := i + 1\n\
+             \x20 }\n\
+             \x20 let data = str_bytes(s)\n\
+             \x20 let middle = bytes_slice(&data, 100000, 200000)\n\
+             \x20 println(bytes_len(&middle))\n\
+             \x20 let patched = bytes_patch(&data, 200000, b\"ZZ\")\n\
+             \x20 println(bytes_len(&patched))\n\
+             \x20 let head = bytes_slice(&data, 0, 16)\n\
+             \x20 println(bytes_to_str(&head))\n\
+             \x20 }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "100000\n262144\n0123456789abcdef\n"
+        );
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
     fn runs_native_bytes_aarch64_when_qemu_is_available() {
         if Command::new("qemu-aarch64-static")
             .arg("--version")
@@ -5415,6 +5442,24 @@ mod tests {
              \x20 let b = true || side()\n\
              \x20 println(\"done\")\n\
              \x20 0\n\
+             \x20 }",
+        );
+        let output = run_elf(&elf);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
+    #[test]
+    fn runs_native_short_circuit_skips_temporary_arguments() {
+        let elf = compile_src(
+            "fn side(data: &Bytes) -> Bool {\n\
+             \x20 println(\"side\")\n\
+             \x20 bytes_len(data) > 0\n\
+             \x20 }\n\
+             \x20 fn main() {\n\
+             \x20 let a = false && side(&b\"payload\")\n\
+             \x20 let b = true || side(&b\"payload\")\n\
+             \x20 println(\"done\")\n\
              \x20 }",
         );
         let output = run_elf(&elf);

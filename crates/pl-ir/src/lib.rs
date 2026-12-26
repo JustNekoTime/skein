@@ -10044,14 +10044,38 @@ impl<'a> FunctionLowerer<'a> {
         self.emit(Inst::Jump(end_label));
 
         self.emit(Inst::Label(rhs_label));
-        let right = self.lower_expr(rhs)?;
+        // Temporaries created while lowering the RHS only exist on this
+        // branch. Keep the LHS temporaries aside and release the RHS ones
+        // before jumping to the merge point.
+        let saved_frees = std::mem::take(&mut self.pending_temp_frees);
+        let saved_regs = std::mem::take(&mut self.pending_temp_regs);
+        let saved_refs = std::mem::take(&mut self.pending_owned_refs);
+        let right = match self.lower_expr(rhs) {
+            Ok(value) => value,
+            Err(error) => {
+                self.pending_temp_frees = saved_frees;
+                self.pending_temp_regs = saved_regs;
+                self.pending_owned_refs = saved_refs;
+                return Err(error);
+            }
+        };
         if right.ty != Type::Bool {
+            self.pending_temp_frees = saved_frees;
+            self.pending_temp_regs = saved_regs;
+            self.pending_owned_refs = saved_refs;
             return Err(LowerError::new("logical operator expects Bool", rhs.span()));
         }
         let Some(right) = right.reg else {
+            self.pending_temp_frees = saved_frees;
+            self.pending_temp_regs = saved_regs;
+            self.pending_owned_refs = saved_refs;
             return Err(LowerError::new("Bool has no register", rhs.span()));
         };
         self.emit(Inst::Copy { dst, src: right });
+        self.flush_pending_temps()?;
+        self.pending_temp_frees = saved_frees;
+        self.pending_temp_regs = saved_regs;
+        self.pending_owned_refs = saved_refs;
         self.emit(Inst::Jump(end_label));
 
         self.emit(Inst::Label(end_label));
