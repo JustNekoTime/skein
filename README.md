@@ -81,7 +81,10 @@ and stdin bytes. M2e, M3, M4, M5, M6, M7, M8, and M9 are closed.
 cargo build --release --locked -p pl-cli
 ./target/release/skn --version
 
-# or install into ~/.local
+# or install into ~/.local (CLI + aliases only)
+./install.sh
+
+# or install the CLI, docs, and man page
 ./scripts/install.sh
 
 # build a release tarball and checksum
