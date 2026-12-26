@@ -301,7 +301,8 @@ executable.
   TCP API (`tcp_listen`/`tcp_accept`/`tcp_read`/`tcp_read_line`/`tcp_write`/
   `tcp_close`) followed.
 - **M7** added the interpreter standard library: `read_file`/`write_file`/
-  `read_file_bytes`/`write_file_bytes`/`read_stdin_bytes`, `Bytes` with
+  `read_file_bytes`/`write_file_bytes`/`append_file_bytes`/
+  `read_stdin_bytes`, `Bytes` with
   `bytes_len`/`bytes_get`/`bytes_slice`/`bytes_concat`/`bytes_patch`,
   `read_u32_le`/`write_u32_le`/`read_u64_le`/`write_u64_le`,
   `elf_is_valid`/`elf_section_exists`/`elf_section_offset`/
@@ -441,8 +442,9 @@ design notes are in `docs/design.md`.
   program headers, relocations and in-place writes are not implemented.
   `elf_patch.kn` writes a copy into `TMPDIR` (or `/tmp`) and does not run it.
 - `read_file`/`write_file` are UTF-8; arbitrary bytes go through
-  `read_file_bytes`/`write_file_bytes`. The interpreter caps a read at 512 MiB,
-  a TCP line at 1 MiB and `range` at 1M items. Native code is bounded by the
+  `read_file_bytes`/`write_file_bytes`/`append_file_bytes`. The interpreter
+  caps a read at 512 MiB, a TCP line at 1 MiB and `range` at 1M items. Native
+  code is bounded by the
   256 MiB runtime heap instead and reports `out of memory: the runtime heap is
   exhausted` — different memory models, not a divergence.
 - Diagnostics carry stable codes owned by `pl-diagnostics`

@@ -356,6 +356,11 @@ impl Checker {
             ("read_file_bytes", vec![Type::Str], Type::Bytes),
             ("read_stdin_bytes", vec![], Type::Bytes),
             ("write_file_bytes", vec![Type::Str, Type::Bytes], Type::Unit),
+            (
+                "append_file_bytes",
+                vec![Type::Str, Type::Bytes],
+                Type::Unit,
+            ),
             ("read_file", vec![Type::Str], Type::Str),
             ("write_file", vec![Type::Str, Type::Str], Type::Unit),
             ("file_exists", vec![Type::Str], Type::Bool),

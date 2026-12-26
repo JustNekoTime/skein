@@ -163,6 +163,28 @@ impl<'a> FunctionLowerer<'a> {
                 self.emit(Inst::ReadFile { dst, path });
                 Ok(Some(Value::scalar(ty, dst)))
             }
+            "append_file_bytes" => {
+                expect(args, 2)?;
+                let path = self.lower_expr(&args[0])?;
+                let content = self.lower_expr(&args[1])?;
+                self.restore_direct_args(args);
+                let (Some(path_reg), Some(content_reg)) = (path.reg, content.reg) else {
+                    return Err(LowerError::new("append_file_bytes has no register", span));
+                };
+                if path.ty != Type::Str || content.ty != Type::Bytes {
+                    return Err(LowerError::new(
+                        "append_file_bytes expects a Str path and Bytes",
+                        span,
+                    ));
+                }
+                self.emit(Inst::AppendFile {
+                    path: path_reg,
+                    content: content_reg,
+                });
+                self.free_temp_value(path)?;
+                self.free_consumed_value(content)?;
+                Ok(Some(Value::unit()))
+            }
             "write_file" | "write_file_bytes" => {
                 expect(args, 2)?;
                 let path = self.lower_expr(&args[0])?;

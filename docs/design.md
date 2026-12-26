@@ -1121,7 +1121,7 @@ next is M10 (DWARF, native async/stdlib, modules, epoll).
 ### M7 — Stdlib and demos (done in the interpreter)
 
 - **fs:** `read_file`/`write_file`/`read_file_bytes`/`write_file_bytes`/
-  `file_exists`.
+  `append_file_bytes`/`file_exists`.
 - **bytes:** `Bytes`, `bytes_len`/`bytes_get`/`bytes_slice`/`bytes_concat`/
   `bytes_patch`/`bytes_to_str`/`str_bytes`, `read_u32_le`/`write_u32_le`/
   `read_u64_le`/`write_u64_le`.

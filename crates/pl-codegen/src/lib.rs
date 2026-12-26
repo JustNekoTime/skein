@@ -2840,6 +2840,12 @@ mod tests {
              \x20 write_file_bytes(\"{bytes}\", b\"ABC\\x00\\xff\")\n\
              \x20 println(file_exists(\"{bytes}\"))\n\
              \x20 println(read_file_bytes(\"{bytes}\"))\n\
+             \x20 let suffix = b\"!!\"\n\
+             \x20 append_file_bytes(\"{bytes}\", clone(suffix))\n\
+             \x20 append_file_bytes(\"{bytes}\", suffix)\n\
+             \x20 let appended = read_file_bytes(\"{bytes}\")\n\
+             \x20 println(bytes_len(&appended))\n\
+             \x20 println(bytes_to_str(&bytes_slice(&appended, 5, 9)))\n\
              \x20 println(file_exists(\"{missing}\"))\n\
              }}",
             text = text_path.display(),
@@ -2852,7 +2858,7 @@ mod tests {
         let _ = std::fs::remove_file(&bytes_path);
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "true\nhello\n\ntrue\nb\"ABC\\x00\\xff\"\nfalse\n"
+            "true\nhello\n\ntrue\nb\"ABC\\x00\\xff\"\n9\n!!!!\nfalse\n"
         );
         assert_eq!(output.status.code(), Some(0));
     }

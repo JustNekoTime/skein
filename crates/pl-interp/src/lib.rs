@@ -2126,6 +2126,25 @@ impl Interpreter {
                     Ok(Value::Unit)
                 })
             }
+            Builtin::AppendFileBytes => {
+                expect_arity(name, &args, 2)?;
+                let path = expect_str(&args.remove(0), name)?;
+                let data = args.remove(0);
+                with_bytes(&data, name, |bytes| {
+                    let bytes = bytes.to_vec();
+                    let path = path.clone();
+                    self.run_blocking(move || -> std::io::Result<()> {
+                        use std::io::Write;
+                        let mut file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)?;
+                        file.write_all(&bytes)
+                    })?
+                    .map_err(|error| RuntimeError::new(format!("append_file_bytes: {error}")))?;
+                    Ok(Value::Unit)
+                })
+            }
             Builtin::ReadFile => {
                 expect_arity(name, &args, 1)?;
                 let path = expect_str(&args.remove(0), name)?;
@@ -3870,6 +3889,7 @@ enum Builtin {
     ReadFileBytes,
     ReadStdinBytes,
     WriteFileBytes,
+    AppendFileBytes,
     OsEnv,
     OsRaise,
     ReadFile,
@@ -3986,6 +4006,7 @@ impl Builtin {
             Builtin::OsEnv => "os_env",
             Builtin::OsRaise => "os_raise",
             Builtin::WriteFileBytes => "write_file_bytes",
+            Builtin::AppendFileBytes => "append_file_bytes",
             Builtin::ReadFile => "read_file",
             Builtin::WriteFile => "write_file",
             Builtin::FileExists => "file_exists",
@@ -4147,6 +4168,7 @@ impl Builtin {
             | Builtin::FmtHex
             | Builtin::FmtBin => 1,
             Builtin::WriteFileBytes
+            | Builtin::AppendFileBytes
             | Builtin::WriteFile
             | Builtin::BytesGet
             | Builtin::BytesConcat
@@ -4206,6 +4228,7 @@ const BUILTINS: &[(&str, Builtin)] = &[
     ("os_env", Builtin::OsEnv),
     ("os_raise", Builtin::OsRaise),
     ("write_file_bytes", Builtin::WriteFileBytes),
+    ("append_file_bytes", Builtin::AppendFileBytes),
     ("read_file", Builtin::ReadFile),
     ("write_file", Builtin::WriteFile),
     ("file_exists", Builtin::FileExists),
@@ -5552,10 +5575,18 @@ mod tests {
   let readback = read_file_bytes("{bytes_path_src}")
   println(bytes_to_str(&readback))
   println(bytes_len(&readback))
+  let again = str_bytes("payload")
+  append_file_bytes("{bytes_path_src}", again)
+  let suffix = str_bytes("!!")
+  append_file_bytes("{bytes_path_src}", clone(suffix))
+  append_file_bytes("{bytes_path_src}", suffix)
+  let appended = read_file_bytes("{bytes_path_src}")
+  println(bytes_to_str(&appended))
+  println(bytes_len(&appended))
 }}"#
         );
         let output = run_src(&source).unwrap();
-        assert_eq!(output, "hello\ntrue\npayload\n7\n");
+        assert_eq!(output, "hello\ntrue\npayload\n7\npayloadpayload!!!!\n18\n");
         let _ = std::fs::remove_file(text_path);
         let _ = std::fs::remove_file(bytes_path);
     }
