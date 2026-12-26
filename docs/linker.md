@@ -1,6 +1,6 @@
 # Native ELF linker
 
-The linker lives in `crates/pl-codegen/src/lib.rs` (`link_object`,
+The linker lives in `crates/pl-codegen/src/linker.rs` (`link_object`,
 `apply_relocation*`). It builds a static ELF64 from a Cranelift object file
 and adds runtime stubs, runtime globals, the heap, and debug sections. There
 is no dynamic linker and no libc.
@@ -27,8 +27,8 @@ The linker reads sections from the object file:
 ```text
 ELF_BASE             = 0x0040_0000
 RUNTIME_BASE         = 0x0100_0000
-RUNTIME_GLOBALS_SIZE = 24 + 4096*8 + 128 + 16*1024 + 256 + 8192
-HEAP_SIZE            = 16 MiB
+RUNTIME_GLOBALS_SIZE = 24 + 4096*8 + 128 + 16*1024 + 256 + 8192 + 32768 + 128
+HEAP_SIZE            = 256 MiB
 ```
 
 Layout:
@@ -38,7 +38,7 @@ Layout:
              .text: runtime stubs, then the program .text
              (align 0x1000) .rodata/.data, then .bss
 0x0100_0000  runtime globals (RW)
-             heap (RW, 16 MiB, part of mem_size; absent from the file)
+             heap (RW, 256 MiB, part of mem_size; absent from the file)
 ```
 
 Program headers:

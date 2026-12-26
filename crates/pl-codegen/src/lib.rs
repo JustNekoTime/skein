@@ -1952,7 +1952,7 @@ struct StubLayout {
     read_file: usize,
     read_stdin: usize,
     write_file: usize,
-    append_file: Option<usize>,
+    append_file: usize,
     file_exists: usize,
     env_get: usize,
     raise: usize,

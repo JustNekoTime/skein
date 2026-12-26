@@ -1,7 +1,5 @@
-# AArch64 syscall stubs for M4c (minimal set: hello/arith).
-# Build:
-#   clang -target aarch64-linux-gnu -c stubs_aarch64.s -o stubs_aarch64.o
-#   llvm-objcopy -O binary --only-section=.text stubs_aarch64.o stubs_aarch64.bin
+# AArch64 syscall/runtime stubs for native Skein ELF output.
+# Rebuild the blob and offsets with runtime/gen_offsets.py (requires clang).
 .text
 
 .set ARENA_BASE, 0x010080c0
@@ -187,123 +185,17 @@ pl_panic:
     mov x8, #93
     svc #0
 
-# pl_alloc(size) -> ptr: bump-allocator.
+# pl_alloc(size) -> ptr: pooled allocator.
 .global pl_alloc
 pl_alloc:
 .Lalloc_a:
     b .Lnew_alloc_a
-    and x0, x0, #-16
-    mov x14, x0
-    movz x9, #0x0100, lsl #16
-    movz x10, #0x80d8
-    add x9, x9, x10
-    ldr x10, [x9]
-    mov x11, #0
-.alloc_search_a:
-    cbz x10, .alloc_bump_a
-    ldr x12, [x10, #8]
-    cmp x12, x14
-    b.lo .alloc_next_a
-    ldr x13, [x10]
-    cbz x11, .alloc_head_a
-    str x13, [x11]
-    b .alloc_unlinked_a
-.alloc_head_a:
-    str x13, [x9]
-.alloc_unlinked_a:
-    add x15, x14, #16
-    cmp x12, x15
-    b.lo .alloc_return_a
-    add x13, x10, x14
-    sub x12, x12, x14
-    str x12, [x13, #8]
-    ldr x15, [x9]
-    str x15, [x13]
-    str x13, [x9]
-.alloc_return_a:
-    mov x0, x10
-    ret
-.alloc_next_a:
-    mov x11, x10
-    ldr x10, [x10]
-    b .alloc_search_a
-.alloc_bump_a:
-    movz x9, #0x0100, lsl #16
-    ldr x10, [x9]
-    add x11, x10, x14
-    ldr x12, [x9, #8]
-    cmp x11, x12
-    b.hi .alloc_oom
-    str x11, [x9]
-    mov x0, x10
-    ret
-.alloc_oom:
-    mov x0, #1
-    mov x8, #93
-    svc #0
 
 # pl_free(ptr, size): return the block to the per-process free-list.
 .global pl_free
 pl_free:
 .Lfree_a:
     b .Lnew_free_a
-    movz x10, #0x80e0
-    add x9, x9, x10
-    ldr x10, [x9]
-    cmp x0, x10
-    b.lo .free_done_a
-    movz x9, #0x0100, lsl #16
-    ldr x11, [x9, #8]
-    cmp x0, x11
-    b.hs .free_done_a
-    add x1, x1, #15
-    and x1, x1, #-16
-    cmp x1, #16
-    b.hs .free_size_a
-    mov x1, #16
-.free_size_a:
-    movz x9, #0x0100, lsl #16
-    ldr x10, [x9]
-    add x11, x0, x1
-    cmp x11, x10
-    b.ne .free_push_a
-.free_rewind_a:
-    str x0, [x9]
-    movz x10, #0x80d8
-    add x10, x9, x10
-    ldr x10, [x10]
-    mov x11, #0
-.free_scan_a:
-    cbz x10, .free_done_a
-    ldr x12, [x10, #8]
-    add x13, x10, x12
-    cmp x13, x0
-    b.eq .free_merge_a
-    mov x11, x10
-    ldr x10, [x10]
-    b .free_scan_a
-.free_merge_a:
-    ldr x13, [x10]
-    cbz x11, .free_merge_head_a
-    str x13, [x11]
-    b .free_merged_a
-.free_merge_head_a:
-    movz x14, #0x80d8
-    add x14, x9, x14
-    str x13, [x14]
-.free_merged_a:
-    mov x0, x10
-    ldr x1, [x10, #8]
-    b .free_rewind_a
-.free_push_a:
-    movz x10, #0x80d8
-    add x10, x9, x10
-    ldr x11, [x10]
-    str x11, [x0]
-    str x1, [x0, #8]
-    str x0, [x10]
-.free_done_a:
-    ret
 
 # pl_str_len(Str*) -> i64
 .global pl_str_len
@@ -1847,7 +1739,7 @@ pl_write_file:
     strb wzr, [x13, x10]
     mov x0, #-100
     mov x1, x13
-    mov x2, #577
+    mov x2, #65
     mov x3, #0x1a4
     mov x8, #56
     svc #0
@@ -1857,6 +1749,7 @@ pl_write_file:
     ldr x9, [sp, #40]
     ldr x10, [x9]
     str x10, [sp, #8]
+    str x10, [sp, #24]
     add x10, x9, #8
     str x10, [sp, #16]
 .fs_write_loop:
@@ -1876,6 +1769,12 @@ pl_write_file:
     str x1, [sp, #8]
     b .fs_write_loop
 .fs_write_done:
+    ldr x0, [sp, #0]
+    ldr x1, [sp, #24]
+    mov x8, #46
+    svc #0
+    cmp x0, #0
+    b.lt .fs_write_err
     ldr x0, [sp, #0]
     mov x8, #57
     svc #0
@@ -4176,39 +4075,6 @@ pl_list_drop:
     mov x0, x14
     ret
 
-# pl_list_push(list, value) -> list (old).
-.balign 4
-.global pl_list_push_old
-pl_list_push_old:
-    ldr x9, [x0]
-    add x10, x9, #1
-    add x11, x10, #1
-    lsl x11, x11, #3
-    add x11, x11, #15
-    and x11, x11, #-16
-    movz x12, #0x0100, lsl #16
-    ldr x13, [x12]
-    add x14, x13, x11
-    ldr x15, [x12, #8]
-    cmp x14, x15
-    b.hi .list_oom_a
-    str x14, [x12]
-    str x10, [x13]
-    add x14, x0, #8
-    add x15, x13, #8
-    mov x16, #0
-.list_push_copy_a:
-    cmp x16, x9
-    b.hs .list_push_done_a
-    ldr x17, [x14, x16, lsl #3]
-    str x17, [x15, x16, lsl #3]
-    add x16, x16, #1
-    b .list_push_copy_a
-.list_push_done_a:
-    str x1, [x15, x16, lsl #3]
-    mov x0, x13
-    ret
-
 # pl_list_range(start, end) -> list.
 .balign 4
 .global pl_list_range
@@ -5743,6 +5609,12 @@ pl_list_push:
     svc #0
 .nalloc_msg:
     .ascii "OOM 256\n"
+
+.balign 4
+.list_oom_a:
+    mov x0, #1
+    mov x8, #93
+    svc #0
 
 .balign 4
 .Lnew_free_a:

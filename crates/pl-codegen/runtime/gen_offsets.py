@@ -16,6 +16,7 @@ needed llvm-objcopy/llvm-nm; neither exists in every environment.
 """
 
 from pathlib import Path
+import os
 import struct
 import subprocess
 
@@ -133,7 +134,6 @@ OPTIONAL = {
     "list_get",
     "list_concat",
     "args_list",
-    "append_file",
 }
 
 SHT_SYMTAB = 2
@@ -214,35 +214,41 @@ class Elf64:
             found[name] = value
         return found
 
+    def relocations(self):
+        """All `.text` relocation target names as `(offset, name)` pairs."""
+        found = []
+        for rela in (s for s in self.sections if s["kind"] == SHT_RELA):
+            symtab = self.sections[rela["link"]]
+            strtab = self.sections[symtab["link"]]
+            strings = self.data[strtab["offset"] : strtab["offset"] + strtab["size"]]
+            index_of = {}
+            for index in range(symtab["size"] // 24):
+                base = symtab["offset"] + index * 24
+                (name_offset,) = struct.unpack_from("<I", self.data, base)
+                if name_offset == 0:
+                    continue
+                end = strings.find(b"\0", name_offset)
+                index_of[index] = strings[name_offset:end].decode()
+            for index in range(rela["size"] // 24):
+                base = rela["offset"] + index * 24
+                (offset, info) = struct.unpack_from("<QQ", self.data, base)
+                name = index_of.get(info >> 32)
+                if name:
+                    found.append((offset, name))
+        return found
+
     def relocation_against(self, symbol):
         """Offset of the relocation whose target is `symbol`."""
-        rela = next((s for s in self.sections if s["kind"] == SHT_RELA), None)
-        if rela is None:
-            raise SystemExit("no relocation section")
-        symbols = self.symbols()
-        # Map symbol index -> name once, so the lookup below is not quadratic.
-        symtab = self.sections[rela["link"]]
-        strtab = self.sections[symtab["link"]]
-        strings = self.data[strtab["offset"] : strtab["offset"] + strtab["size"]]
-        index_of = {}
-        for index in range(symtab["size"] // 24):
-            base = symtab["offset"] + index * 24
-            (name_offset,) = struct.unpack_from("<I", self.data, base)
-            if name_offset == 0:
-                continue
-            end = strings.find(b"\0", name_offset)
-            index_of[index] = strings[name_offset:end].decode()
-        for index in range(rela["size"] // 24):
-            base = rela["offset"] + index * 24
-            (offset, info) = struct.unpack_from("<QQ", self.data, base)
-            if index_of.get(info >> 32) == symbol:
-                return offset, symbols
+        for offset, name in self.relocations():
+            if name == symbol:
+                return offset, self.symbols()
         raise SystemExit(f"no relocation against {symbol}")
 
 
 def assemble(triple, source, output):
+    clang = os.environ.get("CLANG", "clang")
     subprocess.run(
-        ["clang", "-target", triple, "-c", source, "-o", str(output)],
+        [clang, "-target", triple, "-c", source, "-o", str(output)],
         cwd=ROOT,
         check=True,
         text=True,
@@ -274,6 +280,14 @@ def main():
 
     x86 = Elf64(X86_OBJ)
     arm = Elf64(ARM_OBJ)
+    for arch, obj in (("x86-64", x86), ("aarch64", arm)):
+        extra = [
+            f"{offset:#x}:{name}"
+            for offset, name in obj.relocations()
+            if name != "__pl_entry"
+        ]
+        if extra:
+            raise SystemExit(f"{arch}: unresolved stub relocations: {extra}")
     (ROOT / "stubs.bin").write_bytes(x86.contents(".text"))
     (ROOT / "stubs_aarch64.bin").write_bytes(arm.contents(".text"))
 

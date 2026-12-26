@@ -233,7 +233,7 @@ diagnostics and the backend stopped lying.
   statically, and ELF patching goes through a standard-library copy.
 - UTF-8: strings are indexed by bytes and `Char` by code point; there are no
   grapheme clusters, and `&mut` on a string index is rejected.
-- Allocator: a 16 MiB per-process heap and a 64 MiB shared arena; no
+- Allocator: a 256 MiB runtime heap segment and a 64 MiB shared arena; no
   per-thread caches or compaction.
 - ELF standard library: ELF64 little-endian and the section table only; no
   program headers or relocations in the API.

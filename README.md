@@ -443,7 +443,7 @@ design notes are in `docs/design.md`.
 - `read_file`/`write_file` are UTF-8; arbitrary bytes go through
   `read_file_bytes`/`write_file_bytes`. The interpreter caps a read at 512 MiB,
   a TCP line at 1 MiB and `range` at 1M items. Native code is bounded by the
-  16 MiB runtime heap instead and reports `out of memory: the runtime heap is
+  256 MiB runtime heap instead and reports `out of memory: the runtime heap is
   exhausted` — different memory models, not a divergence.
 - Diagnostics carry stable codes owned by `pl-diagnostics`
   (`SKN0001/0002/0100/0101/0102/0103/0104/0105/0106/0107/0108/0109/0110/0111/0112/0113/0114/`

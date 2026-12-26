@@ -160,12 +160,12 @@ expected root (on Android `/data/data/...` is a symlink to `/data/user/0/...`).
 
 The runtime stubs never allocated without bound: every allocation checks
 `HEAP_END` first. The defect was the failure path — `.fs_oom` exited with code 1
-and printed nothing, so a native `read_file` of a file larger than the 16 MiB heap
-looked like a crash. Both stubs now write `out of memory: the runtime heap is
+and printed nothing, so a native `read_file` of a file larger than the then-16 MiB
+heap looked like a crash. Both stubs now write `out of memory: the runtime heap is
 exhausted` to stderr before exiting, which covers `read_file`/`read_stdin`,
 `tcp_read_line` growth and every other allocation failure.
 
-This means the native ceiling is the heap size (16 MiB), not the interpreter's
+This means the native ceiling is the heap size (now 256 MiB), not the interpreter's
 512 MiB — different memory models, not a divergence to fix. The post-hoc length
 guards in `pl-codegen` stay as a backstop in case the heap grows; today the stub
 refuses first, which is covered by

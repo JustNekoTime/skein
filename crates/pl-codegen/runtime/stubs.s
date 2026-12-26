@@ -1,6 +1,5 @@
-# Syscall/runtime stubs for M4b. The bytes are embedded in ../src/lib.rs.
-# Build for comparison:
-#   as --64 stubs.s -o stubs.o && objdump -d -Mintel stubs.o
+# x86-64 syscall/runtime stubs for native Skein ELF output.
+# Rebuild the blob and offsets with runtime/gen_offsets.py (requires clang).
 .intel_syntax noprefix
 .text
 
@@ -384,6 +383,7 @@ pl_alloc:
 # pl_free(ptr, size): magazine for small blocks, otherwise a coalescing free-list.
 .global pl_free
 pl_free:
+.Lfree:
     mov rax, qword ptr [HEAP_BASE]
     cmp rdi, rax
     jb .free_done
@@ -482,14 +482,7 @@ pl_str_concat:
     mov [rsp+16], rax
     mov [rsp+24], rcx
     lea rdi, [rax+rcx+8]
-    add rdi, 15
-    and rdi, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rcx, rax
-    add rcx, rdi
-    cmp rcx, qword ptr [HEAP_END]
-    ja .concat_oom
-    mov qword ptr [HEAP_CUR], rcx
+    call .Lalloc
     mov r8, rax
     mov rdx, [rsp+16]
     add rdx, [rsp+24]
@@ -506,10 +499,6 @@ pl_str_concat:
     mov rax, r8
     add rsp, 32
     ret
-.concat_oom:
-    mov edi, 1
-    mov eax, 60          # exit
-    syscall
 
 # pl_str_eq(a, b) -> Bool.
 .global pl_str_eq
@@ -567,14 +556,7 @@ pl_list_concat:
     mov [rsp+24], rcx
     lea rdx, [rax+rcx]
     lea rdi, [rdx*8+8]
-    add rdi, 15
-    and rdi, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rcx, rax
-    add rcx, rdi
-    cmp rcx, qword ptr [HEAP_END]
-    ja .list_concat_oom
-    mov qword ptr [HEAP_CUR], rcx
+    call .Lalloc
     mov r8, rax
     mov rdx, [rsp+16]
     add rdx, [rsp+24]
@@ -591,10 +573,6 @@ pl_list_concat:
     mov rax, r8
     add rsp, 32
     ret
-.list_concat_oom:
-    mov edi, 1
-    mov eax, 60          # exit
-    syscall
 
 # pl_args_list(argc, argv) -> [Str]; argv[0] is skipped.
 .global pl_args_list
@@ -900,28 +878,18 @@ pl_int_to_str:
     mov rcx, r9
     sub rcx, rsi
     mov [rsp+48], rcx
+    mov [rsp+56], rsi
     lea rdi, [rcx+8]
-    add rdi, 15
-    and rdi, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rdx, rax
-    add rdx, rdi
-    cmp rdx, qword ptr [HEAP_END]
-    ja .int_str_oom
-    mov qword ptr [HEAP_CUR], rdx
+    call .Lalloc
     mov r8, rax
     mov rcx, [rsp+48]
     mov [r8], rcx
     lea rdi, [r8+8]
+    mov rsi, [rsp+56]
     rep movsb
     mov rax, r8
     add rsp, 64
     ret
-.int_str_oom:
-    mov edi, 1
-    mov eax, 60          # exit
-    syscall
-
 
 # pl_bool_to_str(bool) -> Str*.
 .global pl_bool_to_str
@@ -935,27 +903,18 @@ pl_bool_to_str:
     mov ecx, 4
 .bool_alloc:
     mov [rsp], rcx
+    mov [rsp+8], rsi
     lea rdi, [rcx+8]
-    add rdi, 15
-    and rdi, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rdx, rax
-    add rdx, rdi
-    cmp rdx, qword ptr [HEAP_END]
-    ja .bool_oom
-    mov qword ptr [HEAP_CUR], rdx
+    call .Lalloc
     mov r8, rax
     mov rcx, [rsp]
     mov [r8], rcx
     lea rdi, [r8+8]
+    mov rsi, [rsp+8]
     rep movsb
     mov rax, r8
     add rsp, 16
     ret
-.bool_oom:
-    mov edi, 1
-    mov eax, 60
-    syscall
 
 # pl_char_to_str(codepoint) -> Str*.
 .global pl_char_to_str
@@ -1018,14 +977,8 @@ pl_char_to_str:
     mov ecx, 1
 .charstr_alloc:
     mov [rsp+32], rcx
-    lea rdi, [rcx+8+15]
-    and rdi, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rdx, rax
-    add rdx, rdi
-    cmp rdx, qword ptr [HEAP_END]
-    ja .charstr_oom
-    mov qword ptr [HEAP_CUR], rdx
+    lea rdi, [rcx+8]
+    call .Lalloc
     mov r8, rax
     mov rcx, [rsp+32]
     mov [r8], rcx
@@ -1035,10 +988,6 @@ pl_char_to_str:
     mov rax, r8
     add rsp, 48
     ret
-.charstr_oom:
-    mov edi, 1
-    mov eax, 60
-    syscall
 
 .local .bool_true_data
 .bool_true_data:
@@ -1046,7 +995,6 @@ pl_char_to_str:
 .local .bool_false_data
 .bool_false_data:
     .ascii "false"
-
 
 # pl_println_float(f64): 6 digits after the decimal point + '\n'.
 .global pl_println_float
@@ -1227,28 +1175,18 @@ pl_int_fmt:
     mov rcx, r9
     sub rcx, rsi
     mov [rsp+72], rcx
-    add rcx, 8
-    add rcx, 15
-    and rcx, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rdx, rax
-    add rdx, rcx
-    cmp rdx, qword ptr [HEAP_END]
-    ja .ifmt_oom
-    mov qword ptr [HEAP_CUR], rdx
+    mov [rsp+88], rsi
+    lea rdi, [rcx+8]
+    call .Lalloc
     mov r8, rax
     mov rcx, [rsp+72]
     mov [r8], rcx
     lea rdi, [r8+8]
+    mov rsi, [rsp+88]
     rep movsb
     mov rax, r8
     add rsp, 96
     ret
-.ifmt_oom:
-    mov edi, 1
-    mov eax, 60
-    syscall
-
 
 # pl_bytes_get(Bytes*, i64) -> i64.
 .p2align 4
@@ -1277,6 +1215,10 @@ pl_bytes_get:
 # pl_bytes_slice(Bytes*, i64 start, i64 end) -> Bytes*.
 .global pl_bytes_slice
 pl_bytes_slice:
+    sub rsp, 64
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    mov [rsp+16], rdx
     mov r8, [rdi]
     test rsi, rsi
     js .bytes_slice_err
@@ -1288,23 +1230,20 @@ pl_bytes_slice:
     ja .bytes_slice_err
     mov r9, rdx
     sub r9, rsi
-    mov r10, r9
-    add r10, 8
-    add r10, 15
-    and r10, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rcx, rax
-    add rcx, r10
-    cmp rcx, qword ptr [HEAP_END]
-    ja .bytes_oom
-    mov qword ptr [HEAP_CUR], rcx
-    mov [rax], r9
-    lea rdi, [rdi+rsi+8]
-    lea rdx, [rax+8]
+    mov [rsp+24], r9
+    lea rdi, [r9+8]
+    call .Lalloc
+    mov r8, rax
+    mov r9, [rsp+24]
+    mov [r8], r9
+    mov rsi, [rsp]
+    add rsi, 8
+    add rsi, [rsp+8]
+    lea rdi, [r8+8]
     mov rcx, r9
-    mov rsi, rdi
-    mov rdi, rdx
     rep movsb
+    mov rax, r8
+    add rsp, 64
     ret
 .bytes_slice_err:
     lea rsi, [rip + .bytes_slice_msg]
@@ -1322,8 +1261,14 @@ pl_bytes_slice:
 # pl_bytes_patch(Bytes*, i64 offset, Bytes*) -> Bytes*.
 .global pl_bytes_patch
 pl_bytes_patch:
+    sub rsp, 64
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    mov [rsp+16], rdx
     mov r8, [rdi]
     mov r9, [rdx]
+    mov [rsp+24], r8
+    mov [rsp+32], r9
     test rsi, rsi
     js .bytes_patch_err
     cmp rsi, r8
@@ -1332,28 +1277,25 @@ pl_bytes_patch:
     sub r10, rsi
     cmp r9, r10
     ja .bytes_patch_err
-    mov r10, r8
-    add r10, 8
-    add r10, 15
-    and r10, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rcx, rax
-    add rcx, r10
-    cmp rcx, qword ptr [HEAP_END]
-    ja .bytes_oom
-    mov qword ptr [HEAP_CUR], rcx
+    lea rdi, [r8+8]
+    call .Lalloc
     mov r11, rax
+    mov r8, [rsp+24]
     mov [r11], r8
-    mov r8, rsi
-    lea rsi, [rdi+8]
+    mov rsi, [rsp]
+    add rsi, 8
     lea rdi, [r11+8]
-    mov rcx, [r11]
+    mov rcx, r8
     rep movsb
-    lea rdi, [r11+8+r8]
-    lea rsi, [rdx+8]
-    mov rcx, r9
+    mov rsi, [rsp+16]
+    add rsi, 8
+    mov rdi, r11
+    add rdi, 8
+    add rdi, [rsp+8]
+    mov rcx, [rsp+32]
     rep movsb
     mov rax, r11
+    add rsp, 64
     ret
 .bytes_patch_err:
     lea rsi, [rip + .bytes_patch_msg]
@@ -1371,6 +1313,7 @@ pl_bytes_patch:
 # pl_bytes_to_str(Bytes*) -> Str*; validates UTF-8.
 .global pl_bytes_to_str
 pl_bytes_to_str:
+    sub rsp, 32
     mov rcx, [rdi]
     lea rsi, [rdi+8]
 .bytes_utf8_loop:
@@ -1473,21 +1416,19 @@ pl_bytes_to_str:
 .bytes_utf8_ok:
     mov r8, [rdi]
     mov r9, rdi
-    mov rsi, r8
+    mov [rsp], r8
+    mov [rsp+8], r9
+    lea rdi, [r8+8]
+    call .Lalloc
+    mov r8, rax
+    mov rcx, [rsp]
+    mov [r8], rcx
+    lea rdi, [r8+8]
+    mov rsi, [rsp+8]
     add rsi, 8
-    add rsi, 15
-    and rsi, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rdx, rax
-    add rdx, rsi
-    cmp rdx, qword ptr [HEAP_END]
-    ja .bytes_oom
-    mov qword ptr [HEAP_CUR], rdx
-    mov [rax], r8
-    lea rdi, [rax+8]
-    lea rsi, [r9+8]
-    mov rcx, r8
     rep movsb
+    mov rax, r8
+    add rsp, 32
     ret
 .bytes_utf8_bad:
     lea rsi, [rip + .bytes_utf8_msg]
@@ -1686,25 +1627,25 @@ pl_println_bytes:
 .p2align 4
 .global pl_read_file
 pl_read_file:
-    sub rsp, 64
+    sub rsp, 128
+    mov [rsp+48], rdi
     mov r8, [rdi]
-    mov r9, r8
-    add r9, 1
-    add r9, 15
-    and r9, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rcx, rax
-    add rcx, r9
-    cmp rcx, qword ptr [HEAP_END]
-    ja .fs_oom
-    mov qword ptr [HEAP_CUR], rcx
-    mov r10, rax
-    mov rcx, r8
-    lea rsi, [rdi+8]
-    mov rdi, r10
+    mov [rsp+56], r8
+    lea rdi, [r8+1]
+    call .Lalloc
+    mov [rsp+64], rax
+    mov rcx, [rsp+56]
+    add rcx, 1
+    add rcx, 15
+    and rcx, -16
+    mov [rsp+72], rcx
+    mov rdi, [rsp+64]
+    mov rsi, [rsp+48]
+    add rsi, 8
+    mov rcx, [rsp+56]
     rep movsb
-    mov byte ptr [r10+r8], 0
-    mov rdi, r10
+    mov byte ptr [rdi], 0
+    mov rdi, [rsp+64]
     xor esi, esi
     xor edx, edx
     mov eax, 2
@@ -1712,7 +1653,10 @@ pl_read_file:
     test rax, rax
     js .read_file_err
     mov [rsp], rax
-    mov rdi, rax
+    mov rdi, [rsp+64]
+    mov rsi, [rsp+72]
+    call .Lfree
+    mov rdi, [rsp]
     xor esi, esi
     mov edx, 2
     mov eax, 8
@@ -1720,53 +1664,56 @@ pl_read_file:
     test rax, rax
     js .read_file_err
     mov [rsp+8], rax
-    mov rdi, [rsp]
-    xor esi, esi
-    xor edx, edx
-    mov eax, 8
-    syscall
-    test rax, rax
-    js .read_file_err
-    mov r9, [rsp+8]
-    add r9, 8
-    add r9, 15
-    and r9, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rcx, rax
-    add rcx, r9
-    cmp rcx, qword ptr [HEAP_END]
+    mov rcx, qword ptr [HEAP_END]
+    sub rcx, qword ptr [HEAP_BASE]
+    cmp rax, rcx
     ja .fs_oom
-    mov qword ptr [HEAP_CUR], rcx
+    test rax, rax
+    jnz .read_file_mmap
+    mov rdi, 16
+    call .Lalloc
+    mov qword ptr [rax], 0
     mov [rsp+16], rax
-    mov rcx, [rsp+8]
-    mov [rax], rcx
-    mov [rsp+24], rcx
-    lea rcx, [rax+8]
-    mov [rsp+32], rcx
-.read_file_loop:
-    mov rdx, [rsp+24]
-    test rdx, rdx
-    jz .read_file_done
-    mov rdi, [rsp]
-    mov rsi, [rsp+32]
-    xor eax, eax
+    jmp .read_file_close_ret
+.read_file_mmap:
+    mov r9, rax
+    add r9, 4095
+    and r9, -4096
+    mov [rsp+24], r9
+    lea r10, [r9+4096]
+    mov [rsp+32], r10
+    xor edi, edi
+    mov rsi, r10
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9
     syscall
     test rax, rax
     js .read_file_err
-    jz .read_file_done
-    add [rsp+32], rax
-    sub [rsp+24], rax
-    jmp .read_file_loop
-.read_file_done:
-    mov rax, [rsp+16]
-    mov rcx, [rsp+8]
-    sub rcx, [rsp+24]
-    mov [rax], rcx
+    mov [rsp+16], rax
+    lea rdi, [rax+4096]
+    mov rsi, [rsp+24]
+    mov edx, 1
+    mov r10d, 0x12
+    mov r8, [rsp]
+    xor r9d, r9d
+    mov eax, 9
+    syscall
+    test rax, rax
+    js .read_file_err
+    mov r9, [rsp+16]
+    mov r10, [rsp+8]
+    mov [r9+0xff8], r10
+    add r9, 0xff8
+    mov [rsp+16], r9
+.read_file_close_ret:
     mov rdi, [rsp]
     mov eax, 3
     syscall
     mov rax, [rsp+16]
-    add rsp, 64
+    add rsp, 128
     ret
 .read_file_err:
     lea rsi, [rip + .read_file_msg]
@@ -1814,7 +1761,7 @@ pl_read_stdin:
     mov rdi, [rsp]
     mov rsi, [rsp+16]
     add rsi, 8
-    call pl_free
+    call .Lfree
     mov rax, [rsp+32]
     mov [rsp], rax
     mov rcx, [rsp+24]
@@ -1866,7 +1813,7 @@ pl_write_file:
     rep movsb
     mov byte ptr [r10+r8], 0
     mov rdi, r10
-    mov esi, 577
+    mov esi, 65
     mov edx, 0x1a4
     mov eax, 2
     syscall
@@ -1876,6 +1823,7 @@ pl_write_file:
     mov r9, [rsp+40]
     mov rcx, [r9]
     mov [rsp+8], rcx
+    mov [rsp+24], rcx
     lea rcx, [r9+8]
     mov [rsp+16], rcx
 .write_file_loop:
@@ -1893,6 +1841,12 @@ pl_write_file:
     jmp .write_file_loop
 .write_file_done:
     mov rdi, [rsp]
+    mov rsi, [rsp+24]
+    mov eax, 77
+    syscall
+    test rax, rax
+    js .write_file_err
+    mov rdi, [rsp]
     mov eax, 3
     syscall
     add rsp, 64
@@ -1909,6 +1863,77 @@ pl_write_file:
 .write_file_msg:
     .ascii "write_file: cannot write file"
 .set .write_file_msg_len, . - .write_file_msg
+
+# pl_append_file(Str* path, Str* content): open/append and write all bytes.
+.p2align 4
+.global pl_append_file
+pl_append_file:
+    sub rsp, 96
+    mov [rsp+40], rsi
+    mov [rsp+48], rdi
+    mov r8, [rdi]
+    mov [rsp+56], r8
+    lea rdi, [r8+1]
+    call .Lalloc
+    mov [rsp+64], rax
+    mov rcx, [rsp+56]
+    add rcx, 1
+    add rcx, 15
+    and rcx, -16
+    mov [rsp+72], rcx
+    mov rdi, [rsp+64]
+    mov rsi, [rsp+48]
+    add rsi, 8
+    mov rcx, [rsp+56]
+    rep movsb
+    mov byte ptr [rdi], 0
+    mov rdi, [rsp+64]
+    mov esi, 1089
+    mov edx, 0x1a4
+    mov eax, 2
+    syscall
+    test rax, rax
+    js .append_file_err
+    mov [rsp], rax
+    mov rdi, [rsp+64]
+    mov rsi, [rsp+72]
+    call .Lfree
+    mov r9, [rsp+40]
+    mov rcx, [r9]
+    mov [rsp+8], rcx
+    lea rcx, [r9+8]
+    mov [rsp+16], rcx
+.append_file_loop:
+    mov rdx, [rsp+8]
+    test rdx, rdx
+    jz .append_file_done
+    mov rdi, [rsp]
+    mov rsi, [rsp+16]
+    mov eax, 1
+    syscall
+    test rax, rax
+    jle .append_file_err
+    add [rsp+16], rax
+    sub [rsp+8], rax
+    jmp .append_file_loop
+.append_file_done:
+    mov rdi, [rsp]
+    mov eax, 3
+    syscall
+    add rsp, 96
+    ret
+.append_file_err:
+    lea rsi, [rip + .append_file_msg]
+    mov edx, offset .append_file_msg_len
+    mov edi, 2
+    mov eax, 1
+    syscall
+    mov edi, 1
+    mov eax, 60
+    syscall
+.append_file_msg:
+    .ascii "append: cannot write file"
+.set .append_file_msg_len, . - .append_file_msg
 
 # pl_file_exists(Str* path) -> Bool.
 .p2align 4
@@ -2655,6 +2680,10 @@ pl_elf_section:
 .p2align 4
 .global pl_str_slice
 pl_str_slice:
+    sub rsp, 64
+    mov [rsp], rdi
+    mov [rsp+8], rsi
+    mov [rsp+16], rdx
     mov r8, [rdi]
     cmp rsi, rdx
     ja .str_slice_err
@@ -2678,23 +2707,20 @@ pl_str_slice:
 .str_slice_end_ok:
     mov r9, rdx
     sub r9, rsi
-    mov r10, r9
-    add r10, 8
-    add r10, 15
-    and r10, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rcx, rax
-    add rcx, r10
-    cmp rcx, qword ptr [HEAP_END]
-    ja .str_oom
-    mov qword ptr [HEAP_CUR], rcx
-    mov [rax], r9
-    lea rdi, [rdi+rsi+8]
-    lea rdx, [rax+8]
+    mov [rsp+24], r9
+    lea rdi, [r9+8]
+    call .Lalloc
+    mov r8, rax
+    mov r9, [rsp+24]
+    mov [r8], r9
+    mov rsi, [rsp]
+    add rsi, 8
+    add rsi, [rsp+8]
+    lea rdi, [r8+8]
     mov rcx, r9
-    mov rsi, rdi
-    mov rdi, rdx
     rep movsb
+    mov rax, r8
+    add rsp, 64
     ret
 .str_slice_err:
     lea rsi, [rip + .str_slice_msg]
@@ -2708,7 +2734,6 @@ pl_str_slice:
 .str_slice_msg:
     .ascii "slice: range is out of bounds\n"
 .set .str_slice_msg_len, . - .str_slice_msg
-
 
 # pl_str_replace(Str*, Str* from, Str* to) -> Str*.
 .p2align 4
@@ -2763,16 +2788,9 @@ pl_str_replace:
     test rax, rax
     js .str_replace_bad
     mov [rsp+48], rax
-    mov rcx, rax
-    add rcx, 8
-    add rcx, 15
-    and rcx, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rdx, rax
-    add rdx, rcx
-    cmp rdx, qword ptr [HEAP_END]
-    ja .str_oom
-    mov qword ptr [HEAP_CUR], rdx
+    mov rdi, rax
+    add rdi, 8
+    call .Lalloc
     mov [rsp+56], rax
     mov rdx, [rsp+48]
     mov [rax], rdx
@@ -2854,23 +2872,14 @@ pl_str_replace:
     lea rax, [r8+1]
     imul rax, [rsp+40]
     add rax, [rsp+8]
-    mov rcx, rax
-    add rcx, 8
-    add rcx, 15
-    and rcx, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rdx, rax
-    add rdx, rcx
-    cmp rdx, qword ptr [HEAP_END]
-    ja .str_oom
-    mov qword ptr [HEAP_CUR], rdx
+    mov [rsp+48], rax
+    mov rdi, rax
+    add rdi, 8
+    call .Lalloc
     mov [rsp+56], rax
     mov rdx, rax
-    mov rcx, [rsp+8]
-    lea rax, [r8+1]
-    imul rax, [rsp+40]
-    add rax, rcx
-    mov [rdx], rax
+    mov rcx, [rsp+48]
+    mov [rdx], rcx
     lea r11, [rdx+8]
     mov rsi, [rsp+32]
     add rsi, 8
@@ -4074,27 +4083,35 @@ pl_list_drop:
 .p2align 4
 .global pl_list_push
 pl_list_push:
+    sub rsp, 64
+    mov [rsp], rdi
+    mov [rsp+8], rsi
     mov r8, [rdi]
-    mov r9, rsi
-    mov r10, r8
-    inc r10
-    mov r11, r10
-    shl r11, 3
-    add r11, 8
-    add r11, 15
-    and r11, -16
-    mov rax, qword ptr [HEAP_CUR]
-    mov rcx, rax
-    add rcx, r11
-    cmp rcx, qword ptr [HEAP_END]
-    ja .list_oom
-    mov qword ptr [HEAP_CUR], rcx
-    mov [rax], r10
-    lea rsi, [rdi+8]
+    mov [rsp+16], r8
+    lea r9, [r8+1]
+    shl r9, 3
+    add r9, 15
+    and r9, -16
+    mov [rsp+24], r9
+    lea rdi, [r8+2]
+    shl rdi, 3
+    call .Lalloc
+    mov [rsp+32], rax
+    mov r8, [rsp+16]
+    lea r9, [r8+1]
+    mov [rax], r9
+    mov rsi, [rsp]
+    add rsi, 8
     lea rdi, [rax+8]
     mov rcx, r8
     rep movsq
+    mov r9, [rsp+8]
     mov [rdi], r9
+    mov rdi, [rsp]
+    mov rsi, [rsp+24]
+    call .Lfree
+    mov rax, [rsp+32]
+    add rsp, 64
     ret
 
 # pl_list_range(start, end) -> list.

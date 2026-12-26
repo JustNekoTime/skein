@@ -3922,9 +3922,9 @@ impl<'a> FunctionLowerer<'a> {
             dst: cursor,
             value: 0,
         });
-        let dirty = self.alloc_reg(Type::Bool);
+        let streaming_flag = self.alloc_reg(Type::Bool);
         self.emit(Inst::ConstBool {
-            dst: dirty,
+            dst: streaming_flag,
             value: streaming,
         });
         let clean = self.alloc_reg(Type::Bool);
@@ -3937,7 +3937,7 @@ impl<'a> FunctionLowerer<'a> {
             dst,
             adt: id,
             variant: 0,
-            values: vec![content, cursor, dirty, path, clean],
+            values: vec![content, cursor, streaming_flag, path, clean],
         });
         Ok(Value::scalar(Type::Adt(id), dst))
     }

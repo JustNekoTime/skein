@@ -186,7 +186,7 @@ pub(crate) fn link_object(
         ("pl_read_file", Some(stubs.read_file)),
         ("pl_read_stdin", Some(stubs.read_stdin)),
         ("pl_write_file", Some(stubs.write_file)),
-        ("pl_append_file", stubs.append_file),
+        ("pl_append_file", Some(stubs.append_file)),
         ("pl_file_exists", Some(stubs.file_exists)),
         ("pl_env_get", Some(stubs.env_get)),
         ("pl_raise", Some(stubs.raise)),
