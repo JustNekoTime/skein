@@ -1910,10 +1910,10 @@ const MAX_SIGNAL: i64 = 64;
 const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
 const RUNTIME_BASE: u64 = 0x0100_0000;
-const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256 + 8192 + 32768;
+const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256 + 8192 + 32768 + 128;
 // Runtime globals: shared epoll reactor cache lives in the free tail.
 const RUNTIME_EPOLL_CACHED_FD: usize = 0xE108;
-const HEAP_SIZE: u64 = 768 * 1024 * 1024;
+const HEAP_SIZE: u64 = 256 * 1024 * 1024;
 
 const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
 const RUNTIME_STUBS_AARCH64: &[u8] = include_bytes!("../runtime/stubs_aarch64.bin");
@@ -2656,9 +2656,9 @@ mod tests {
 
     #[test]
     fn reports_heap_exhaustion_when_reading_a_large_file() {
-        // `pl_read_file` stats the file and refuses before allocating, but the
-        // refusal path used to exit 1 without a word. The heap is 16 MiB, so a
-        // 17 MiB file is enough to reach it.
+        // `pl_read_file` stats the file and refuses before mapping, but the
+        // refusal path used to exit 1 without a word. A file larger than the
+        // runtime heap reaches that path.
         let path = std::env::temp_dir().join(format!("pl_native_big_{}.bin", std::process::id()));
         let file = std::fs::File::create(&path).expect("create");
         // Sparse: lseek(SEEK_END) reports the size without writing the bytes.
