@@ -293,6 +293,7 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let file = self.lower_maybe_ref_arg(&args[0])?;
                 let base = self.file_parts(file, span)?;
+                self.sync_file_if_streaming(base)?;
                 let content = self.file_field_load(base, 0)?;
                 Ok(Some(Value::scalar(Type::Str, content)))
             }
@@ -307,11 +308,30 @@ impl<'a> FunctionLowerer<'a> {
                 let Some(data) = data_val.reg else {
                     return Err(LowerError::new("data has no register", span));
                 };
-                let path = self.file_field_load(base, 3)?;
-                self.emit(Inst::AppendFile {
-                    path,
-                    content: data,
-                });
+                if name == "append" {
+                    self.sync_file_if_streaming(base)?;
+                    self.emit_file_write_in_memory(base, data, true)?;
+                } else {
+                    let streaming = self.file_field_load(base, 2)?;
+                    let stream_label = self.fresh_label();
+                    let memory_label = self.fresh_label();
+                    let merge = self.fresh_label();
+                    self.emit(Inst::BrIf {
+                        cond: streaming,
+                        then_label: stream_label,
+                        else_label: memory_label,
+                    });
+                    self.emit(Inst::Label(stream_label));
+                    let path = self.file_field_load(base, 3)?;
+                    self.emit(Inst::AppendFile {
+                        path,
+                        content: data,
+                    });
+                    self.emit(Inst::Jump(merge));
+                    self.emit(Inst::Label(memory_label));
+                    self.emit_file_write_in_memory(base, data, false)?;
+                    self.emit(Inst::Label(merge));
+                }
                 self.free_consumed_value(data_val)?;
                 Ok(Some(Value::unit()))
             }
@@ -319,6 +339,7 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let file = self.lower_maybe_ref_arg(&args[0])?;
                 let base = self.file_parts(file, span)?;
+                self.sync_file_if_streaming(base)?;
                 let content = self.file_field_load(base, 0)?;
                 let cursor = self.file_field_load(base, 1)?;
                 let content_len = self.alloc_reg(Type::Int);
@@ -405,6 +426,7 @@ impl<'a> FunctionLowerer<'a> {
                 let Some(count) = count.reg else {
                     return Err(LowerError::new("count has no register", span));
                 };
+                self.sync_file_if_streaming(base)?;
                 let content = self.file_field_load(base, 0)?;
                 let cursor = self.file_field_load(base, 1)?;
                 let content_len = self.alloc_reg(Type::Int);
@@ -460,6 +482,7 @@ impl<'a> FunctionLowerer<'a> {
                 let Some(position) = position.reg else {
                     return Err(LowerError::new("position has no register", span));
                 };
+                self.sync_file_if_streaming(base)?;
                 self.file_field_store(base, 1, position);
                 Ok(Some(Value::unit()))
             }
@@ -467,6 +490,7 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let file = self.lower_maybe_ref_arg(&args[0])?;
                 let base = self.file_parts(file, span)?;
+                self.sync_file_if_streaming(base)?;
                 let content = self.file_field_load(base, 0)?;
                 let cursor = self.file_field_load(base, 1)?;
                 let zero = self.alloc_reg(Type::Int);
@@ -487,7 +511,7 @@ impl<'a> FunctionLowerer<'a> {
                     dst: dirty,
                     value: true,
                 });
-                self.file_field_store(base, 2, dirty);
+                self.file_field_store(base, 4, dirty);
                 Ok(Some(Value::unit()))
             }
             "close" => {
@@ -495,14 +519,22 @@ impl<'a> FunctionLowerer<'a> {
                 let file = self.lower_maybe_ref_arg(&args[0])?;
                 let base = self.file_parts(file, span)?;
                 let streaming = self.file_field_load(base, 2)?;
+                let dirty = self.file_field_load(base, 4)?;
                 let content = self.file_field_load(base, 0)?;
                 let path = self.file_field_load(base, 3)?;
+                let check_lbl = self.fresh_label();
                 let write_lbl = self.fresh_label();
                 let merge = self.fresh_label();
                 self.emit(Inst::BrIf {
                     cond: streaming,
                     then_label: merge,
-                    else_label: write_lbl,
+                    else_label: check_lbl,
+                });
+                self.emit(Inst::Label(check_lbl));
+                self.emit(Inst::BrIf {
+                    cond: dirty,
+                    then_label: write_lbl,
+                    else_label: merge,
                 });
                 self.emit(Inst::Label(write_lbl));
                 self.emit(Inst::WriteFile { path, content });

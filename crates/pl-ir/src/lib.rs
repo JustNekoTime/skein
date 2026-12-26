@@ -1037,9 +1037,15 @@ impl Layouts {
             name: "File".to_string(),
             variants: vec![AdtVariant {
                 name: "File".into(),
-                fields: vec![ElemType::Str, ElemType::Int, ElemType::Bool, ElemType::Str],
+                fields: vec![
+                    ElemType::Str,
+                    ElemType::Int,
+                    ElemType::Bool,
+                    ElemType::Str,
+                    ElemType::Bool,
+                ],
             }],
-            max_fields: 4,
+            max_fields: 5,
         });
         self.builtin_adts
             .insert(("File".to_string(), Vec::new()), id);
@@ -2521,6 +2527,19 @@ impl<'a> FunctionLowerer<'a> {
                         self.emit(Inst::Copy { dst, src: reg });
                         bound_reg = dst;
                     }
+                    // Re-binding a name in the same lexical scope shadows the
+                    // old slot. Release it now instead of dropping it from the
+                    // map and leaking its box/storage.
+                    if let Some(old) = self
+                        .locals
+                        .last()
+                        .and_then(|scope| scope.get(&name.name))
+                        .copied()
+                    {
+                        let mut shadowed = HashMap::new();
+                        shadowed.insert(name.name.clone(), old);
+                        self.drop_values(&shadowed)?;
+                    }
                     self.define(name.name.clone(), Value::scalar(value.ty, bound_reg));
                 }
                 Ok(Value::unit())
@@ -2686,6 +2705,7 @@ impl<'a> FunctionLowerer<'a> {
                 if Self::owns_memory(lowered.ty) {
                     self.mark_moved(lowered);
                 }
+                self.emit_return_scope_drops()?;
                 match (self.function.ret, lowered.reg) {
                     (Type::Unit, _) => self.emit(Inst::Return(None)),
                     (ty, Some(reg)) if ty == lowered.ty => {
@@ -3736,6 +3756,7 @@ impl<'a> FunctionLowerer<'a> {
             1 => ElemType::Int,
             2 => ElemType::Bool,
             3 => ElemType::Str,
+            4 => ElemType::Bool,
             _ => return Err(LowerError::new("unknown File field", Span::default())),
         };
         let dst = self.alloc_reg(field.ty());
@@ -3752,7 +3773,7 @@ impl<'a> FunctionLowerer<'a> {
         let field = match index {
             0 | 3 => ElemType::Str,
             1 => ElemType::Int,
-            2 => ElemType::Bool,
+            2 | 4 => ElemType::Bool,
             _ => return,
         };
         self.emit(Inst::FieldStore {
@@ -3761,6 +3782,137 @@ impl<'a> FunctionLowerer<'a> {
             value,
             ty: field,
         });
+    }
+
+    fn sync_file_if_streaming(&mut self, base: Reg) -> Result<(), LowerError> {
+        let streaming = self.file_field_load(base, 2)?;
+        let sync_label = self.fresh_label();
+        let merge = self.fresh_label();
+        self.emit(Inst::BrIf {
+            cond: streaming,
+            then_label: sync_label,
+            else_label: merge,
+        });
+        self.emit(Inst::Label(sync_label));
+        let path = self.file_field_load(base, 3)?;
+        let content = self.alloc_reg(Type::Str);
+        self.emit(Inst::ReadFile { dst: content, path });
+        let content_len = self.alloc_reg(Type::Int);
+        self.emit(Inst::StrLen {
+            dst: content_len,
+            src: content,
+        });
+        self.file_field_store(base, 0, content);
+        self.file_field_store(base, 1, content_len);
+        let not_streaming = self.alloc_reg(Type::Bool);
+        self.emit(Inst::ConstBool {
+            dst: not_streaming,
+            value: false,
+        });
+        self.file_field_store(base, 2, not_streaming);
+        self.file_field_store(base, 4, not_streaming);
+        self.emit(Inst::Label(merge));
+        Ok(())
+    }
+
+    fn emit_file_write_in_memory(
+        &mut self,
+        base: Reg,
+        data: Reg,
+        append: bool,
+    ) -> Result<(), LowerError> {
+        let content = self.file_field_load(base, 0)?;
+        let cursor = self.file_field_load(base, 1)?;
+        let content_len = self.alloc_reg(Type::Int);
+        self.emit(Inst::StrLen {
+            dst: content_len,
+            src: content,
+        });
+        let data_len = self.alloc_reg(Type::Int);
+        self.emit(Inst::StrLen {
+            dst: data_len,
+            src: data,
+        });
+        let start = if append {
+            let len = self.alloc_reg(Type::Int);
+            self.emit(Inst::StrLen {
+                dst: len,
+                src: content,
+            });
+            len
+        } else {
+            cursor
+        };
+        let zero = self.alloc_reg(Type::Int);
+        self.emit(Inst::ConstInt {
+            dst: zero,
+            value: 0,
+        });
+        let prefix = self.alloc_reg(Type::Str);
+        self.emit(Inst::StrSlice {
+            dst: prefix,
+            src: content,
+            start: zero,
+            end: start,
+        });
+        let end = self.alloc_reg(Type::Int);
+        self.emit(Inst::Binary {
+            dst: end,
+            op: BinaryOp::Add,
+            lhs: start,
+            rhs: data_len,
+        });
+        let suffix = self.alloc_reg(Type::Str);
+        let has_suffix = self.alloc_reg(Type::Bool);
+        self.emit(Inst::Binary {
+            dst: has_suffix,
+            op: BinaryOp::Lt,
+            lhs: end,
+            rhs: content_len,
+        });
+        let suffix_label = self.fresh_label();
+        let empty_label = self.fresh_label();
+        let merge = self.fresh_label();
+        self.emit(Inst::BrIf {
+            cond: has_suffix,
+            then_label: suffix_label,
+            else_label: empty_label,
+        });
+        self.emit(Inst::Label(suffix_label));
+        self.emit(Inst::StrSlice {
+            dst: suffix,
+            src: content,
+            start: end,
+            end: content_len,
+        });
+        self.emit(Inst::Jump(merge));
+        self.emit(Inst::Label(empty_label));
+        self.emit(Inst::ConstStr {
+            dst: suffix,
+            value: String::new(),
+        });
+        self.emit(Inst::Label(merge));
+        let with_data = self.alloc_reg(Type::Str);
+        self.emit(Inst::StrConcat {
+            dst: with_data,
+            lhs: prefix,
+            rhs: data,
+        });
+        let new_content = self.alloc_reg(Type::Str);
+        self.emit(Inst::StrConcat {
+            dst: new_content,
+            lhs: with_data,
+            rhs: suffix,
+        });
+        self.file_field_store(base, 0, new_content);
+        self.file_field_store(base, 1, end);
+        let dirty = self.alloc_reg(Type::Bool);
+        self.emit(Inst::ConstBool {
+            dst: dirty,
+            value: true,
+        });
+        self.file_field_store(base, 4, dirty);
+        Ok(())
     }
 
     fn make_file(&mut self, path: Reg, content: Reg, streaming: bool) -> Result<Value, LowerError> {
@@ -3775,12 +3927,17 @@ impl<'a> FunctionLowerer<'a> {
             dst: dirty,
             value: streaming,
         });
+        let clean = self.alloc_reg(Type::Bool);
+        self.emit(Inst::ConstBool {
+            dst: clean,
+            value: false,
+        });
         let dst = self.alloc_reg(Type::Adt(id));
         self.emit(Inst::AdtMake {
             dst,
             adt: id,
             variant: 0,
-            values: vec![content, cursor, dirty, path],
+            values: vec![content, cursor, dirty, path, clean],
         });
         Ok(Value::scalar(Type::Adt(id), dst))
     }
@@ -5525,20 +5682,22 @@ impl<'a> FunctionLowerer<'a> {
         let value = self.aggregate_value_reg(value, None, span)?;
         let borrowed = self.borrowed_regs.contains(&list);
         let ty = Type::List(elem);
+        // `ListPush` consumes its source list, so clone borrowed inputs first.
+        let mut source = list;
+        if borrowed {
+            let copied = self.deep_copy_to_heap(Value::scalar(ty, list), 0, span)?;
+            source = copied
+                .reg
+                .ok_or_else(|| LowerError::new("push copy has no register", span))?;
+        }
         let dst = self.alloc_reg(ty);
         self.emit(Inst::ListPush {
             dst,
-            list,
+            list: source,
             value,
             elem,
         });
-        let result = Value::scalar(ty, dst);
-        if borrowed {
-            let copied = self.deep_copy_to_heap(result, 0, span)?;
-            self.shallow_free_list(dst)?;
-            return Ok(copied);
-        }
-        Ok(result)
+        Ok(Value::scalar(ty, dst))
     }
 
     fn lower_list_join_values(
@@ -6599,6 +6758,36 @@ impl<'a> FunctionLowerer<'a> {
     fn drop_current_scope(&mut self) -> Result<(), LowerError> {
         let scope = self.locals.last().cloned().unwrap_or_default();
         self.drop_values(&scope)
+    }
+
+    fn emit_return_scope_drops(&mut self) -> Result<(), LowerError> {
+        let saved_boxed = self.boxed_regs.clone();
+        let saved_moved_boxed = self.moved_boxed.clone();
+        let saved_moved_loaded = self.moved_loaded_regs.clone();
+        let saved_owned_refs = self.owned_refs.clone();
+        let saved_owned_boxed_refs = self.owned_boxed_refs.clone();
+        let saved_claimed_refs = self.claimed_refs.clone();
+        let saved_owned = self.owned_regs.clone();
+        let saved_moved = self.moved_regs.clone();
+        let saved_escaped = self.escaped_regs.clone();
+        let saved_borrowed = self.borrowed_regs.clone();
+        let scopes: Vec<HashMap<String, Value>> = self.locals.clone();
+        for scope in scopes.iter().rev() {
+            self.drop_values(scope)?;
+        }
+        // The cleanup only runs on the return path; keep the compile-time
+        // ownership tables intact for sibling branches and unreachable code.
+        self.boxed_regs = saved_boxed;
+        self.moved_boxed = saved_moved_boxed;
+        self.moved_loaded_regs = saved_moved_loaded;
+        self.owned_refs = saved_owned_refs;
+        self.owned_boxed_refs = saved_owned_boxed_refs;
+        self.claimed_refs = saved_claimed_refs;
+        self.owned_regs = saved_owned;
+        self.moved_regs = saved_moved;
+        self.escaped_regs = saved_escaped;
+        self.borrowed_regs = saved_borrowed;
+        Ok(())
     }
 
     fn restore_expr_ident(&mut self, expr: &Expr) {

@@ -150,20 +150,25 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 let value = self.aggregate_value_reg(value, Some(&args[1]), args[1].span())?;
                 let ty = Type::List(elem);
+                // `ListPush` consumes its source list (it may grow it in place
+                // or free it after copying). A borrowed source must be copied
+                // before the push so the original stays intact.
+                let mut source = list;
+                if borrowed {
+                    let copied =
+                        self.deep_copy_to_heap(Value::scalar(ty, list), 0, args[0].span())?;
+                    source = copied.reg.ok_or_else(|| {
+                        LowerError::new("push copy has no register", args[0].span())
+                    })?;
+                }
                 let dst = self.alloc_reg(ty);
                 self.emit(Inst::ListPush {
                     dst,
-                    list,
+                    list: source,
                     value,
                     elem,
                 });
-                let value = Value::scalar(ty, dst);
-                if borrowed {
-                    let copied = self.deep_copy_to_heap(value, 0, span)?;
-                    self.shallow_free_list(dst)?;
-                    return Ok(Some(copied));
-                }
-                Ok(Some(value))
+                Ok(Some(Value::scalar(ty, dst)))
             }
             "range" => {
                 arity(2)?;
