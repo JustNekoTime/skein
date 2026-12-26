@@ -15,39 +15,45 @@ impl<'a> FunctionLowerer<'a> {
         span: Span,
     ) -> Result<Value, LowerError> {
         match name {
-            "len" => match value.ty {
-                Type::Str => {
-                    let Some(src) = value.reg else {
-                        return Err(LowerError::new("Str has no register", span));
-                    };
-                    let dst = self.alloc_reg(Type::Int);
-                    self.emit(Inst::StrLen { dst, src });
-                    self.free_temp_value(value)?;
-                    Ok(Value::scalar(Type::Int, dst))
+            "len" => {
+                if matches!(value.ty, Type::Ref { .. }) {
+                    let inner = self.deref_value(value, span)?;
+                    return self.lower_unary_builtin_value(name, inner, span);
                 }
-                Type::Bytes => {
-                    let Some(src) = value.reg else {
-                        return Err(LowerError::new("Bytes has no register", span));
-                    };
-                    let dst = self.alloc_reg(Type::Int);
-                    self.emit(Inst::BytesLen { dst, src });
-                    self.free_temp_value(value)?;
-                    Ok(Value::scalar(Type::Int, dst))
+                match value.ty {
+                    Type::Str => {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("Str has no register", span));
+                        };
+                        let dst = self.alloc_reg(Type::Int);
+                        self.emit(Inst::StrLen { dst, src });
+                        self.free_temp_value(value)?;
+                        Ok(Value::scalar(Type::Int, dst))
+                    }
+                    Type::Bytes => {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("Bytes has no register", span));
+                        };
+                        let dst = self.alloc_reg(Type::Int);
+                        self.emit(Inst::BytesLen { dst, src });
+                        self.free_temp_value(value)?;
+                        Ok(Value::scalar(Type::Int, dst))
+                    }
+                    Type::List(_) | Type::NestedList(_) => {
+                        let Some(src) = value.reg else {
+                            return Err(LowerError::new("list has no register", span));
+                        };
+                        let dst = self.alloc_reg(Type::Int);
+                        self.emit(Inst::ListLen { dst, src });
+                        self.free_temp_value(value)?;
+                        Ok(Value::scalar(Type::Int, dst))
+                    }
+                    other => Err(LowerError::new(
+                        format!("len does not support {}", other.name()),
+                        span,
+                    )),
                 }
-                Type::List(_) | Type::NestedList(_) => {
-                    let Some(src) = value.reg else {
-                        return Err(LowerError::new("list has no register", span));
-                    };
-                    let dst = self.alloc_reg(Type::Int);
-                    self.emit(Inst::ListLen { dst, src });
-                    self.free_temp_value(value)?;
-                    Ok(Value::scalar(Type::Int, dst))
-                }
-                other => Err(LowerError::new(
-                    format!("len does not support {}", other.name()),
-                    span,
-                )),
-            },
+            }
             "reverse" => {
                 let Some(elem) = self.list_elem_type(value.ty) else {
                     return Err(LowerError::new("reverse expects a list", span));

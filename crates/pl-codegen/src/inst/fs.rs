@@ -77,3 +77,19 @@ pub(crate) fn emit_env_get(
     builder.def_var(variables[dst.0 as usize], value);
     Ok(())
 }
+
+pub(crate) fn emit_append_file(
+    builder: &mut FunctionBuilder,
+    compiled: &mut CompiledModule,
+    variables: &[Variable],
+    path: &pl_ir::Reg,
+    content: &pl_ir::Reg,
+) -> Result<(), CodegenError> {
+    let path = builder.use_var(variables[path.0 as usize]);
+    let content = builder.use_var(variables[content.0 as usize]);
+    let callee = compiled
+        .module
+        .declare_func_in_func(compiled.append_file_id, builder.func);
+    builder.ins().call(callee, &[path, content]);
+    Ok(())
+}

@@ -175,6 +175,7 @@ struct CompiledModule {
     read_file_id: FuncId,
     read_stdin_id: FuncId,
     write_file_id: FuncId,
+    append_file_id: FuncId,
     file_exists_id: FuncId,
     env_get_id: FuncId,
     raise_id: FuncId,
@@ -432,6 +433,9 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
     let write_file_id = object_module
         .declare_function("pl_write_file", Linkage::Import, &write_file_sig)
         .map_err(|error| CodegenError::new(format!("declare pl_write_file: {error}")))?;
+    let append_file_id = object_module
+        .declare_function("pl_append_file", Linkage::Import, &write_file_sig)
+        .map_err(|error| CodegenError::new(format!("declare pl_append_file: {error}")))?;
     let file_exists_sig = {
         let mut sig = Signature::new(CallConv::SystemV);
         sig.params.push(AbiParam::new(cl::I64));
@@ -838,6 +842,7 @@ fn emit_object(module: &pl_ir::Module, options: &Options) -> Result<Vec<u8>, Cod
         read_file_id,
         read_stdin_id,
         write_file_id,
+        append_file_id,
         file_exists_id,
         env_get_id,
         raise_id,
@@ -1246,6 +1251,9 @@ fn compile_function(
             }
             Inst::WriteFile { path, content } => {
                 inst::fs::emit_write_file(&mut builder, compiled, &variables, path, content)?
+            }
+            Inst::AppendFile { path, content } => {
+                inst::fs::emit_append_file(&mut builder, compiled, &variables, path, content)?
             }
             Inst::SpawnBegin { dst } => {
                 inst::tasks::emit_spawn_begin(&mut builder, compiled, &variables, dst)?
@@ -1902,10 +1910,10 @@ const MAX_SIGNAL: i64 = 64;
 const ELF_BASE: u64 = 0x400000;
 const ELF_TEXT_OFFSET: u64 = 0x1000;
 const RUNTIME_BASE: u64 = 0x0100_0000;
-const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256 + 8192;
+const RUNTIME_GLOBALS_SIZE: u64 = 24 + 4096 * 8 + 128 + 16 * 1024 + 256 + 8192 + 32768;
 // Runtime globals: shared epoll reactor cache lives in the free tail.
 const RUNTIME_EPOLL_CACHED_FD: usize = 0xE108;
-const HEAP_SIZE: u64 = 16 * 1024 * 1024;
+const HEAP_SIZE: u64 = 768 * 1024 * 1024;
 
 const RUNTIME_STUBS: &[u8] = include_bytes!("../runtime/stubs.bin");
 const RUNTIME_STUBS_AARCH64: &[u8] = include_bytes!("../runtime/stubs_aarch64.bin");
@@ -1944,6 +1952,7 @@ struct StubLayout {
     read_file: usize,
     read_stdin: usize,
     write_file: usize,
+    append_file: Option<usize>,
     file_exists: usize,
     env_get: usize,
     raise: usize,

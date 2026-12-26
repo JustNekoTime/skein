@@ -96,10 +96,17 @@ impl Checker {
                             ));
                         }
                         match owner.state {
-                            OwnerState::Moved => Err(Diagnostic::linearity(
-                                format!("value `{}` has already been moved", ident.name),
-                                ident.span,
-                            )),
+                            OwnerState::Moved => {
+                                if owner.linear {
+                                    Err(Diagnostic::linearity(
+                                        "cannot reassign a linear value; consume it first",
+                                        ident.span,
+                                    ))
+                                } else {
+                                    owner.state = OwnerState::Available;
+                                    Ok(Type::Unit)
+                                }
+                            }
                             OwnerState::MutBorrowed | OwnerState::Shared(_) => {
                                 Err(Diagnostic::linearity(
                                     format!("cannot assign to `{}`: it is borrowed", ident.name),

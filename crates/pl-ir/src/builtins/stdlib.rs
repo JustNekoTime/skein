@@ -163,7 +163,6 @@ impl<'a> FunctionLowerer<'a> {
                     self.shallow_free_list(dst)?;
                     return Ok(Some(copied));
                 }
-                self.shallow_free_list(list)?;
                 Ok(Some(value))
             }
             "range" => {

@@ -234,8 +234,11 @@ impl<'a> FunctionLowerer<'a> {
             }
             "str_bytes" => {
                 expect(args, 1)?;
-                let value = self.lower_expr(&args[0])?;
+                let mut value = self.lower_expr(&args[0])?;
                 self.restore_direct_args(args);
+                if matches!(value.ty, Type::Ref { .. }) {
+                    value = self.deref_value(value, args[0].span())?;
+                }
                 if value.ty != Type::Str {
                     return Err(LowerError::new("str_bytes expects Str", args[0].span()));
                 }

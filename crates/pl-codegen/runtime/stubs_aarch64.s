@@ -1,4 +1,5 @@
 # AArch64 syscall stubs for M4c (minimal set: hello/arith).
+# AArch64 syscall stubs for M4c (minimal set: hello/arith).
 # Build:
 #   clang -target aarch64-linux-gnu -c stubs_aarch64.s -o stubs_aarch64.o
 #   llvm-objcopy -O binary --only-section=.text stubs_aarch64.o stubs_aarch64.bin
@@ -90,25 +91,6 @@ _start:
     str xzr, [x0, #8]
     str xzr, [x0, #16]
     str xzr, [x0, #24]
-    mov x10, x0
-    movz x11, #0x80, lsl #16
-.arena_main_retry_a:
-    ldaxr x12, [x10]
-    add x13, x12, x11
-    stlxr w14, x13, [x10]
-    cbnz w14, .arena_main_retry_a
-    add x13, x10, #32
-    add x13, x13, x12
-    movz x14, #0x0100, lsl #16
-    str x13, [x14]
-    movz x15, #0x80e0
-    add x15, x14, x15
-    str x13, [x15]
-    movz x15, #0x80d8
-    add x15, x14, x15
-    str xzr, [x15]
-    add x13, x13, x11
-    str x13, [x14, #8]
     b .arena_ready_a
 .arena_fail_a:
     str xzr, [x9]
@@ -210,7 +192,7 @@ pl_panic:
 .global pl_alloc
 pl_alloc:
 .Lalloc_a:
-    add x0, x0, #15
+    b .Lnew_alloc_a
     and x0, x0, #-16
     mov x14, x0
     movz x9, #0x0100, lsl #16
@@ -264,7 +246,8 @@ pl_alloc:
 # pl_free(ptr, size): return the block to the per-process free-list.
 .global pl_free
 pl_free:
-    movz x9, #0x0100, lsl #16
+.Lfree_a:
+    b .Lnew_free_a
     movz x10, #0x80e0
     add x9, x9, x10
     ldr x10, [x9]
@@ -388,14 +371,10 @@ pl_str_concat:
     add x0, x4, #8
     add x0, x0, #15
     and x0, x0, #-16
-    movz x9, #0x0100, lsl #16
-    ldr x10, [x9]
-    add x11, x10, x0
-    ldr x12, [x9, #8]
-    cmp x11, x12
-    b.hi .str_concat_oom
-    str x11, [x9]
-    mov x8, x10
+    str x30, [sp, #40]
+    bl .Lnew_alloc_a
+    ldr x30, [sp, #40]
+    mov x8, x0
     str x8, [sp, #32]
     ldr x2, [sp, #16]
     ldr x3, [sp, #24]
@@ -807,14 +786,10 @@ pl_int_to_str:
     add x0, x2, #8
     add x0, x0, #15
     and x0, x0, #-16
-    movz x9, #0x0100, lsl #16
-    ldr x10, [x9]
-    add x11, x10, x0
-    ldr x12, [x9, #8]
-    cmp x11, x12
-    b.hi .int_str_oom
-    str x11, [x9]
-    mov x8, x10
+    mov x15, x30
+    bl .Lnew_alloc_a
+    mov x30, x15
+    mov x8, x0
     ldr x2, [sp, #88]
     str x2, [x8]
     ldr x9, [sp, #80]
@@ -851,14 +826,10 @@ pl_bool_to_str:
     add x0, x2, #8
     add x0, x0, #15
     and x0, x0, #-16
-    movz x9, #0x0100, lsl #16
-    ldr x10, [x9]
-    add x11, x10, x0
-    ldr x12, [x9, #8]
-    cmp x11, x12
-    b.hi .bool_oom
-    str x11, [x9]
-    mov x8, x10
+    mov x15, x30
+    bl .Lnew_alloc_a
+    mov x30, x15
+    mov x8, x0
     ldr x2, [sp, #8]
     str x2, [x8]
     ldr x9, [sp]
@@ -937,14 +908,10 @@ pl_char_to_str:
     add x0, x2, #8
     add x0, x0, #15
     and x0, x0, #-16
-    movz x9, #0x0100, lsl #16
-    ldr x10, [x9]
-    add x11, x10, x0
-    ldr x12, [x9, #8]
-    cmp x11, x12
-    b.hi .charstr_oom
-    str x11, [x9]
-    mov x8, x10
+    mov x15, x30
+    bl .Lnew_alloc_a
+    mov x30, x15
+    mov x8, x0
     ldr x2, [sp, #32]
     str x2, [x8]
     add x10, x8, #8
@@ -1172,14 +1139,10 @@ pl_int_fmt:
     add x0, x2, #8
     add x0, x0, #15
     and x0, x0, #-16
-    movz x9, #0x0100, lsl #16
-    ldr x10, [x9]
-    add x11, x10, x0
-    ldr x12, [x9, #8]
-    cmp x11, x12
-    b.hi .ifmt_oom
-    str x11, [x9]
-    mov x8, x10
+    str x30, [sp, #88]
+    bl .Lnew_alloc_a
+    ldr x30, [sp, #88]
+    mov x8, x0
     ldr x2, [sp, #80]
     str x2, [x8]
     ldr x9, [sp, #72]
@@ -1231,20 +1194,18 @@ pl_bytes_slice:
     cmp x2, x9
     b.hi .bytes_slice_err
     sub x16, x2, x1
-    add x11, x16, #8
-    add x11, x11, #15
-    and x11, x11, #-16
-    movz x12, #0x0100, lsl #16
-    ldr x13, [x12]
-    add x14, x13, x11
-    ldr x15, [x12, #8]
-    cmp x14, x15
-    b.hi .bytes_oom
-    str x14, [x12]
-    str x16, [x13]
-    add x9, x0, #8
+    mov x13, x0
+    add x0, x16, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    mov x15, x30
+    bl .Lnew_alloc_a
+    mov x30, x15
+    mov x14, x0
+    str x16, [x14]
+    add x9, x13, #8
     add x9, x9, x1
-    add x10, x13, #8
+    add x10, x14, #8
     mov x11, x16
 .bytes_slice_copy:
     cbz x11, .bytes_slice_done
@@ -1253,7 +1214,7 @@ pl_bytes_slice:
     sub x11, x11, #1
     b .bytes_slice_copy
 .bytes_slice_done:
-    mov x0, x13
+    mov x0, x14
     ret
 .bytes_slice_err:
     adr x1, .bytes_slice_msg
@@ -1276,39 +1237,41 @@ pl_bytes_patch:
     sub x11, x9, x1
     cmp x10, x11
     b.hi .bytes_patch_err
-    add x11, x9, #8
-    add x11, x11, #15
-    and x11, x11, #-16
-    movz x12, #0x0100, lsl #16
-    ldr x13, [x12]
-    add x14, x13, x11
-    ldr x15, [x12, #8]
-    cmp x14, x15
-    b.hi .bytes_oom
-    str x14, [x12]
-    str x9, [x13]
-    add x14, x0, #8
-    add x15, x13, #8
-    mov x11, x9
+    mov x16, x0
+    mov x17, x9
+    mov x13, x2
+    mov x14, x1
+    mov x15, x10
+    sub sp, sp, #16
+    str x30, [sp]
+    add x0, x17, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    bl .Lnew_alloc_a
+    str x17, [x0]
+    add x11, x16, #8
+    add x10, x0, #8
+    mov x12, x17
 .bytes_patch_orig:
-    cbz x11, .bytes_patch_repl
-    ldrb w12, [x14], #1
-    strb w12, [x15], #1
-    sub x11, x11, #1
+    cbz x12, .bytes_patch_repl
+    ldrb w9, [x11], #1
+    strb w9, [x10], #1
+    sub x12, x12, #1
     b .bytes_patch_orig
 .bytes_patch_repl:
-    add x14, x2, #8
-    add x15, x13, #8
-    add x15, x15, x1
-    mov x11, x10
+    add x11, x13, #8
+    add x10, x0, #8
+    add x10, x10, x14
+    mov x12, x15
 .bytes_patch_copy:
-    cbz x11, .bytes_patch_done
-    ldrb w12, [x14], #1
-    strb w12, [x15], #1
-    sub x11, x11, #1
+    cbz x12, .bytes_patch_done
+    ldrb w9, [x11], #1
+    strb w9, [x10], #1
+    sub x12, x12, #1
     b .bytes_patch_copy
 .bytes_patch_done:
-    mov x0, x13
+    ldr x30, [sp]
+    add sp, sp, #16
     ret
 .bytes_patch_err:
     adr x1, .bytes_patch_msg
@@ -1423,20 +1386,18 @@ pl_bytes_to_str:
     b .bytes_utf8_loop
 .bytes_utf8_ok:
     ldr x10, [x9]
-    add x11, x10, #8
-    add x11, x11, #15
-    and x11, x11, #-16
-    movz x12, #0x0100, lsl #16
-    ldr x13, [x12]
-    add x14, x13, x11
-    ldr x15, [x12, #8]
-    cmp x14, x15
-    b.hi .bytes_oom
-    str x14, [x12]
-    str x10, [x13]
-    mov x0, x13
-    add x11, x9, #8
-    add x12, x13, #8
+    mov x16, x9
+    mov x17, x10
+    add x0, x17, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    mov x15, x30
+    bl .Lnew_alloc_a
+    mov x30, x15
+    str x17, [x0]
+    add x11, x16, #8
+    add x12, x0, #8
+    mov x10, x17
 .bytes_utf8_copy:
     cbz x10, .bytes_utf8_copy_done
     ldrb w13, [x11], #1
@@ -1815,7 +1776,7 @@ pl_read_stdin:
     ldr x0, [sp]
     ldr x1, [sp, #16]
     add x1, x1, #8
-    bl pl_free
+    bl .Lfree_a
     ldr x0, [sp, #32]
     str x0, [sp]
     ldr x1, [sp, #24]
@@ -2728,20 +2689,18 @@ pl_str_slice:
     b.eq .str_slice_err_a
 .str_slice_end_ok_a:
     sub x16, x2, x1
-    add x11, x16, #8
-    add x11, x11, #15
-    and x11, x11, #-16
-    movz x12, #0x0100, lsl #16
-    ldr x13, [x12]
-    add x14, x13, x11
-    ldr x15, [x12, #8]
-    cmp x14, x15
-    b.hi .str_oom_a
-    str x14, [x12]
-    str x16, [x13]
-    add x9, x0, #8
+    mov x13, x0
+    add x0, x16, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    mov x15, x30
+    bl .Lnew_alloc_a
+    mov x30, x15
+    mov x14, x0
+    str x16, [x14]
+    add x9, x13, #8
     add x9, x9, x1
-    add x10, x13, #8
+    add x10, x14, #8
     mov x11, x16
 .str_slice_copy_a:
     cbz x11, .str_slice_done_a
@@ -2750,7 +2709,7 @@ pl_str_slice:
     sub x11, x11, #1
     b .str_slice_copy_a
 .str_slice_done_a:
-    mov x0, x13
+    mov x0, x14
     ret
 .str_slice_err_a:
     adr x1, .str_slice_msg_a
@@ -2818,16 +2777,13 @@ pl_str_replace:
     mul x9, x25, x9
     add x9, x9, x20
     str x9, [sp, #8]
-    add x10, x9, #8
-    add x10, x10, #15
-    and x10, x10, #-16
-    movz x11, #0x0100, lsl #16
-    ldr x27, [x11]
-    add x12, x27, x10
-    ldr x13, [x11, #8]
-    cmp x12, x13
-    b.hi .str_oom_a
-    str x12, [x11]
+    add x0, x9, #8
+    add x0, x0, #15
+    and x0, x0, #-16
+    str x30, [sp, #16]
+    bl .Lnew_alloc_a
+    ldr x30, [sp, #16]
+    mov x27, x0
     ldr x9, [sp, #8]
     str x9, [x27]
     add x28, x27, #8
@@ -4192,10 +4148,10 @@ pl_list_drop:
     mov x0, x14
     ret
 
-# pl_list_push(list, value) -> list.
+# pl_list_push(list, value) -> list (old).
 .balign 4
-.global pl_list_push
-pl_list_push:
+.global pl_list_push_old
+pl_list_push_old:
     ldr x9, [x0]
     add x10, x9, #1
     add x11, x10, #1
@@ -4283,7 +4239,7 @@ pl_list_sum_int:
 .global pl_list_sum_float
 pl_list_sum_float:
     ldr x9, [x0]
-    fmov d0, #0.0
+    fmov d0, xzr
     mov x10, #0
 .list_sum_float_loop_a:
     cmp x10, x9
@@ -5494,4 +5450,243 @@ pl_shared_copy_str:
 .shared_scopy_done:
     mov x0, x10
     ldp x29, x30, [sp], #16
+    ret
+
+# pl_append_file(Str* path, Str* content): open/append and write all bytes.
+.balign 4
+.global pl_append_file
+pl_append_file:
+    sub sp, sp, #96
+    str x1, [sp, #40]
+    str x0, [sp, #56]
+    ldr x10, [x0]
+    mov x17, x10
+    add x0, x10, #1
+    add x0, x0, #15
+    and x0, x0, #-16
+    str x30, [sp, #64]
+    bl .Lnew_alloc_a
+    ldr x30, [sp, #64]
+    mov x13, x0
+    ldr x9, [sp, #56]
+    add x9, x9, #8
+    mov x14, x13
+    mov x15, x17
+.fs_append_path_copy:
+    cbz x15, .fs_append_path_done
+    ldrb w16, [x9], #1
+    strb w16, [x14], #1
+    sub x15, x15, #1
+    b .fs_append_path_copy
+.fs_append_path_done:
+    strb wzr, [x13, x17]
+    mov x0, #-100
+    mov x1, x13
+    mov x2, #1089
+    mov x3, #0x1a4
+    mov x8, #56
+    svc #0
+    cmp x0, #0
+    b.lt .fs_append_err
+    str x0, [sp, #0]
+    mov x0, x13
+    add x1, x17, #1
+    bl .Lnew_free_a
+    ldr x9, [sp, #40]
+    ldr x10, [x9]
+    str x10, [sp, #8]
+    add x10, x9, #8
+    str x10, [sp, #16]
+.fs_append_loop:
+    ldr x2, [sp, #8]
+    cbz x2, .fs_append_done
+    ldr x0, [sp, #0]
+    ldr x1, [sp, #16]
+    mov x8, #64
+    svc #0
+    cmp x0, #0
+    b.le .fs_append_err
+    ldr x1, [sp, #16]
+    add x1, x1, x0
+    str x1, [sp, #16]
+    ldr x1, [sp, #8]
+    sub x1, x1, x0
+    str x1, [sp, #8]
+    b .fs_append_loop
+.fs_append_done:
+    ldr x0, [sp, #0]
+    mov x8, #57
+    svc #0
+    ldr x30, [sp, #64]
+    add sp, sp, #96
+    ret
+.fs_append_err:
+    adr x1, .fs_append_msg
+    mov x2, #27
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+.balign 4
+.fs_append_msg:
+    .ascii "append: cannot write file"
+
+# pl_list_push(list, value) -> list.
+# Grows in place when the list is the top bump-allocation; otherwise copies
+# to a fresh block and frees the old list.
+.text
+.balign 4
+.global pl_list_push
+pl_list_push:
+    ldr x9, [x0]
+    add x10, x9, #1
+    add x11, x10, #1
+    lsl x11, x11, #3
+    add x11, x11, #15
+    and x11, x11, #-16
+    add x12, x9, #1
+    lsl x12, x12, #3
+    add x12, x12, #15
+    and x12, x12, #-16
+    add x13, x0, x12
+    movz x14, #0x0100, lsl #16
+    ldr x15, [x14]
+    cmp x13, x15
+    b.ne .push_alloc_f
+    add x13, x0, x11
+    ldr x16, [x14, #8]
+    cmp x13, x16
+    b.hi .push_alloc_f
+    str x13, [x14]
+    add x17, x0, #8
+    str x1, [x17, x9, lsl #3]
+    str x10, [x0]
+    ret
+.push_alloc_f:
+    sub sp, sp, #64
+    stp x29, x30, [sp, #48]
+    str x0, [sp, #0]
+    str x1, [sp, #8]
+    str x9, [sp, #16]
+    str x11, [sp, #24]
+    movz x14, #0x0100, lsl #16
+    ldr x15, [x14]
+    add x16, x15, x11
+    ldr x17, [x14, #8]
+    cmp x16, x17
+    b.hi .push_oom_f
+    str x16, [x14]
+    str x15, [sp, #32]
+    ldr x1, [sp, #0]
+    ldr x2, [sp, #16]
+    ldr x3, [sp, #8]
+    ldr x4, [sp, #32]
+    add x6, x1, #8
+    add x7, x4, #8
+    mov x8, #0
+.push_copy_loop_f:
+    cmp x8, x2
+    b.hs .push_copy_done_f
+    ldr x9, [x6, x8, lsl #3]
+    str x9, [x7, x8, lsl #3]
+    add x8, x8, #1
+    b .push_copy_loop_f
+.push_copy_done_f:
+    str x3, [x7, x2, lsl #3]
+    add x9, x2, #1
+    str x9, [x4]
+    add x10, x2, #1
+    lsl x10, x10, #3
+    add x10, x10, #15
+    and x10, x10, #-16
+    mov x0, x1
+    mov x1, x10
+    bl .Lfree_a
+    ldr x0, [sp, #32]
+    ldp x29, x30, [sp, #48]
+    add sp, sp, #64
+    ret
+.push_oom_f:
+    mov x0, #1
+    mov x8, #93
+    svc #0
+
+# Fast fixed-size free-list allocator for the export heap.
+.text
+.balign 4
+.Lnew_alloc_a:
+    add x0, x0, #15
+    and x0, x0, #-16
+    cmp x0, #16
+    b.hs .nalloc_size_ok
+    mov x0, #16
+.nalloc_size_ok:
+    cmp x0, #65536
+    b.hi .nalloc_bump
+    mov x9, x0
+    lsr x9, x9, #4
+    sub x9, x9, #1
+    movz x10, #0x0100, lsl #16
+    movk x10, #0xe198
+    add x10, x10, x9, lsl #3
+    ldr x11, [x10]
+    cbz x11, .nalloc_bump
+    ldr x12, [x11]
+    str x12, [x10]
+    mov x0, x11
+    ret
+.nalloc_bump:
+    movz x9, #0x0100, lsl #16
+    ldr x10, [x9]
+    add x11, x10, x0
+    ldr x12, [x9, #8]
+    cmp x11, x12
+    b.hi .nalloc_oom
+    str x11, [x9]
+    mov x0, x10
+    ret
+.nalloc_oom:
+    mov x0, #2
+    adr x1, .nalloc_msg
+    mov x2, #8
+    mov x8, #64
+    svc #0
+    mov x0, #42
+    mov x8, #93
+    svc #0
+.nalloc_msg:
+    .ascii "OOM 768\n"
+
+.balign 4
+.Lnew_free_a:
+    movz x9, #0x0100, lsl #16
+    movz x10, #0x80e0
+    add x9, x9, x10
+    ldr x10, [x9]
+    cmp x0, x10
+    b.lo .nfree_done
+    movz x9, #0x0100, lsl #16
+    ldr x11, [x9, #8]
+    cmp x0, x11
+    b.hs .nfree_done
+    add x1, x1, #15
+    and x1, x1, #-16
+    cmp x1, #16
+    b.hs .nfree_size_ok
+    mov x1, #16
+.nfree_size_ok:
+    cmp x1, #65536
+    b.hi .nfree_done
+    lsr x9, x1, #4
+    sub x9, x9, #1
+    movz x10, #0x0100, lsl #16
+    movk x10, #0xe198
+    add x10, x10, x9, lsl #3
+    ldr x11, [x10]
+    str x11, [x0]
+    str x0, [x10]
+.nfree_done:
     ret

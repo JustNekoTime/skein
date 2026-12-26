@@ -271,13 +271,23 @@ impl<'a> FunctionLowerer<'a> {
                         dst: content,
                         path: path_reg,
                     });
+                    Ok(Some(self.make_file(path_reg, content, false)?))
                 } else {
                     self.emit(Inst::ConstStr {
                         dst: content,
                         value: String::new(),
                     });
+                    let empty = self.alloc_reg(Type::Str);
+                    self.emit(Inst::ConstStr {
+                        dst: empty,
+                        value: String::new(),
+                    });
+                    self.emit(Inst::WriteFile {
+                        path: path_reg,
+                        content: empty,
+                    });
+                    Ok(Some(self.make_file(path_reg, content, true)?))
                 }
-                Ok(Some(self.make_file(path_reg, content)?))
             }
             "read" => {
                 arity(1)?;
@@ -289,105 +299,20 @@ impl<'a> FunctionLowerer<'a> {
             "write" | "append" => {
                 arity(2)?;
                 let file = self.lower_maybe_ref_arg(&args[0])?;
-                let data = self.lower_expr(&args[1])?;
-                if data.ty != Type::Str {
+                let data_val = self.lower_expr(&args[1])?;
+                if data_val.ty != Type::Str {
                     return Err(LowerError::new("write expects Str", span));
                 }
                 let base = self.file_parts(file, span)?;
-                let Some(data) = data.reg else {
+                let Some(data) = data_val.reg else {
                     return Err(LowerError::new("data has no register", span));
                 };
-                let content = self.file_field_load(base, 0)?;
-                let cursor = self.file_field_load(base, 1)?;
-                let content_len = self.alloc_reg(Type::Int);
-                self.emit(Inst::StrLen {
-                    dst: content_len,
-                    src: content,
+                let path = self.file_field_load(base, 3)?;
+                self.emit(Inst::AppendFile {
+                    path,
+                    content: data,
                 });
-                let data_len = self.alloc_reg(Type::Int);
-                self.emit(Inst::StrLen {
-                    dst: data_len,
-                    src: data,
-                });
-                let start = if name == "append" {
-                    let len = self.alloc_reg(Type::Int);
-                    self.emit(Inst::StrLen {
-                        dst: len,
-                        src: content,
-                    });
-                    len
-                } else {
-                    cursor
-                };
-                let zero = self.alloc_reg(Type::Int);
-                self.emit(Inst::ConstInt {
-                    dst: zero,
-                    value: 0,
-                });
-                let prefix = self.alloc_reg(Type::Str);
-                self.emit(Inst::StrSlice {
-                    dst: prefix,
-                    src: content,
-                    start: zero,
-                    end: start,
-                });
-                let end = self.alloc_reg(Type::Int);
-                self.emit(Inst::Binary {
-                    dst: end,
-                    op: BinaryOp::Add,
-                    lhs: start,
-                    rhs: data_len,
-                });
-                let suffix = self.alloc_reg(Type::Str);
-                let has_suffix = self.alloc_reg(Type::Bool);
-                self.emit(Inst::Binary {
-                    dst: has_suffix,
-                    op: BinaryOp::Lt,
-                    lhs: end,
-                    rhs: content_len,
-                });
-                let suffix_label = self.fresh_label();
-                let empty_label = self.fresh_label();
-                let merge = self.fresh_label();
-                self.emit(Inst::BrIf {
-                    cond: has_suffix,
-                    then_label: suffix_label,
-                    else_label: empty_label,
-                });
-                self.emit(Inst::Label(suffix_label));
-                self.emit(Inst::StrSlice {
-                    dst: suffix,
-                    src: content,
-                    start: end,
-                    end: content_len,
-                });
-                self.emit(Inst::Jump(merge));
-                self.emit(Inst::Label(empty_label));
-                self.emit(Inst::ConstStr {
-                    dst: suffix,
-                    value: String::new(),
-                });
-                self.emit(Inst::Label(merge));
-                let with_data = self.alloc_reg(Type::Str);
-                self.emit(Inst::StrConcat {
-                    dst: with_data,
-                    lhs: prefix,
-                    rhs: data,
-                });
-                let new_content = self.alloc_reg(Type::Str);
-                self.emit(Inst::StrConcat {
-                    dst: new_content,
-                    lhs: with_data,
-                    rhs: suffix,
-                });
-                self.file_field_store(base, 0, new_content);
-                self.file_field_store(base, 1, end);
-                let dirty = self.alloc_reg(Type::Bool);
-                self.emit(Inst::ConstBool {
-                    dst: dirty,
-                    value: true,
-                });
-                self.file_field_store(base, 2, dirty);
+                self.free_consumed_value(data_val)?;
                 Ok(Some(Value::unit()))
             }
             "read_line" => {
@@ -569,9 +494,20 @@ impl<'a> FunctionLowerer<'a> {
                 arity(1)?;
                 let file = self.lower_maybe_ref_arg(&args[0])?;
                 let base = self.file_parts(file, span)?;
+                let streaming = self.file_field_load(base, 2)?;
                 let content = self.file_field_load(base, 0)?;
                 let path = self.file_field_load(base, 3)?;
+                let write_lbl = self.fresh_label();
+                let merge = self.fresh_label();
+                self.emit(Inst::BrIf {
+                    cond: streaming,
+                    then_label: merge,
+                    else_label: write_lbl,
+                });
+                self.emit(Inst::Label(write_lbl));
                 self.emit(Inst::WriteFile { path, content });
+                self.emit(Inst::Jump(merge));
+                self.emit(Inst::Label(merge));
                 Ok(Some(Value::unit()))
             }
             _ => Ok(None),

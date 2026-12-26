@@ -124,6 +124,8 @@ pub(crate) fn link_object(
     runtime_globals.extend_from_slice(&heap_start.to_le_bytes());
     runtime_globals.extend_from_slice(&(heap_start + HEAP_SIZE).to_le_bytes());
     runtime_globals.resize(RUNTIME_GLOBALS_SIZE as usize, 0);
+    // Keep the runtime's heap lower bound in sync with the bump heap start.
+    runtime_globals[0x80e0..0x80e8].copy_from_slice(&heap_start.to_le_bytes());
     // -1 means "no cached epoll registration yet".
     runtime_globals[RUNTIME_EPOLL_CACHED_FD..RUNTIME_EPOLL_CACHED_FD + 8]
         .copy_from_slice(&(-1i64).to_le_bytes());
@@ -184,6 +186,7 @@ pub(crate) fn link_object(
         ("pl_read_file", Some(stubs.read_file)),
         ("pl_read_stdin", Some(stubs.read_stdin)),
         ("pl_write_file", Some(stubs.write_file)),
+        ("pl_append_file", stubs.append_file),
         ("pl_file_exists", Some(stubs.file_exists)),
         ("pl_env_get", Some(stubs.env_get)),
         ("pl_raise", Some(stubs.raise)),

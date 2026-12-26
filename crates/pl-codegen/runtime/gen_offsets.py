@@ -56,6 +56,7 @@ FIELDS = [
     ("read_file", "pl_read_file"),
     ("read_stdin", "pl_read_stdin"),
     ("write_file", "pl_write_file"),
+    ("append_file", "pl_append_file"),
     ("file_exists", "pl_file_exists"),
     ("env_get", "pl_env_get"),
     ("raise", "pl_raise"),
@@ -132,6 +133,7 @@ OPTIONAL = {
     "list_get",
     "list_concat",
     "args_list",
+    "append_file",
 }
 
 SHT_SYMTAB = 2
