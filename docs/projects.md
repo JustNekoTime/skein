@@ -50,11 +50,12 @@ skn run -- one two
 | `skn build` | Build the project binary into `out/bin/<name>` |
 | `skn build install` | Same as `skn build` |
 | `skn build run [-- args...]` | Build, then execute the binary from the project root |
-| `skn build check [--effects]` | Type-check the project entry |
+| `skn build check [--effects] [--short\|--json] [--quiet]` | Type-check the project entry |
 | `skn build clean` | Remove `out/` and `.skein-cache/` |
 | `skn clean` | Same as `skn build clean` |
 | `skn run [-- args...]` | Run the entry file in the interpreter |
-| `skn check [--effects]` | Type-check the entry file |
+| `skn check [--effects] [--short\|--json] [--quiet]` | Type-check the entry file |
+| `skn doc [builtin]` | Print builtin signatures (`skn stdlib` is an alias) |
 
 `skn build --help` prints the project steps and options.
 
@@ -64,6 +65,14 @@ Build options:
 - `--target x86_64|aarch64` — choose the output architecture.
 - `-o, --output <path>` — override the output executable path.
 - `--effects` — print stack effects with `build check`.
+- `--short` — one-line diagnostics with `build check`.
+- `--json` — compact machine-readable JSON on stdout with `build check`.
+- `-q, --quiet` — suppress `build ok` / `check ok` success output.
+
+`skn check --short` prints one line per error as
+`path:line:column: SKNxxxx: message`; `--json` prints a single compact JSON
+object (`ok`, `path`, `diagnostics`, `functions`) on stdout. Human diagnostics
+remain the default.
 
 `build run` refuses to execute a cross-compiled binary. Build it with
 `--target` and copy it to the target machine.

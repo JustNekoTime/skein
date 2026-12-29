@@ -15,6 +15,8 @@ use pl_ast::{
 };
 use pl_lexer::Span;
 
+type BoxedDrops = Vec<(Reg, Type)>;
+
 /// Scalar element type for lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ElemType {
@@ -7646,8 +7648,8 @@ impl<'a> FunctionLowerer<'a> {
         base: &HashSet<Reg>,
         then_moved: &HashSet<Reg>,
         else_moved: &HashSet<Reg>,
-    ) -> (Vec<(Reg, Type)>, Vec<(Reg, Type)>) {
-        let mut free_on_then = Vec::new();
+    ) -> (BoxedDrops, BoxedDrops) {
+        let mut free_on_then: BoxedDrops = Vec::new();
         let mut free_on_else = Vec::new();
         for &box_reg in else_moved {
             if base.contains(&box_reg) || then_moved.contains(&box_reg) {

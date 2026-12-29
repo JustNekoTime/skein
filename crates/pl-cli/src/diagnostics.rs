@@ -6,10 +6,22 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
+use pl_diagnostics::Diagnostic;
 use pl_lexer::Span;
 
 use crate::project::{find_project, missing_project};
 use crate::{looks_like_source, usage};
+
+/// How `skn check` renders diagnostics and success output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputFormat {
+    /// Human-readable multi-line diagnostics (the default).
+    Human,
+    /// One `path:line:column: CODE: message` line per diagnostic.
+    Short,
+    /// One compact JSON object on stdout.
+    Json,
+}
 
 pub(crate) fn run_lex(path: &str) -> ExitCode {
     let src = match fs::read_to_string(path) {
@@ -61,11 +73,38 @@ pub(crate) fn run_parse(path: &str) -> ExitCode {
 }
 
 pub(crate) fn run_check_command(args: &[String]) -> ExitCode {
-    if let Some(first) = args.first() {
-        if looks_like_source(first) {
-            let show_effects = args[1..].iter().any(|arg| arg == "--effects");
-            return run_check_path(Path::new(first), show_effects);
+    let mut path: Option<String> = None;
+    let mut show_effects = false;
+    let mut format = OutputFormat::Human;
+    let mut quiet = false;
+    let mut unknown: Option<String> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--effects" => show_effects = true,
+            "--short" => format = OutputFormat::Short,
+            "--json" => format = OutputFormat::Json,
+            "--quiet" | "-q" => quiet = true,
+            "--help" | "-h" => {
+                print_check_usage();
+                return ExitCode::SUCCESS;
+            }
+            other if other.starts_with('-') => {
+                unknown = Some(other.to_string());
+            }
+            other if path.is_none() && looks_like_source(other) => {
+                path = Some(other.to_string());
+            }
+            other => {
+                unknown = Some(other.to_string());
+            }
         }
+    }
+
+    if let Some(path) = path {
+        if let Some(argument) = unknown {
+            return usage(&format!("unknown check argument: `{argument}`"));
+        }
+        return run_check_path(Path::new(&path), show_effects, format, quiet);
     }
 
     let project = match find_project() {
@@ -73,21 +112,18 @@ pub(crate) fn run_check_command(args: &[String]) -> ExitCode {
         Ok(None) => return missing_project(),
         Err(code) => return code,
     };
-    let mut show_effects = false;
-    for arg in args {
-        match arg.as_str() {
-            "--effects" => show_effects = true,
-            "--help" | "-h" => {
-                print_check_usage();
-                return ExitCode::SUCCESS;
-            }
-            other => return usage(&format!("unknown check argument: `{other}`")),
-        }
+    if let Some(argument) = unknown {
+        return usage(&format!("unknown check argument: `{argument}`"));
     }
-    run_check_path(&project.entry_path(), show_effects)
+    run_check_path(&project.entry_path(), show_effects, format, quiet)
 }
 
-pub(crate) fn run_check_path(path: &Path, show_effects: bool) -> ExitCode {
+pub(crate) fn run_check_path(
+    path: &Path,
+    show_effects: bool,
+    format: OutputFormat,
+    quiet: bool,
+) -> ExitCode {
     let label = path.display().to_string();
     let src = match fs::read_to_string(path) {
         Ok(src) => src,
@@ -97,30 +133,155 @@ pub(crate) fn run_check_path(path: &Path, show_effects: bool) -> ExitCode {
         }
     };
 
-    let program = match parse_or_report(&label, &src) {
-        Ok(program) => program,
-        Err(()) => return ExitCode::FAILURE,
+    let (program, parse_errors) = pl_parser::parse_source_all(&src);
+    if !parse_errors.is_empty() {
+        emit_check_diagnostics(&label, &src, &parse_errors, format);
+        return ExitCode::FAILURE;
+    }
+    let Some(program) = program else {
+        return ExitCode::FAILURE;
     };
 
     let report = pl_types::check_all(&program);
-    if print_type_report(&label, &src, &report) {
+    if !report.errors.is_empty() {
+        emit_check_diagnostics(&label, &src, &report.errors, format);
         return ExitCode::FAILURE;
     }
     let output = report.output;
-    println!("check ok: {} functions", output.functions.len());
-    for function in &output.functions {
-        println!("  {}: {}", function.name, function.signature);
-        if show_effects {
-            println!("    effect: {}", function.effect);
+    match format {
+        OutputFormat::Json => {
+            println!(
+                "{}",
+                check_json(&label, &src, &output.functions, &[], show_effects)
+            );
+        }
+        OutputFormat::Human => {
+            if !quiet {
+                println!("check ok: {} functions", output.functions.len());
+                for function in &output.functions {
+                    println!("  {}: {}", function.name, function.signature);
+                    if show_effects {
+                        println!("    effect: {}", function.effect);
+                    }
+                }
+            }
+        }
+        OutputFormat::Short => {
+            if !quiet {
+                println!("check ok: {} functions", output.functions.len());
+                if show_effects {
+                    for function in &output.functions {
+                        println!(
+                            "  {}: {} | {}",
+                            function.name, function.signature, function.effect
+                        );
+                    }
+                }
+            }
         }
     }
     ExitCode::SUCCESS
 }
 
+fn emit_check_diagnostics(path: &str, src: &str, errors: &[Diagnostic], format: OutputFormat) {
+    match format {
+        OutputFormat::Human => {
+            for error in errors {
+                print_diagnostic(path, src, error.code.as_str(), &error.message, error.span);
+            }
+        }
+        OutputFormat::Short => {
+            for error in errors {
+                print_diagnostic_short(path, src, error.code.as_str(), &error.message, error.span);
+            }
+        }
+        OutputFormat::Json => {
+            println!("{}", check_json(path, src, &[], errors, false));
+        }
+    }
+}
+
+fn print_diagnostic_short(path: &str, src: &str, code: &str, message: &str, span: Span) {
+    let info = line_info(src, span.start);
+    let message = message.replace('\n', " ");
+    eprintln!("{path}:{}:{}: {code}: {message}", info.line, info.column);
+}
+
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", ch as u32));
+            }
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+fn check_json(
+    path: &str,
+    src: &str,
+    functions: &[pl_types::CheckedFunction],
+    errors: &[Diagnostic],
+    show_effects: bool,
+) -> String {
+    let mut out = String::new();
+    out.push_str("{\"ok\":");
+    out.push_str(if errors.is_empty() { "true" } else { "false" });
+    out.push_str(",\"path\":\"");
+    out.push_str(&json_escape(path));
+    out.push_str("\",\"diagnostics\":[");
+    for (index, error) in errors.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        let info = line_info(src, error.span.start);
+        let end = line_info(src, error.span.end);
+        out.push_str("{\"code\":\"");
+        out.push_str(error.code.as_str());
+        out.push_str("\",\"message\":\"");
+        out.push_str(&json_escape(&error.message));
+        out.push_str(&format!(
+            "\",\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{}}}",
+            info.line, info.column, end.line, end.column
+        ));
+    }
+    out.push_str("],\"functions\":[");
+    for (index, function) in functions.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"name\":\"");
+        out.push_str(&json_escape(&function.name));
+        out.push_str("\",\"signature\":\"");
+        out.push_str(&json_escape(&function.signature));
+        out.push('"');
+        if show_effects {
+            out.push_str(",\"effect\":\"");
+            out.push_str(&json_escape(&function.effect));
+            out.push('"');
+        }
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
 fn print_check_usage() {
-    eprintln!("usage: skn check [file.kn] [--effects]");
+    eprintln!("usage: skn check [file.kn] [--effects] [--short|--json] [--quiet]");
     eprintln!();
     eprintln!("With no file, type-check the current project entry.");
+    eprintln!("  --effects       print stack effects");
+    eprintln!("  --short         one line per diagnostic; no verbose spans");
+    eprintln!("  --json          compact machine-readable JSON on stdout");
+    eprintln!("  -q, --quiet     suppress the success summary");
 }
 
 pub(crate) struct LineInfo<'a> {

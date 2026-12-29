@@ -862,7 +862,8 @@ CLI:
 skn init [name]
 skn build [install|run|check|clean] [--release] [--target x86_64|aarch64] [-- args...]
 skn run [file.kn] [--threads N] [-- args...]
-skn check [file.kn] [--effects]
+skn check [file.kn] [--effects] [--short|--json] [--quiet]
+skn doc [builtin]
 skn clean
 ```
 

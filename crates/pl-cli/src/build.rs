@@ -166,7 +166,9 @@ fn run_build_file(path: &str, args: &[String]) -> ExitCode {
         build.release,
         build.target,
     ) {
-        println!("build ok: {}", build.output);
+        if !build.quiet {
+            println!("build ok: {}", build.output);
+        }
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -283,12 +285,14 @@ struct BuildArgs {
     output: String,
     release: bool,
     target: pl_codegen::Target,
+    quiet: bool,
 }
 
 fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
     let mut output = None;
     let mut release = false;
     let mut target = host_target();
+    let mut quiet = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -310,6 +314,10 @@ fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
                 target = parse_target(value)?;
                 index += 2;
             }
+            "--quiet" | "-q" => {
+                quiet = true;
+                index += 1;
+            }
             other => return Err(format!("unknown build argument: `{other}`")),
         }
     }
@@ -317,12 +325,16 @@ fn parse_build_args(args: &[String]) -> Result<BuildArgs, String> {
         output: output.unwrap_or_else(|| "a.out".to_string()),
         release,
         target,
+        quiet,
     })
 }
 
 fn print_build_usage() {
-    eprintln!("usage: skn build <file.kn> [-o path] [--release] [--target x86_64|aarch64]");
+    eprintln!(
+        "usage: skn build <file.kn> [-o path] [--release] [--target x86_64|aarch64] [--quiet]"
+    );
     eprintln!("       skn build [install|run|check|clean] [options] [-- args...]");
+    eprintln!("       skn build --help                  list project steps and options");
     eprintln!();
     eprintln!("With no file, build the current project (`skein.skn`).");
 }

@@ -27,15 +27,22 @@ Print lexer tokens with spans.
 .B parse \fIfile\fR
 Print the AST and any parser diagnostics.
 .TP
-.B check \fR[\fIfile\fR] [\fB--effects\fR]
+.B check \fR[\fIfile\fR] [\fB--effects\fR] [\fB--short\fR|\fB--json\fR] [\fB--quiet\fR]
 Type-check a source file or the current project entry and optionally print
-stack effects.
+stack effects. \fB--short\fR prints one line per diagnostic,
+\fB--json\fR prints a compact JSON object on stdout, and \fB--quiet\fR
+suppresses the success summary.
+.TP
+.B doc \fR[\fIbuiltin\fR]
+Print builtin function signatures from the type checker. With no name, list
+every builtin. \fBstdlib\fR is an alias.
 .TP
 .B run \fR[\fIfile\fR] [\fB--check\fR|\fB--no-check\fR] [\fB--threads\fR N] [\fB--\fR args...]
 Run a source file or the current project entry in the interpreter.
 .TP
-.B build \fIfile\fR [\fB-o\fR path] [\fB--release\fR] [\fB--target\fR x86_64|aarch64]
-Compile a native ELF binary from a source file.
+.B build \fIfile\fR [\fB-o\fR path] [\fB--release\fR] [\fB--target\fR x86_64|aarch64] [\fB--quiet\fR]
+Compile a native ELF binary from a source file. \fB--quiet\fR suppresses the
+\fBbuild ok\fR line.
 .TP
 .B build \fR[install|run|check|clean] [options] [\fB--\fR args...]
 Build the current project. The default step is \fBinstall\fR; \fBrun\fR builds

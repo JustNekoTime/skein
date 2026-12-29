@@ -22,26 +22,26 @@ fn hexdump(data: &Bytes) {
     let mut i = 0
     while i < 16 {
       if offset + i < len {
-        line := clone(line) + hex_byte(bytes_get(data, offset + i)) + " "
+        line := line + hex_byte(bytes_get(data, offset + i)) + " "
       } else {
-        line := clone(line) + "   "
+        line := line + "   "
       }
       if i == 7 {
-        line := clone(line) + " "
+        line := line + " "
       }
       i := i + 1
     }
-    line := clone(line) + " |"
+    line := line + " |"
     let mut j = 0
     while j < 16 {
       if offset + j < len {
-        line := clone(line) + ascii_char(bytes_get(data, offset + j))
+        line := line + ascii_char(bytes_get(data, offset + j))
       } else {
-        line := clone(line) + " "
+        line := line + " "
       }
       j := j + 1
     }
-    line := clone(line) + "|"
+    line := line + "|"
     println(line)
     offset := offset + 16
   }

@@ -200,6 +200,109 @@ fn reports_multiple_statement_errors_with_codes() {
 }
 
 #[test]
+fn check_short_and_json_formats_are_compact() {
+    let path = std::env::temp_dir().join(format!("pl_cli_formats_{}.kn", std::process::id()));
+    fs::write(&path, "fn main() {\n  let x: Innt = 1\n}\n").expect("write program");
+    let path_str = path.to_str().expect("path");
+
+    let short = Command::new(pl_binary())
+        .args(["check", "--short", path_str])
+        .output()
+        .expect("run short check");
+    let json = Command::new(pl_binary())
+        .args(["check", "--json", path_str])
+        .output()
+        .expect("run json check");
+    let _ = fs::remove_file(&path);
+
+    assert!(!short.status.success());
+    assert!(short.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&short.stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.contains(":2:10: SKN0101:"), "{stderr}");
+    assert!(stderr.contains("unknown type `Innt`"), "{stderr}");
+    assert!(!stderr.contains(" --> "), "{stderr}");
+
+    assert!(!json.status.success());
+    assert!(json.stderr.is_empty());
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(stdout.contains("\"ok\":false"), "{stdout}");
+    assert!(stdout.contains("\"code\":\"SKN0101\""), "{stdout}");
+    assert!(stdout.contains("\"line\":2"), "{stdout}");
+    assert!(stdout.contains("\"column\":10"), "{stdout}");
+    assert!(stdout.contains("\"end_line\":2"), "{stdout}");
+}
+
+#[test]
+fn check_json_reports_success_and_quiet_suppresses_summary() {
+    let hello = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.kn");
+    let hello_str = hello.to_str().expect("hello path");
+
+    let json = Command::new(pl_binary())
+        .args(["check", "--json", hello_str])
+        .output()
+        .expect("run json check");
+    assert!(json.status.success());
+    let stdout = String::from_utf8_lossy(&json.stdout);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    assert!(stdout.contains("\"ok\":true"), "{stdout}");
+    assert!(stdout.contains("\"name\":\"main\""), "{stdout}");
+    assert!(stdout.contains("\"signature\":\"() -> ()\""), "{stdout}");
+
+    let quiet = Command::new(pl_binary())
+        .args(["check", "--short", "--quiet", hello_str])
+        .output()
+        .expect("run quiet check");
+    assert!(quiet.status.success());
+    assert!(quiet.stdout.is_empty());
+    assert!(quiet.stderr.is_empty());
+
+    let effects = Command::new(pl_binary())
+        .args(["check", "--short", "--effects", hello_str])
+        .output()
+        .expect("run short effects check");
+    assert!(effects.status.success());
+    let stdout = String::from_utf8_lossy(&effects.stdout);
+    assert!(stdout.contains("main: () -> () |"), "{stdout}");
+}
+
+#[test]
+fn doc_prints_builtin_signatures() {
+    let one = Command::new(pl_binary())
+        .args(["doc", "bytes_get"])
+        .output()
+        .expect("run doc bytes_get");
+    assert!(one.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&one.stdout),
+        "bytes_get: (&Bytes, Int) -> Int\n"
+    );
+
+    let all = Command::new(pl_binary())
+        .args(["stdlib"])
+        .output()
+        .expect("run stdlib");
+    assert!(all.status.success());
+    let stdout = String::from_utf8_lossy(&all.stdout);
+    assert!(stdout.lines().count() > 50, "{stdout}");
+    assert!(
+        stdout.contains("map: [T, U]([T], (T) -> U) -> [U]"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("sum: [T: Sum]([T]) -> T"), "{stdout}");
+
+    let unknown = Command::new(pl_binary())
+        .args(["doc", "bytes_gett"])
+        .output()
+        .expect("run doc unknown");
+    assert!(!unknown.status.success());
+    let stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(stderr.contains("unknown builtin `bytes_gett`"), "{stderr}");
+    assert!(stderr.contains("did you mean `bytes_get`?"), "{stderr}");
+}
+
+#[test]
 fn hexdump_reads_stdin() {
     use std::io::Write;
     use std::process::Stdio;

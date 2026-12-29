@@ -270,6 +270,88 @@ pub struct CheckReport {
     pub errors: Vec<TypeError>,
 }
 
+/// One built-in function as an LLM/CLI-friendly signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinDoc {
+    pub name: String,
+    /// Rendered signature, e.g. `[T]([T], (T) -> U) -> [U]`.
+    pub signature: String,
+}
+
+/// Return every built-in function signature, sorted by name.
+///
+/// The signatures are rendered from the same `install_builtins` registry the
+/// type checker uses, so `skn doc` cannot drift from what actually type-checks.
+pub fn builtin_docs() -> Vec<BuiltinDoc> {
+    let mut checker = Checker::new();
+    checker.install_builtins();
+    let mut docs: Vec<BuiltinDoc> = checker
+        .globals
+        .iter()
+        .map(|(name, scheme)| {
+            let names: HashMap<TypeVar, String> = scheme
+                .vars
+                .iter()
+                .enumerate()
+                .map(|(index, var)| {
+                    let name = match index {
+                        0 => "T".to_string(),
+                        1 => "U".to_string(),
+                        2 => "V".to_string(),
+                        3 => "W".to_string(),
+                        4 => "X".to_string(),
+                        5 => "Y".to_string(),
+                        6 => "Z".to_string(),
+                        other => format!("T{other}"),
+                    };
+                    (*var, name)
+                })
+                .collect();
+            let generics = if scheme.vars.is_empty() {
+                String::new()
+            } else {
+                let mut parts = Vec::new();
+                for (index, var) in scheme.vars.iter().enumerate() {
+                    let mut part = names
+                        .get(var)
+                        .cloned()
+                        .unwrap_or_else(|| format!("t{}", var.0));
+                    let bounds: Vec<&str> = scheme
+                        .bounds
+                        .iter()
+                        .filter(|(bound_index, _)| *bound_index == index)
+                        .flat_map(|(_, bounds)| bounds.iter().map(String::as_str))
+                        .collect();
+                    if !bounds.is_empty() {
+                        part.push_str(": ");
+                        part.push_str(&bounds.join(" + "));
+                    }
+                    parts.push(part);
+                }
+                format!("[{}]", parts.join(", "))
+            };
+            let signature = match &scheme.ty {
+                Type::Function(args, result) => {
+                    let args = args
+                        .iter()
+                        .map(|arg| checker.display_type(arg, &names))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let result = checker.display_type(result, &names);
+                    format!("{generics}({args}) -> {result}")
+                }
+                other => format!("{generics}{}", checker.display_type(other, &names)),
+            };
+            BuiltinDoc {
+                name: name.clone(),
+                signature,
+            }
+        })
+        .collect();
+    docs.sort_by(|a, b| a.name.cmp(&b.name));
+    docs
+}
+
 pub fn check_all(program: &Program) -> CheckReport {
     Checker::new().check_program_all(program)
 }

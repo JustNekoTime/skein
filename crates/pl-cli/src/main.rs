@@ -1,5 +1,6 @@
 mod build;
 mod diagnostics;
+mod doc;
 mod project;
 
 use std::env;
@@ -24,6 +25,7 @@ fn main() -> ExitCode {
             None => usage("parse requires a file path"),
         },
         Some("check") => run_check_command(&args[2..]),
+        Some("doc") | Some("stdlib") => doc::run_doc(&args[2..]),
         Some("run") => run_run_command(&args[2..]),
         Some("build") => run_build_command(&args[2..]),
         Some("clean") => run_clean_command(&args[2..]),
@@ -116,7 +118,8 @@ fn print_usage() {
     eprintln!("  skn build [file.kn] [options]      build a source file");
     eprintln!("  skn build [step] [options] [-- args...]  build a project");
     eprintln!("  skn run [file.kn] [args...]        run in the interpreter");
-    eprintln!("  skn check [file.kn] [--effects]    check types and stack effects");
+    eprintln!("  skn check [file.kn] [options]      check types and stack effects");
+    eprintln!("  skn doc [builtin]                  show builtin signatures");
     eprintln!("  skn clean                          remove project build output");
     eprintln!("  skn lex <file.kn>                  show tokens");
     eprintln!("  skn parse <file.kn>                show the AST");

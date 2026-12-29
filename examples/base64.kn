@@ -41,7 +41,7 @@ fn encode(data: Bytes) -> Str {
     } else {
       str(letters[v0]) + str(letters[v1]) + str(letters[v2]) + str(letters[v3])
     }
-    out := clone(out) + chunk
+    out := out + chunk
     i := i + 3
   }
   out

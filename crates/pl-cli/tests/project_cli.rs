@@ -176,6 +176,44 @@ fn reports_manifest_errors_with_a_stable_code() {
 }
 
 #[test]
+fn supports_quiet_builds_and_check_formats_in_projects() {
+    let root = temp_dir("quiet");
+    let init = run_in(&root, &["init", "demo"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let project = root.join("demo");
+
+    let build = run_in(&project, &["build", "--quiet"]);
+    assert!(build.status.success(), "{}", stderr(&build));
+    assert!(stdout(&build).is_empty(), "{}", stdout(&build));
+    assert!(project.join("out/bin/demo").is_file());
+
+    let run = run_in(&project, &["build", "run", "--quiet"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "hello, skein\n");
+
+    let short = run_in(&project, &["build", "check", "--short"]);
+    assert!(short.status.success(), "{}", stderr(&short));
+    assert_eq!(stdout(&short), "check ok: 1 functions\n");
+
+    let json = run_in(&project, &["build", "check", "--json"]);
+    assert!(json.status.success(), "{}", stderr(&json));
+    let json_stdout = stdout(&json);
+    assert_eq!(json_stdout.lines().count(), 1, "{json_stdout}");
+    assert!(json_stdout.contains("\"ok\":true"), "{json_stdout}");
+    assert!(json_stdout.contains("\"name\":\"main\""), "{json_stdout}");
+
+    let invalid = run_in(&project, &["build", "install", "--json"]);
+    assert!(!invalid.status.success());
+    assert!(
+        stderr(&invalid).contains("--short/--json is only valid"),
+        "{}",
+        stderr(&invalid)
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn refuses_to_overwrite_an_existing_project() {
     let root = temp_dir("overwrite");
     let first = run_in(&root, &["init", "demo"]);

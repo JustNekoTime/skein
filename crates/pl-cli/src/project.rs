@@ -10,7 +10,7 @@ use std::process::{Command, ExitCode};
 use pl_project::{MANIFEST_NAME, Project, ProjectError};
 
 use crate::build::{build_file, run_interpreter};
-use crate::diagnostics::{print_diagnostic, run_check_path};
+use crate::diagnostics::{OutputFormat, print_diagnostic, run_check_path};
 use crate::{
     available_threads, display_relative, exit_code, help_requested, host_target, parse_target,
     sanitize_name, usage,
@@ -133,7 +133,12 @@ pub(crate) fn run_project_build(project: Project, args: &[String]) -> ExitCode {
     }
 
     match options.step {
-        ProjectStep::Check => run_check_path(&project.entry_path(), options.effects),
+        ProjectStep::Check => run_check_path(
+            &project.entry_path(),
+            options.effects,
+            options.format,
+            options.quiet,
+        ),
         ProjectStep::Clean => clean_project(&project),
         ProjectStep::Install | ProjectStep::Run => {
             let output = options
@@ -155,7 +160,9 @@ pub(crate) fn run_project_build(project: Project, args: &[String]) -> ExitCode {
             ) {
                 return ExitCode::FAILURE;
             }
-            println!("build ok: {}", display_relative(&project.root, &output));
+            if !options.quiet {
+                println!("build ok: {}", display_relative(&project.root, &output));
+            }
 
             if options.step == ProjectStep::Run {
                 let status = Command::new(&output)
@@ -223,6 +230,8 @@ struct ProjectBuildOptions {
     target: pl_codegen::Target,
     output: Option<PathBuf>,
     effects: bool,
+    format: OutputFormat,
+    quiet: bool,
     program_args: Vec<String>,
 }
 
@@ -232,6 +241,8 @@ fn parse_project_build_args(args: &[String]) -> Result<ProjectBuildOptions, Stri
     let mut target = host_target();
     let mut output = None;
     let mut effects = false;
+    let mut format = OutputFormat::Human;
+    let mut quiet = false;
     let mut program_args = Vec::new();
     let mut index = 0;
 
@@ -257,6 +268,18 @@ fn parse_project_build_args(args: &[String]) -> Result<ProjectBuildOptions, Stri
             }
             "--effects" => {
                 effects = true;
+                index += 1;
+            }
+            "--short" => {
+                format = OutputFormat::Short;
+                index += 1;
+            }
+            "--json" => {
+                format = OutputFormat::Json;
+                index += 1;
+            }
+            "--quiet" | "-q" => {
+                quiet = true;
                 index += 1;
             }
             "--" => {
@@ -291,6 +314,9 @@ fn parse_project_build_args(args: &[String]) -> Result<ProjectBuildOptions, Stri
     if effects && step != ProjectStep::Check {
         return Err("--effects is only valid with `build check`".into());
     }
+    if format != OutputFormat::Human && step != ProjectStep::Check {
+        return Err("--short/--json is only valid with `build check`".into());
+    }
     if output.is_some() && matches!(step, ProjectStep::Check | ProjectStep::Clean) {
         return Err("-o/--output is only valid for build and run steps".into());
     }
@@ -301,6 +327,8 @@ fn parse_project_build_args(args: &[String]) -> Result<ProjectBuildOptions, Stri
         target,
         output,
         effects,
+        format,
+        quiet,
         program_args,
     })
 }
@@ -420,6 +448,9 @@ pub(crate) fn print_project_build_help(project: &Project) {
     println!("  --target <triple>     x86_64 or aarch64");
     println!("  -o, --output <path>   override the output path");
     println!("  --effects             print stack effects with `check`");
+    println!("  --short               one-line diagnostics with `check`");
+    println!("  --json                machine-readable JSON with `check`");
+    println!("  -q, --quiet           suppress build/check success output");
     println!("  --help                show this help");
     println!();
     println!("program arguments after `--` are passed to `build run`.");
